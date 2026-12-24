@@ -762,10 +762,6 @@ else:
             ('trust count reads the install directory', dict(good, hooks={'trust_counts': ['count.json']}),
              dict(files, **{'count.json': json.dumps({'label': 'Runs', 'unit': 'runs', 'events': '.', 'limit': 3})}),
              'events must be an install-relative file path'),
-            # \z compiles from Python 3.14 on; the install's /usr/bin/python3 must accept the pattern too.
-            ('call pattern the install interpreter rejects', dict(good, hooks={'transcript_calls': ['calls.json']}),
-             dict(files, **{'calls.json': json.dumps({'commands': [{'kind': 'run', 'pattern': 'run\\z', 'command': 'run'}]})}),
-             'bad escape \\z'),
             ('session command without processes', dict(good, hooks={'session_commands': ['commands.json']}),
              dict(files, **{'commands.json': json.dumps({'processes': []})}),
              'session commands need a nonempty processes list'),
@@ -855,6 +851,41 @@ else:
             self.assertEqual(proc.returncode, 2, proc.stdout)
             self.assertIn('focus_patterns break focus-guard.py under ' + hook[0], proc.stderr)
             self.assertFalse(output.exists())
+
+    def test_profile_patterns_are_checked_with_the_install_interpreter(self):
+        """A pattern the render's Python accepts but the install's interpreter rejects fails the render."""
+        # The host's two Pythons may be the same version, so a stand-in plays an install interpreter
+        # older than 3.11, which has no atomic groups. It runs the render's own check otherwise.
+        newer_only = 'run(?>s)'
+        older = self.base / 'older-python'
+        older.write_text('#!' + sys.executable + """
+import re, sys
+compile_pattern = re.compile
+def older_compile(pattern, *args):
+    if pattern == """ + repr(newer_only) + """:
+        raise re.error('no atomic groups')
+    return compile_pattern(pattern, *args)
+re.compile = older_compile
+exec(sys.argv[-1])
+""")
+        older.chmod(0o755)
+        points = {'transcript_calls': lambda pattern: {'commands': [{'kind': 'run', 'pattern': pattern, 'command': 'run'}]},
+                  'session_commands': lambda pattern: {'processes': [pattern]}}
+        for point, content in points.items():
+            for pattern, accepted in (('runs', True), (newer_only, False)):
+                with self.subTest(point, pattern=pattern):
+                    name = point + ('-accepted' if accepted else '-rejected')
+                    profile = self.make_profile(name, {'hooks': {point: ['data.json']}},
+                                                {'data.json': json.dumps(content(pattern))})
+                    output = self.base / (name + '-out')
+                    with mock.patch.object(renderer, 'INSTALL_PYTHON', str(older)):
+                        if accepted:
+                            renderer.render(output, 'o/r', '/tmp/x', 'x', 1, profile_dirs=[str(profile)], **OWNER)
+                            continue
+                        with self.assertRaisesRegex(ValueError, re.escape(
+                                point + ' has a pattern ' + str(older) + ' rejects: ') + '.*no atomic groups'):
+                            renderer.render(output, 'o/r', '/tmp/x', 'x', 1, profile_dirs=[str(profile)], **OWNER)
+                    self.assertFalse(output.exists())
 
     def test_generic_install_without_profile(self):
         output = self.install('generic', with_profile=False)

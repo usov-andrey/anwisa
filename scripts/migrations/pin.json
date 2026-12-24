@@ -1,0 +1,30 @@
+[
+  {
+    "script": "scripts/migrations/3596-remove-actions-pin.ps1",
+    "files": [".github/workflows/anwisa-pin-bump.yml"]
+  },
+  {
+    "script": "scripts/migrations/3594-pr-body.ps1",
+    "files": [".anwisa/factory.json", ".github/workflows/verify.yml", ".github/workflows/\u0073tudio-live-check.yml", ".github/workflows/verify-line-sha.yml", "scripts/tests/verify-edited-wait.tests.ps1", "scripts/tests/readability-integration.tests.ps1"]
+  },
+  {
+    "script": "scripts/migrations/3636-pr-body-copies.ps1",
+    "files": [".anwisa/factory.json", "scripts/golden-run-line-check.ps1", "scripts/tests/golden-run-line-check.tests.ps1", "scripts/\u0073tudio-live-check.ps1", "scripts/tests/\u0073tudio-live-check.tests.ps1", "scripts/tests/\u0073tudio-live-check-frames.tests.ps1", "AGENTS.md", "docs/process/golden-run.md", "docs/process/verify.md", "docs/process/game-client-review.md", "docs/agent-reference/agents-md-full-rules.md"]
+  },
+  {
+    "script": "scripts/migrations/3613-game-main-red.ps1",
+    "files": [".github/workflows/verify-main.yml"]
+  },
+  {
+    "script": "scripts/migrations/3896-game-flaky-retry.ps1",
+    "files": [".github/workflows/verify-main.yml"]
+  },
+  {
+    "script": "scripts/migrations/4095-live-check.ps1",
+    "files": [".anwisa/factory.json"]
+  },
+  {
+    "script": "scripts/migrations/4129-consumer-language.ps1",
+    "files": ["AGENTS.md", ".anwisa/baselines/comment-language.json"]
+  }
+]

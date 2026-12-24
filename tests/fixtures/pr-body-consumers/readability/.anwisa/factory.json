@@ -1,0 +1,70 @@
+{
+  "mainCheck": "verify-main.yml",
+  "ciHosts": {
+    "hosts": [
+      {
+        "id": "host-a",
+        "cores": 4,
+        "memoryGb": 8,
+        "addressFile": ".anwisa/ci-host.json"
+      },
+      {
+        "id": "host-b",
+        "cores": 4,
+        "memoryGb": 8,
+        "addressFile": ".anwisa/ci-host.json"
+      }
+    ],
+    "runners": [
+      {
+        "name": "runner-readability-01",
+        "host": "host-a",
+        "repo": "example-owner/example-game",
+        "labels": [
+          "self-hosted",
+          "Linux",
+          "X64",
+          "gates"
+        ]
+      },
+      {
+        "name": "runner-readability-02",
+        "host": "host-a",
+        "repo": "example-owner/example-game",
+        "labels": [
+          "self-hosted",
+          "Linux",
+          "X64",
+          "gates"
+        ]
+      },
+      {
+        "name": "runner-readability-03",
+        "host": "host-b",
+        "repo": "example-owner/example-game",
+        "labels": [
+          "self-hosted",
+          "Linux",
+          "X64",
+          "gates"
+        ]
+      }
+    ]
+  },
+  "schemaVersion": 1,
+  "targetRepo": "example-owner/example-game",
+  "anwisaRepo": "usov-andrey/anwisa",
+  "pin": "1111111111111111111111111111111111111111",
+  "maxPinAgeDays": 14,
+  "projectId": "example-owner-example-game",
+  "gateSets": {
+    "prGates": [
+      "linked-issue",
+      "roadmap-link"
+    ],
+    "treeGates": [
+      "hosted-runner-check"
+    ]
+  },
+  "secretName": "ANWISA_READ_PAT"
+}

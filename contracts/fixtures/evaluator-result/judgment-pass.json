@@ -1,0 +1,19 @@
+{
+  "schema": "evaluator-result-v1",
+  "evaluator": { "id": "example.visual-diff-judge", "version": "0.3.0" },
+  "target": { "task": "github:example-owner/example-game#N", "run_id": "run-2026-08-30-04", "revision": "9f8e7d6" },
+  "verdict": "PASS",
+  "kind": "judgment",
+  "reason_codes": ["model-judgment.visual-match"],
+  "explanation": "Model judge compared the captured screenshot against the reference composition and found no visually material regression.",
+  "evidence_required": true,
+  "evidence": [
+    { "type": "screenshot", "ref": "s3://example-ci-artifacts/run-2026-08-30-04/capture.png", "captured_by": "example.visual-diff-probe" },
+    { "type": "screenshot", "ref": "s3://example-ci-artifacts/run-2026-08-30-04/reference.png", "captured_by": "example.visual-diff-probe" }
+  ],
+  "provenance": {
+    "captured_at": "2026-08-30T04:40:00Z",
+    "evaluated_at": "2026-08-30T04:40:12Z",
+    "evaluated_by": "claude-sonnet-5"
+  }
+}

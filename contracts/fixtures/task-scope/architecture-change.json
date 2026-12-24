@@ -1,0 +1,7 @@
+{
+  "schema": "task-scope-v1",
+  "primary_module": "core",
+  "modules": ["core"],
+  "architecture_change": true,
+  "write": ["contracts/module-contract-v1.schema.json"]
+}

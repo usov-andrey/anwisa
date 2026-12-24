@@ -1,0 +1,307 @@
+name: verify
+
+# Runs verify.ps1 on independent lanes and publishes their required verdict.
+# Test selection and individual check results are decided by scripts/verify.ps1.
+#
+# `concurrency:` below cancels STALE RUNS. Runner scheduling decides how many `verify` jobs
+# execute at once; it does nothing about a run left QUEUED or IN PROGRESS for a PR head that a
+# later push has already superseded, and such a run would hold a runner slot for a full verify
+# nobody needs. The group below is keyed to the PR number, not the workflow run, so
+# `cancel-in-progress` only ever cancels a run for a SHA that is no longer this PR's head -
+# the run for the CURRENT head is never the one cancelled, because cancellation is triggered
+# by that current-head run itself starting. `verify` is a required status check
+# (branch-protection context, checked with `gh api .../branches/main/protection`): a cancelled
+# run reports conclusion `cancelled` for its own (now-stale) SHA, which cannot block a merge
+# evaluated against the PR's actual head SHA.
+
+# Expedite lane: `workflow_dispatch` is the one way scripts/expedite.ps1 moves an
+# already-open PR onto the reserved `expedite` runner. A `gh run rerun` replays the original
+# event payload (old labels), so it cannot re-route. The dispatched run shares the PR's
+# `verify-<N>` concurrency group below, so it cancels that PR's run still queued on the regular
+# lane; it checks out `refs/pull/<N>/merge`, the same tree a `pull_request` run tests, and its
+# `verify` check-run lands on the PR head SHA. That is NOT enough - the PR rollup
+# and merge state keep reading the cancelled `pull_request` run, so that run is rerun once the
+# dispatched one has ended (the old loop did it; since deleted, tag anwisa-2.x-final).
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: PR number (scripts/expedite.ps1 only)
+        required: true
+      lane:
+        description: runner label - expedite, or verify for the busy-lane fallback
+        required: true
+        type: choice
+        options: [expedite, verify]
+
+concurrency:
+  group: verify-${{ github.event.pull_request.number || inputs.pr }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  # Does a successful dispatched run exist on this head? Only a rerun of a
+  # `pull_request` run (run_attempt > 1) asks; the Actions API needs the `actions: read` scope.
+  reuse:
+    runs-on: ${{ github.repository == 'usov-andrey/anwisa' && github.event.repository.visibility == 'public' && 'ubuntu-latest' || 'gates' }}
+    timeout-minutes: 10
+    # A failed lookup falls through to ordinary verification. The required verdict
+    # checks this job's result too, so an unexpected skip cannot satisfy branch protection.
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      reuse: ${{ steps.reuse.outputs.reuse }}
+    steps:
+      - name: reuse green dispatched run
+        id: reuse
+        if: github.event_name == 'pull_request' && github.run_attempt > 1
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A failed or inconclusive lookup leaves `reuse` empty, so the full verify runs.
+          n=$(gh api "repos/${{ github.repository }}/actions/workflows/verify.yml/runs?event=workflow_dispatch&status=success&head_sha=${{ github.event.pull_request.head.sha }}" -q '.total_count') || n=0
+          case "$n" in ''|*[!0-9]*) n=0 ;; esac
+          if [ "$n" -gt 0 ]; then
+            echo "reuse=true" >> "$GITHUB_OUTPUT"
+            echo "green workflow_dispatch verify run exists for ${{ github.event.pull_request.head.sha }}; verify skips the repeat"
+          fi
+
+  verify-main:
+    name: verify (main)
+    # `verify`: the regular lane, served by self-hosted runners that carry the `verify` label.
+    # `gh api repos/<owner>/<repo>/actions/runners` is the live inventory; no runner name or
+    # count is fixed here, because it changes as runners are added or retired. More than one
+    # runner may carry the label, so two `verify` jobs CAN run at once for different PRs. The
+    # light `gates` lane has its own label, disjoint from `verify`, so a short gate job never
+    # waits behind a full `verify` run. The workflow-level `concurrency:` above is a separate
+    # concern (stale-run cancellation) - see this file's header comment.
+    #
+    # A PR labelled `priority:expedite` or `conveyor-blocker` (never `wave:0`) runs on the
+    # single reserved runner (label `expedite`, never carried by a regular runner); every other PR
+    # stays on `verify`. The main lane of an urgent PR bypasses the regular queue. Its template
+    # shards can still queue on the shared `probe` lane. The label list is scripts/lib/expedite.ps1's
+    # `ExpediteTriggerLabels`; scripts/tests/expedite.tests.ps1 fails if the two drift. A closing
+    # issue's label reaches the PR through .github/workflows/expedite.yml (it mirrors it as
+    # `priority:expedite` and dispatches this workflow), because this event payload carries
+    # only the PR's own labels.
+    needs: reuse
+    if: needs.reuse.outputs.reuse != 'true'
+    runs-on: ${{ github.repository == 'usov-andrey/anwisa' && github.event.repository.visibility == 'public' && 'ubuntu-latest' || (github.event_name == 'workflow_dispatch' && inputs.lane || ((contains(github.event.pull_request.labels.*.name, 'priority:expedite') || contains(github.event.pull_request.labels.*.name, 'conveyor-blocker')) && 'expedite' || 'verify')) }}
+    #
+    # Without `timeout-minutes` a stuck run would inherit GitHub's ~6h per-job default. Unlike
+    # verify-main.yml's post-merge job, this job feeds a required check. A stuck job holds
+    # a `verify` runner slot and delays other PRs.
+    #
+    # A false timeout is expensive too: it reds a REQUIRED check and blocks a real merge, and
+    # GitHub reports a job killed by `timeout-minutes` as `cancelled`, indistinguishable from a
+    # human cancel, so the failure does not even read as a timeout. The limit therefore sits well
+    # above the duration of a healthy full-scope run on a contended runner (the `infra-tests`
+    # stage dominates that duration and grows with the harness), while still cutting GitHub's
+    # default by a large factor. `timeout-minutes` counts from job start, not queue entry, so a
+    # queued run spends none of its own budget.
+    #
+    # The limit buys time; it does not make the run fast. When the run itself gets faster, the
+    # limit should come back down with it - but never to a value inside the working range of
+    # healthy runs, because a limit there fires on them.
+    timeout-minutes: 90
+
+    steps:
+      # Found in review: `inputs.pr` is a free-form workflow_dispatch input, unconnected
+      # to `github.sha` (the SHA of the --ref this run was dispatched on). Without this check,
+      # `gh workflow run verify.yml --ref <branch of PR A> -f pr=<PR B>` would checkout and test
+      # B's tree (below) but publish the `verify` check-run on A's head SHA - branch protection
+      # reads that SHA, and this PR itself carries `auto-merge: enabled`, so a green run for the
+      # wrong PR would merge A. scripts/expedite.ps1 always derives --ref and pr from the same
+      # PR object, so it cannot produce this mismatch; the guard has to live here because
+      # workflow_dispatch is reachable by any repo-write token, not only that script.
+      - name: verify dispatch targets this run's own commit
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pr_head=$(gh pr view "${{ inputs.pr }}" --repo "${{ github.repository }}" --json headRefOid -q .headRefOid)
+          if [ "$pr_head" != "${{ github.sha }}" ]; then
+            echo "::error::dispatch ref ${{ github.sha }} does not match PR #${{ inputs.pr }} head $pr_head - refusing to publish verify on the wrong commit"
+            exit 1
+          fi
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 2
+          # A dispatched (expedite) run tests the same merge tree as a PR run.
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/pull/{0}/merge', inputs.pr) || '' }}
+
+      - name: make the PR merge base available for selection
+        shell: bash
+        run: bash scripts/prepare-pr-verify-scope.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: verify
+        # AC-2: this step carries no `continue-on-error`, so its own `timeout-minutes`
+        # and the job-level one above cannot be masked the way
+        # verify-main.yml's own header names for a step that does carry the flag - checked, not
+        # assumed, precisely because that was the trap a reviewer found on that other
+        # workflow.
+        #
+        # GH_TOKEN: several verify.ps1 steps (stale-review-check.ps1 among them)
+        # shell out to `gh pr list`/`gh issue list`. Their own contract turns a missing token
+        # into a silent `SKIPPED: ...` rather than a failure (skill dev-process 1.4's
+        # documented exception for `gh`-dependent advisory checks) - which is exactly why this
+        # was found only by reading the log, not from a red run: the automatic
+        # GITHUB_TOKEN this job's `permissions:` block scopes above is enough for `gh` to
+        # authenticate read-only calls once exported as GH_TOKEN, same as any other `gh`-calling
+        # Actions job.
+        #
+        # -SkipLightGates: the 19 movable, non-infra `verify-stage` gates
+        # (exec-bit-check through context-size - see scripts/gates.json's "pr-gates-job" tier
+        # for the current list) now run on the separate `gates` lane instead, as pr-gates.yml's
+        # own `light-gates` job, which calls this same script with the mirror-image flag. Same
+        # gates, same verdict, different lane - this flag only moves WHERE they run, it does not
+        # remove them from anywhere: they are still skipped here, not deleted. Harness-canon
+        # gates (required-reading, links and platform neutrality) and infra-tests are untouched and keep
+        # running in this job exactly as before.
+        #
+        # ANWISA_REQUIRED_PR_CHECK: a dispatched expedite run is the same required
+        # PR check, so verify.ps1 uses the same scope selection as for GITHUB_EVENT_NAME=pull_request.
+        # Empty on a pull_request run, which needs no hint.
+        #
+        # The step has its own limit (85) below the job's 90. A step killed by it FAILS
+        # (red), where the job limit would end the run as `cancelled`, the same as a manual cancel.
+        # verify.exit is written only when verify.ps1 itself ended, so the next step can tell the
+        # step limit from an ordinary failure and say so in the log, annotation and step summary.
+        #
+        # The host sampler (issue 4058) prints the same `[template-host]` load samples and summary
+        # as verify-daily.yml, so a timeout reads as host load or as a slow test from this log alone.
+        #
+        # -InfraLane main (issue 4058): the selected files of scripts/test-lanes.json's template
+        # lane run in the template matrix in parallel. The required check combines their results.
+        id: verify
+        timeout-minutes: 85
+        shell: bash
+        run: |
+          python3 -u scripts/sample-template-host.py &
+          sampler_pid=$!
+          # `|| true`: this step runs under bash -e, and a sampler that already ended must not
+          # change verify's own exit code.
+          trap 'kill "$sampler_pid" 2>/dev/null || true; wait "$sampler_pid" 2>/dev/null || true' EXIT
+          date +%s > "$RUNNER_TEMP/verify.start"
+          RC=0
+          pwsh ./scripts/verify.ps1 -SkipLightGates -InfraLane main || RC=$?
+          echo "$RC" > "$RUNNER_TEMP/verify.exit"
+          exit "$RC"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ANWISA_REQUIRED_PR_CHECK: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
+          # Heavy-check slot policy (scripts/lib/host-test-semaphore.ps1
+          # Get-HostSlotPolicy). The expedite runner never waits for a slot; every other run waits
+          # at most 40 min (well under the step's timeout-minutes: 85, which also covers the run itself) and
+          # then fails visibly.
+          ANWISA_HOST_SLOT_LANE: ${{ contains(runner.name, 'expedite') && 'expedite' || '' }}
+          ANWISA_HOST_SLOT_WAIT_SECONDS: '2400'
+
+      # A red verify that left no exit code was killed by the 85-min step limit; say so.
+      - name: name a step-limit kill
+        if: failure() && steps.verify.outcome == 'failure'
+        shell: bash
+        run: |
+          pwsh ./scripts/step-timeout-trace.ps1 -Name verify -ExitFile "$RUNNER_TEMP/verify.exit" -StartEpoch "$(cat "$RUNNER_TEMP/verify.start")" -LimitMinutes 85
+
+  verify-template:
+    name: verify-template (${{ matrix.shard }}/6)
+    # Match the daily template allocation: at most one selected fixture per job. An empty
+    # shard reports its coverage and skips infra tests. One red shard leaves the others running.
+    needs: reuse
+    if: needs.reuse.outputs.reuse != 'true'
+    runs-on: ${{ github.repository == 'usov-andrey/anwisa' && github.event.repository.visibility == 'public' && 'ubuntu-latest' || 'probe' }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 2
+          # The same merge tree the verify job tests.
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/pull/{0}/merge', inputs.pr) || '' }}
+
+      - name: make the PR merge base available for selection
+        shell: bash
+        run: bash scripts/prepare-pr-verify-scope.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+
+      - name: verify (template lane)
+        # The main job uses the same selection, limits and sampler.
+        id: verify
+        timeout-minutes: 85
+        shell: bash
+        run: |
+          python3 -u scripts/sample-template-host.py &
+          sampler_pid=$!
+          trap 'kill "$sampler_pid" 2>/dev/null || true; wait "$sampler_pid" 2>/dev/null || true' EXIT
+          date +%s > "$RUNNER_TEMP/verify.start"
+          RC=0
+          pwsh ./scripts/verify.ps1 -SkipLightGates -InfraLane template -InfraShard "${{ matrix.shard }}/6" || RC=$?
+          echo "$RC" > "$RUNNER_TEMP/verify.exit"
+          exit "$RC"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ANWISA_REQUIRED_PR_CHECK: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
+          ANWISA_HOST_SLOT_WAIT_SECONDS: '2400'
+
+      - name: name a step-limit kill
+        if: failure() && steps.verify.outcome == 'failure'
+        shell: bash
+        run: |
+          pwsh ./scripts/step-timeout-trace.ps1 -Name "verify-template (${{ matrix.shard }}/6)" -ExitFile "$RUNNER_TEMP/verify.exit" -StartEpoch "$(cat "$RUNNER_TEMP/verify.start")" -LimitMinutes 85
+
+  verify:
+    # Keep the required context and use Actions dependencies to wait for every shard.
+    # The verdict starts its own short job only once the dependencies are terminal.
+    needs: [reuse, verify-main, verify-template]
+    if: always()
+    runs-on: ${{ github.repository == 'usov-andrey/anwisa' && github.event.repository.visibility == 'public' && 'ubuntu-latest' || 'gates' }}
+    timeout-minutes: 5
+    steps:
+      - name: require both verify lanes
+        shell: bash
+        env:
+          REUSE_RESULT: ${{ needs.reuse.result }}
+          REUSED: ${{ needs.reuse.outputs.reuse }}
+          MAIN_RESULT: ${{ needs.verify-main.result }}
+          TEMPLATE_RESULT: ${{ needs.verify-template.result }}
+        run: |
+          if [[ "$REUSE_RESULT" == success ]]; then
+            if [[ "$REUSED" == true && "$MAIN_RESULT" == skipped && "$TEMPLATE_RESULT" == skipped ]]; then
+              echo "Reused the green dispatched verify run."
+              exit 0
+            fi
+            if [[ "$MAIN_RESULT" == success && "$TEMPLATE_RESULT" == success ]]; then
+              echo "Main lane and all template shards passed."
+              exit 0
+            fi
+          fi
+          echo "::error::verify dependencies: reuse=$REUSE_RESULT main=$MAIN_RESULT template=$TEMPLATE_RESULT"
+          exit 1

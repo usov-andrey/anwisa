@@ -1,0 +1,33 @@
+{
+  "_comment": "Text of scripts/daily-red-to-issue.ps1 and scripts/pr-selection-replay.ps1. Kept as data so the .ps1 files stay ASCII (BOM gate, comment-language gate). markerInfraTier, markerGates, aggregatePrefix and causePattern are the exact strings scripts/verify.ps1 / run-tests.ps1 print into logs (also read by main-fast-recheck.ps1 and pr-selection-replay.ps1): change them only together with those scripts. The rest is the issue text.",
+  "markerInfraTier": "INFRA TESTS FAILED",
+  "markerGates": "CHECKS FAILED",
+  "aggregatePrefix": "infra tests",
+  "titlePrefix": "main red in daily verify",
+  "unknownItem": "unidentified failure",
+  "repeatWord": "repeat",
+  "repeatComment": "repeat ({0}): the daily verify is red again on `{1}`. Run: {2}",
+  "repeatHost": "repeat: #{0} is already open for '{1}' - comment added",
+  "created": "filed: {0}",
+  "bodyHead": "The daily `verify-daily.yml` is red - filed automatically (`scripts/daily-red-to-issue.ps1`).",
+  "bodyRun": "Run: {0}",
+  "bodyList": "Failed items of this run:",
+  "bodyRule": "Rule: on a PR the tests are selected by the changed files, so a red daily means the selection missed a test-to-file link, or the test itself is broken. Fix the link (or the test); do not pin the test on every PR.",
+  "bodyClassHeading": "### Defect class / neighbouring cases",
+  "bodyClass": "Stub: the worker fills this section before the PR - the other inputs, paths and scripts where the same error shows up (at least a grep for the same function or pattern in `scripts/`, the result as a list), or writes \"class = one case, because ...\". The reviewer returns an empty section with `CHANGES_REQUESTED` (`docs/roles/reviewer.md`).",
+  "bodyNote": "While an issue is open for this item no new one is filed: a repeat arrives as a comment.",
+  "bodyLinkItem": "",
+  "causePattern": "time limit|force-(killed|stopped)|FAIL:|##\\[error\\]|Killed|timed out",
+  "causeMax": 8,
+  "bodyCauseHeading": "What the log shows (no failed item name was found):",
+  "causeTimedOut": "verify did not fit into the step limit (timed out): the time limit killed it, not a failed test.",
+  "causeLastLine": "last log line (the step hung on it): {0}",
+  "bodyCauseNone": "The log shows no killed step, no timeout and no test summary: look at the whole run.",
+  "main": {
+    "titlePrefix": "main red after merge",
+    "repeatComment": "repeat ({0}): main is red again after a merge on `{1}`. Run: {2}",
+    "bodyHead": "The main check after a merge (`verify-main.yml`, run on push) is red - filed automatically (`scripts/daily-red-to-issue.ps1 -Kind main`).",
+    "bodyRule": "Rule: strict merge protection stays off, because it would make every open PR update and re-run verify after each merge, which stalls an unattended queue. Two green branches can give a red main after merging. The red post-merge count (`scripts/main-race-guard.ps1 -Action RaceCount`) is plain information and does not trigger any protection change.",
+    "bodyLinkItem": "- [ ] Selection link added: the same PR adds the \"changed file -> failed test\" link to `scripts/test-selection-links.json` and a selection test for it; or the note \"no link needed, because ...\"."
+  }
+}

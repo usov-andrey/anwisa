@@ -1,0 +1,3 @@
+# Blank issues are allowed on purpose: a note "something is wrong here" must not wait until
+# someone writes a full contract. It becomes a task by a template when it is taken up.
+blank_issues_enabled: true

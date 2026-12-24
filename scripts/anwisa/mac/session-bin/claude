@@ -1,0 +1,3 @@
+#!/bin/sh
+# Sortie starts the claude agent here first: session-tmp.py gives it its own TMPDIR.
+exec python3 -B "@DIR@/session-tmp.py" run -- claude "$@"

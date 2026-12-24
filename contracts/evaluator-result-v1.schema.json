@@ -1,0 +1,169 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/usov-andrey/anwisa/contracts/evaluator-result-v1.schema.json",
+  "title": "Anwisa Evaluator Result v1",
+  "description": "Generic PASS/FAIL/BLOCKED evidence envelope for target-runtime consumers. Part of the v1.8 Evaluator Contract. This is the ONLY canonical envelope schema for evaluator results in this repository (AC-1) - a consumer must reference this file, not invent a second incompatible shape. Anwisa does not implement product/runtime-specific probes or judges; this schema only carries the outcome they produce (see contracts/README.md).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "evaluator",
+    "target",
+    "verdict",
+    "kind",
+    "reason_codes",
+    "explanation",
+    "evidence_required",
+    "evidence",
+    "provenance"
+  ],
+  "properties": {
+    "schema": {
+      "const": "evaluator-result-v1",
+      "description": "Envelope version discriminator. A future breaking change ships as evaluator-result-v2, never a silent field-shape change under v1 (AC-1)."
+    },
+    "evaluator": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable identifier of the consumer evaluator/judge that produced this verdict, e.g. 'example.visual-diff' or 'example.gameplay-smoke'. Anwisa does not maintain a registry of these ids (AC-8: no product-specific vocabulary lives in this schema)."
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Consumer-defined version of the evaluator itself, independent of this envelope's own 'schema' field."
+        }
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["task", "run_id"],
+      "properties": {
+        "task": {
+          "type": "string",
+          "minLength": 1,
+          "description": "What was evaluated: task/run identity, e.g. an issue/PR reference or a consumer-defined task id. Provenance sufficient to know WHAT was evaluated (minimal semantics)."
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Identity of this specific evaluation run/attempt, distinct from the task itself (a task can be evaluated more than once, e.g. across a bounded retry)."
+        },
+        "revision": {
+          "type": "string",
+          "description": "Optional code/content revision that was evaluated (e.g. a commit SHA). Omitted when the consumer has no single-revision notion (AC-8: kept generic, no VCS assumed)."
+        }
+      }
+    },
+    "verdict": {
+      "type": "string",
+      "enum": ["PASS", "FAIL", "BLOCKED"],
+      "description": "AC-5: BLOCKED (tool/runtime/environment failure) is a distinct value from FAIL (product outcome failure) and from PASS - never collapsed into either, never silently skipped."
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["deterministic", "judgment"],
+      "description": "AC-4: machine assertion (deterministic) vs model/human judgment (judgment) are always explicit. A subjective score is never presentable as a deterministic gate under this schema."
+    },
+    "reason_codes": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1, "pattern": "^[a-z][a-z0-9_.-]*$" },
+      "description": "Stable, machine-comparable reason code(s) - always at least one, on every verdict including PASS (e.g. 'all-checks-satisfied'). Stability lets a consumer branch on the code, not on free-text explanation."
+    },
+    "explanation": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "description": "Compact human explanation. Deliberately bounded in length - this is a summary, not a log dump; large output belongs in an evidence ref (AC-7)."
+    },
+    "evidence_required": {
+      "type": "boolean",
+      "description": "Declared by the evaluator itself: does this particular evaluation require evidence refs to back its verdict? Used by the cross-field rule below (AC-2)."
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "ref"],
+        "properties": {
+          "type": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Consumer-defined evidence class, e.g. 'screenshot', 'log', 'test-report', 'trace'. Not enumerated here - AC-8 keeps the class vocabulary out of Anwisa core."
+          },
+          "ref": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Opaque locator for the evidence (URI, path, artifact id, object-storage key, ...). Never the evidence content itself (AC-7: this schema never requires committing heavy/runtime artifacts into git; the consumer picks storage/retention)."
+          },
+          "captured_by": {
+            "type": "string",
+            "description": "Optional: what probe/tool captured this evidence, when different from the evaluator itself (AC-3: capture and judgment are not forced into one process)."
+          }
+        }
+      },
+      "description": "AC-2: when evidence_required is true, PASS without at least one entry here is invalid (enforced below)."
+    },
+    "retry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["recommended"],
+      "properties": {
+        "recommended": { "type": "boolean" },
+        "max_attempts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10,
+          "description": "Finite bound on retry attempts, required whenever recommended=true - a scheduler is a consumer's own concern (AC-6), this field only carries the hint, never an unbounded/open-ended retry directive."
+        },
+        "reason_code": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[a-z][a-z0-9_.-]*$",
+          "description": "Which reason code(s) above this retry hint responds to, when it narrows the general reason_codes list."
+        }
+      },
+      "if": { "properties": { "recommended": { "const": true } } },
+      "then": { "required": ["recommended", "max_attempts"] },
+      "description": "AC-6: optional bounded retry metadata. Anwisa does not build a retry scheduler; this is a hint a consumer's own workflow may or may not act on."
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["captured_at", "evaluated_at"],
+      "properties": {
+        "captured_at": { "type": "string", "format": "date-time" },
+        "evaluated_at": { "type": "string", "format": "date-time" },
+        "evaluated_by": {
+          "type": "string",
+          "description": "Optional: identity of the judge/process that produced the verdict, when distinct from 'evaluator.id' (e.g. a specific model/session invocation)."
+        }
+      },
+      "description": "Provenance sufficient to know what was evaluated and when, independent of the evaluator/target identity above."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "verdict": { "const": "PASS" },
+          "evidence_required": { "const": true }
+        },
+        "required": ["verdict", "evidence_required"]
+      },
+      "then": {
+        "properties": {
+          "evidence": { "type": "array", "minItems": 1 }
+        },
+        "description": "AC-2 (evidence first): a PASS from an evaluator that declares evidence_required=true is invalid without at least one evidence ref."
+      }
+    }
+  ]
+}

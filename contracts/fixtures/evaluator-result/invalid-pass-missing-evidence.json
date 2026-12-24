@@ -1,0 +1,15 @@
+{
+  "schema": "evaluator-result-v1",
+  "evaluator": { "id": "example.gameplay-smoke", "version": "1.0.0" },
+  "target": { "task": "github:example-owner/example-game#N", "run_id": "run-2026-08-30-05", "revision": "a1b2c3d" },
+  "verdict": "PASS",
+  "kind": "deterministic",
+  "reason_codes": ["all-checks-satisfied"],
+  "explanation": "Invalid on purpose (AC-9 negative fixture): evidence_required is true but no evidence refs are attached, so this must fail schema validation (AC-2).",
+  "evidence_required": true,
+  "evidence": [],
+  "provenance": {
+    "captured_at": "2026-08-30T04:50:00Z",
+    "evaluated_at": "2026-08-30T04:50:01Z"
+  }
+}

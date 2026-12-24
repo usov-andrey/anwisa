@@ -1,0 +1,73 @@
+name: Defect
+description: Broken behaviour - the symptom, the defect class and where the regression test lives.
+labels: ["type:defect", "status:next"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A defect is filed with its **class**, not only with one symptom.
+        Blame of 35 fix commits since 31.08 found 7 "fixes of a fix": the issue described one
+        input, the fix repaired exactly that input, the test pinned exactly that input, and the
+        next day a neighbouring input of the same class broke.
+
+        Mark an "after merge" item with the word "observation": the PR still closes the task.
+        Record an open choice ("AC-1 or AC-2") as a decision in the body, otherwise the loop
+        returns the task to `status:backlog`.
+
+        Queue labelling does not change: the issue author sets the milestone, `wave:*` by
+        `area:*`, and `status:*`; the form sets only `type:defect` and `status:next`. Change an
+        exception (`needs-owner`, `debt:accepted`) by hand with the reason in the body.
+
+        Add exactly one `found-by:*` label. Use `found-by:owner` when the owner first saw
+        the defect, `found-by:agent` when an agent session first found it, or
+        `found-by:audit` for a defect first found by an automatic check.
+
+  - type: textarea
+    id: symptom
+    attributes:
+      label: Symptom
+      description: |
+        Repro of one case: what was run, what was expected, what happened. The whole command,
+        the file path, the line number - not a retelling.
+      placeholder: |
+        pwsh ./scripts/foo-check.ps1 -PRNumber 500 on a PR with an empty body fails with
+        "You cannot call a method on a null-valued expression" instead of a finding.
+    validations:
+      required: true
+
+  - type: textarea
+    id: defect-class
+    attributes:
+      label: Defect class / neighbouring cases
+      description: |
+        Other inputs, paths and scripts where the same error shows up. At least a grep for the
+        same function or pattern in `scripts/`, with the result here as a list. If the class
+        really is one case, write "class = one case, because ..."; an empty field means the
+        search was not done, and triage returns it to you.
+      placeholder: |
+        grep "\.Trim()" scripts/*-check.ps1 - the same unguarded call:
+        - scripts/bar-check.ps1:88 - PR body
+        - scripts/baz-check.ps1:140 - issue body
+        - scripts/qux-check.ps1:51 - comment body
+    validations:
+      required: true
+
+  - type: textarea
+    id: regression-home
+    attributes:
+      label: Where the regression is caught
+      description: |
+        Which `scripts/tests/*.tests.ps1` must cover the **class** (not only the repro above).
+        If the file does not exist yet, name the one that comes with the fix.
+      placeholder: "scripts/tests/foo-check.tests.ps1 - one case per input from the list above"
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Context and links
+      description: |
+        Where the defect came from: a PR, a review, a CI run, an owner decision (link its issue or ADR).
+    validations:
+      required: false

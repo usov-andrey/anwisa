@@ -1,0 +1,5 @@
+{
+  "schema": "task-scope-v1",
+  "primary_module": "billing",
+  "modules": ["billing", "core"]
+}

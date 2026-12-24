@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "targetRepo": "example-owner/example-golden",
+  "anwisaRepo": "usov-andrey/anwisa",
+  "pin": "1111111111111111111111111111111111111111",
+  "maxPinAgeDays": 14,
+  "projectId": "example-owner-example-golden",
+  "gateSets": {
+    "prGates": [
+      "linked-issue",
+      "roadmap-link"
+    ],
+    "treeGates": [
+      "hosted-runner-check"
+    ]
+  },
+  "ciHosts": {
+    "runners": [
+      {
+        "name": "runner-golden-01",
+        "host": "host-a",
+        "repo": "example-owner/example-golden",
+        "labels": [
+          "self-hosted",
+          "Linux",
+          "X64",
+          "gates"
+        ]
+      },
+      {
+        "name": "runner-golden-02",
+        "host": "host-b",
+        "repo": "example-owner/example-golden",
+        "labels": [
+          "self-hosted",
+          "Linux",
+          "X64",
+          "gates"
+        ]
+      }
+    ]
+  },
+  "secretName": "ANWISA_READ_PAT"
+}

@@ -1,0 +1,9 @@
+      - name: mint anwisa read token
+        id: anwisa-read-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.__APP_ID_VARIABLE__ }}
+          private-key: ${{ secrets.__PRIVATE_KEY_SECRET__ }}
+          permission-contents: read
+          owner: '__OWNER__'
+          repositories: '__REPOSITORIES__'

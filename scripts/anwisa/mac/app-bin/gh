@@ -1,0 +1,4 @@
+#!/bin/sh
+# gh keeps an explicit caller GH_TOKEN, otherwise uses a fresh implementer App token.
+# start-sortie.sh prepends this directory only with app.json; the helper removes it for real gh.
+exec python3 -B "@DIR@/app-token.py" exec -- gh "$@"

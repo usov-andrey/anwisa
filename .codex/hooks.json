@@ -1,0 +1,13 @@
+{
+  "description": "Codex adapters for shared hook decisions.",
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "^Bash$", "hooks": [ { "type": "command", "command": "pwsh -NoProfile -Command \"& (Join-Path (git rev-parse --show-toplevel) 'scripts/hooks/deny-ci-wait.ps1')\"", "timeout": 3 } ] },
+      { "matcher": "^Bash$", "hooks": [ { "type": "command", "command": "pwsh -NoProfile -Command \"& (Join-Path (git rev-parse --show-toplevel) 'scripts/hooks/deny-part-of-closing-commit.ps1')\"", "timeout": 3 } ] },
+      { "matcher": "^Bash$", "hooks": [ { "type": "command", "command": "pwsh -NoProfile -Command \"& (Join-Path (git rev-parse --show-toplevel) 'scripts/hooks/deny-pr-body-gates.ps1')\"", "timeout": 60 } ] },
+      { "matcher": "^(Bash|apply_patch)$", "hooks": [ { "type": "command", "command": "pwsh -NoProfile -Command \"& (Join-Path (git rev-parse --show-toplevel) 'scripts/hooks/deny-main-checkout-writes.ps1')\"", "timeout": 3 } ] }
+    ],
+    "Stop": [ { "hooks": [ { "type": "command", "command": "pwsh -NoProfile -Command \"& (Join-Path (git rev-parse --show-toplevel) 'scripts/hooks/stop-guard.ps1')\"", "timeout": 3 } ] } ],
+    "SubagentStop": [ { "hooks": [ { "type": "command", "command": "pwsh -NoProfile -Command \"& (Join-Path (git rev-parse --show-toplevel) 'scripts/hooks/stop-guard.ps1')\"", "timeout": 3 } ] } ]
+  }
+}

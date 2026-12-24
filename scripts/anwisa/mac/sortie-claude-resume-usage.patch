@@ -1,0 +1,147 @@
+diff --git a/internal/agent/claude/claude.go b/internal/agent/claude/claude.go
+index de9b11d..da4af05 100644
+--- a/internal/agent/claude/claude.go
++++ b/internal/agent/claude/claude.go
+@@ -92,6 +92,13 @@ type sessionState struct {
+ 	// Monotone: set true once and never cleared.
+ 	usageMeasured bool
+ 
++	// sessionModelUsage is the latest result-event modelUsage total. Claude
++	// Code reports modelUsage for the whole session, prior --resume turns
++	// included, so each turn adds only its increase over this figure (mac5).
++	// haveSessionModelUsage is false until the first modelUsage is seen.
++	sessionModelUsage     domain.TokenUsage
++	haveSessionModelUsage bool
++
+ 	// Per-turn scan state owned by the ParseLine and OnFinalize hook
+ 	// closures. Reset at the top of each RunTurn call before delegating
+ 	// to forkSession.
+@@ -330,7 +337,7 @@ func (a *ClaudeCodeAdapter) StartSession(_ context.Context, params domain.StartS
+ 				// the assistant events already contributed, so a message
+ 				// only some of whose usage streamed still counts in full.
+ 				authoritative, _ := usageFromResult(event)
+-				state.acc.AddTurn(authoritative)
++				state.acc.AddTurn(turnUsageFromResult(state, event, authoritative))
+ 				if len(event.ModelUsage) > 0 || event.Usage != nil {
+ 					state.usageMeasured = true
+ 				}
+@@ -615,3 +622,25 @@ func processToolBlocks(
+ 		}
+ 	}
+ }
++
++// turnUsageFromResult returns the part of a result event's usage that this
++// turn added (mac5). modelUsage is cumulative over the Claude session, so a
++// --resume turn reports every earlier turn again; adding it whole counted a
++// six-turn session about six times. The first modelUsage of a continuation
++// session also carries earlier runs, so that turn counts only its own
++// top-level usage object, which covers this process alone.
++func turnUsageFromResult(state *sessionState, event rawEvent, authoritative domain.TokenUsage) domain.TokenUsage {
++	if len(event.ModelUsage) == 0 {
++		return authoritative
++	}
++	turn := authoritative
++	switch {
++	case state.haveSessionModelUsage:
++		turn = agentcore.SubtractUsage(authoritative, state.sessionModelUsage)
++	case state.isContinuation && event.Usage != nil:
++		turn = usageFromAssistant(event.Usage)
++	}
++	state.sessionModelUsage = authoritative
++	state.haveSessionModelUsage = true
++	return turn
++}
+diff --git a/internal/agent/claude/resume_usage_mac_test.go b/internal/agent/claude/resume_usage_mac_test.go
+new file mode 100644
+index 0000000..a84d4d3
+--- /dev/null
++++ b/internal/agent/claude/resume_usage_mac_test.go
+@@ -0,0 +1,88 @@
++package claude
++
++import (
++	"context"
++	"testing"
++
++	"github.com/sortie-ai/sortie/internal/agent/agenttest"
++	"github.com/sortie-ai/sortie/internal/domain"
++)
++
++// TestRunTurn_ResumedModelUsageCountsOnce checks the mac5 fix: Claude Code
++// reports modelUsage for the whole session, so a --resume turn repeats every
++// earlier turn's figures. Two turns of 1000 input and 100 output tokens each,
++// reported as 1000/2000 cumulative, must total 2000 and 200, not 3000 and
++// 300.
++func TestRunTurn_ResumedModelUsageCountsOnce(t *testing.T) {
++	t.Parallel()
++
++	last := runTwoResultTurns(t, "", 1000, 100, 2000, 200)
++	if last.InputTokens != 2000 || last.OutputTokens != 200 {
++		t.Errorf("run usage = %d in / %d out, want 2000 / 200 (cumulative modelUsage counted once)", last.InputTokens, last.OutputTokens)
++	}
++}
++
++// TestRunTurn_ContinuationModelUsageSkipsEarlierRuns checks the neighbouring
++// case: a session continued from an earlier Sortie run (ResumeSessionID)
++// already reports that run's 4000/400 in its first modelUsage. The first turn
++// counts only its own usage object, so two turns still total 2000 and 200.
++func TestRunTurn_ContinuationModelUsageSkipsEarlierRuns(t *testing.T) {
++	t.Parallel()
++
++	last := runTwoResultTurns(t, "resume-usage", 5000, 500, 6000, 600)
++	if last.InputTokens != 2000 || last.OutputTokens != 200 {
++		t.Errorf("run usage = %d in / %d out, want 2000 / 200 (earlier runs excluded)", last.InputTokens, last.OutputTokens)
++	}
++}
++
++// runTwoResultTurns runs two turns whose result events each report 1000/100
++// in usage and the given cumulative modelUsage, and returns the run usage
++// after the second turn.
++func runTwoResultTurns(t *testing.T, resumeID string, in1, out1, in2, out2 int) domain.TokenUsage {
++	t.Helper()
++
++	tmpDir := t.TempDir()
++	result := func(in, out int) string {
++		return `{"type":"system","subtype":"init","session_id":"resume-usage","cwd":"/tmp"}
++{"type":"result","subtype":"success","result":"done","session_id":"resume-usage","is_error":false,` +
++			`"usage":{"input_tokens":1000,"output_tokens":100},` +
++			`"modelUsage":{"claude-opus-5-5":{"inputTokens":` + itoa(in) + `,"outputTokens":` + itoa(out) + `}}}
++`
++	}
++	first := agenttest.Output{Stdout: result(in1, out1)}
++	then := agenttest.Output{Stdout: result(in2, out2)}
++	script := fakeSequentialClaude(t, tmpDir, first, then)
++
++	adapter, _ := NewClaudeCodeAdapter()
++	session, err := adapter.StartSession(context.Background(), domain.StartSessionParams{
++		WorkspacePath:   tmpDir,
++		AgentConfig:     domain.AgentConfig{Command: script},
++		ResumeSessionID: resumeID,
++	})
++	if err != nil {
++		t.Fatalf("StartSession() error = %v", err)
++	}
++
++	var last domain.TokenUsage
++	for turn := 1; turn <= 2; turn++ {
++		r, err := adapter.RunTurn(context.Background(), session, domain.RunTurnParams{Prompt: "go", OnEvent: func(domain.AgentEvent) {}})
++		if err != nil {
++			t.Fatalf("turn %d: RunTurn() error = %v", turn, err)
++		}
++		last = r.Usage
++	}
++	return last
++}
++
++func itoa(n int) string {
++	const digits = "0123456789"
++	if n == 0 {
++		return "0"
++	}
++	s := ""
++	for n > 0 {
++		s = string(digits[n%10]) + s
++		n /= 10
++	}
++	return s
++}

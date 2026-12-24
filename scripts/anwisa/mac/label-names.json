@@ -1,0 +1,16 @@
+{
+  "_comment": "3.1 O14 label rename map (release A). Readers accept both names; writers use the receipt's written_labels set (legacy by default). A scripted writer whose configured name is absent from the repository writes the counterpart when that one exists, so a live rename never makes it recreate the old label. render.py and scripts/lib/label-names.ps1 read this file.",
+  "default": "legacy",
+  "ready_label": "status:next",
+  "labels": [
+    {"role": "active", "legacy": "anwisa:sortie", "anwisa": "anwisa:active"},
+    {"role": "handoff", "legacy": "anwisa:sortie-review", "anwisa": "anwisa:review"},
+    {"role": "done", "legacy": "anwisa:sortie-done", "anwisa": "anwisa:done"},
+    {"role": "stuck", "legacy": "anwisa:sortie-stuck", "anwisa": "anwisa:stuck"},
+    {"role": "probe-active", "legacy": "probe:sortie", "anwisa": "probe:anwisa"},
+    {"role": "probe-handoff", "legacy": "probe:sortie-review", "anwisa": "probe:anwisa-review"},
+    {"role": "probe-done", "legacy": "probe:sortie-done", "anwisa": "probe:anwisa-done"},
+    {"role": "probe-stuck", "legacy": "probe:sortie-stuck", "anwisa": "probe:anwisa-stuck"},
+    {"role": "review-request", "legacy": "sortie:review", "anwisa": "anwisa:review-request"}
+  ]
+}

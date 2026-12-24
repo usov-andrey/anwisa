@@ -1,0 +1,42 @@
+name: outside-pr-close
+
+# Outside issues and PRs are not taken.
+# A pull request whose head lives outside this repository (a fork) is closed with a short note.
+# Only collaborators can push branches here, so a fork head is the one shape an outside PR has;
+# the agents' own PRs come from branches of this repository and are never touched.
+#
+# Nothing of the fork runs. `pull_request_target` runs this file as it is on the base branch, the
+# job checks out no code and reads no PR text: it only closes the event's PR number. The fork's
+# `pull_request` runs of the other workflows wait behind the fork approval setting for all
+# external contributors (ADR-014's checklist; `forkPrApprovalPolicy` in
+# scripts/repo-protection-canon.json), and nobody approves them.
+
+on:
+  pull_request_target:
+    types: [opened, reopened]
+
+permissions:
+  pull-requests: write
+
+# Gates-lane invariants (scripts/pr-gates-invariants-check.ps1): the group carries
+# github.event_name, and the job-level `if:` is marked; `close` is not a required context.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  close:
+    # job-level-if-ok: not a required context; a PR from this repository's own branches must not take a runner
+    if: github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ${{ github.repository == 'usov-andrey/anwisa' && github.event.repository.visibility == 'public' && 'ubuntu-latest' || 'gates' }}
+    timeout-minutes: 5
+    steps:
+      - name: close the outside pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: >-
+          gh pr close "$PR" --repo "$REPO" --comment
+          "Thank you for the interest. This project does not take outside pull requests: its
+          maintainers work only on their own tasks. You are welcome to fork it under its license."

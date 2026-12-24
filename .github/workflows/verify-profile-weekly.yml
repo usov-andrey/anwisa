@@ -1,0 +1,66 @@
+name: verify-profile-weekly
+
+# The weekly measurement that makes verify's own degradation find itself.
+#
+# Verify execution and queue time can grow many times over without any gate noticing, because
+# the only standing time check is a flat 3x multiplier on TOTAL (scripts/verify-budget.md),
+# which a run growing from 2 to 30 minutes never approaches. So a process runs
+# automatically every week that improves verify and does not let it degrade. This workflow is
+# that process's clock; the judgment work -
+# deciding whether a growth is a bug to fix or a budget to revise - is done by whoever picks up
+# the issue it opens.
+#
+# The issue it opens goes to PM triage (no `status:*`) and from there into the queue as
+# ordinary work rather than sitting somewhere only this workflow knows about. That is the whole
+# difference between a measurement and a memo.
+#
+# Self-hosted VPS runner: an always-on host, not a desktop that has to be logged in - and
+# because GitHub-hosted minutes are not used in this workspace at all.
+
+on:
+  schedule:
+    # Monday 00:45 UTC. The window profiled is the completed Mon..Sun range before this run.
+    - cron: "45 0 * * 1"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  issues: write
+  actions: read
+
+jobs:
+  open-verify-profile-issue:
+    # `verify-main`, not `[self-hosted, linux]`: the PR `verify` runners carry those default
+    # labels too, so this scheduled job could take a PR check's runner.
+    runs-on: ${{ github.repository == 'usov-andrey/anwisa' && github.event.repository.visibility == 'public' && 'ubuntu-latest' || 'verify-main' }}
+
+    # The rule that every workflow carries a limit, and the shared-runner exposure: this
+    # job holds the `verify-main` runner while it runs, the same slot verify-main.yml needs. The
+    # work here is read-only Actions API calls - two 7-day run listings per repository, a
+    # bounded job sample, and a handful of job logs - so 20 minutes is generous against
+    # realistic API slowness while cutting worst-case exposure from GitHub's ~360 min default.
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: profile verify for both repositories and open this week's issue
+        # Both repositories in one call and one issue (AC-1/AC-2): the two share a runner
+        # fleet, so their queue numbers are only readable next to each other - a consumer's queue p90
+        # is anwisa's problem and the reverse. -IssueRepo pins the tracker: the issue is
+        # harness process work and belongs here, whichever repository the numbers describe.
+        # The second repository is the repository variable
+        # VERIFY_PROFILE_EXTRA_REPOS (comma-separated owner/name), so this file names no
+        # private repository; unset, the run profiles this repository alone.
+        run: >
+          pwsh ./scripts/verify-profile.ps1
+          -Repo ${{ github.repository }}${{ vars.VERIFY_PROFILE_EXTRA_REPOS && format(',{0}', vars.VERIFY_PROFILE_EXTRA_REPOS) || '' }}
+          -IssueRepo ${{ github.repository }}
+          -OpenIssue
+        env:
+          # Both repositories are private, and a scheduled run's `github.token` is scoped to
+          # THIS repository only - it cannot read the other repository's Actions API. When the
+          # secret exists the run profiles both; when it does not, the run still profiles
+          # anwisa and the issue it opens names the repository it could not read, rather than
+          # dropping it silently (scripts/verify-profile.ps1 handles that half).
+          GH_TOKEN: ${{ secrets.VERIFY_PROFILE_GH_TOKEN || github.token }}

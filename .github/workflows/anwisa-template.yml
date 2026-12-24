@@ -1,0 +1,157 @@
+name: anwisa-template
+
+# Optional: no requiredChecks or main protection change.
+on:
+  pull_request:
+    paths:
+      - 'scripts/anwisa/**'
+      - 'scripts/sortie/**'
+      - 'scripts/tests/fixtures/sortie-template/**'
+      - 'scripts/tests/fixtures/sortie-onboard/**'
+      - 'scripts/tests/sortie-template.tests.ps1'
+      - 'scripts/tests/sortie-admission.tests.ps1'
+      - 'scripts/tests/sortie-autonomy.tests.ps1'
+      - 'scripts/tests/sortie-setup-slots.tests.ps1'
+      - 'scripts/tests/credential-probe.tests.ps1'
+      - 'scripts/tests/sortie-merge-terminal.tests.ps1'
+      - '.github/workflows/sortie-template.yml'
+      - 'scripts/tests/fixtures/anwisa-onboard/**'
+      - 'scripts/tests/anwisa-onboard.tests.ps1'
+      - 'README.md'
+      - 'LICENSE'
+      - 'NOTICE'
+      - 'SECURITY.md'
+      - 'CONTRIBUTING.md'
+      - 'examples/consumer/**'
+      - 'scripts/tests/fixtures/anwisa-template/**'
+      - 'scripts/tests/_template-fixtures.ps1'
+      - 'scripts/lib/fixture-process-guard.ps1'
+      - 'scripts/tests/repository-paths.tests.ps1'
+      - 'scripts/tests/repository-cutover.tests.ps1'
+      - 'scripts/tests/fixtures/ci-recovery/**'
+      - 'scripts/tests/ci-recovery.tests.ps1'
+      - 'scripts/tests/anwisa-go-scope.tests.ps1'
+      - '.github/workflows/anwisa-template.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: anwisa-template-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  readme-install:
+    # Hosted minutes are authorized only after the public cut-over. The worker also
+    # runs this exact runner on macOS before publication in the private repository.
+    if: github.repository == 'usov-andrey/anwisa' && github.event.repository.visibility == 'public'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.27.1'
+          cache: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - name: PowerShell on macOS
+        shell: bash
+        run: command -v pwsh || brew install --cask powershell
+      - name: follow every README command in a scratch repository
+        shell: bash
+        run: python3 -B scripts/tests/fixtures/anwisa-onboard/rehearse.py .
+
+  anwisa-template:
+    # Toolchain contracts use the probe lane alongside the required template shards.
+    runs-on: ${{ github.repository == 'usov-andrey/anwisa' && github.event.repository.visibility == 'public' && 'ubuntu-latest' || 'probe' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.27.1'
+          cache: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - name: unpack build, lint, SQLite and lock tools without installing a news server
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/sortie-tools"
+          mkdir -p "$tools/packages" "$tools/root"
+          cd "$tools/packages"
+          apt-get download make shellcheck inn2 inn2-inews sqlite3
+          for package in ./*.deb; do dpkg-deb -x "$package" "$tools/root"; done
+          echo "$tools/root/usr/bin" >> "$GITHUB_PATH"
+          echo "SORTIE_SHLOCK_BIN=$tools/root/usr/lib/news/bin/shlock" >> "$GITHUB_ENV"
+          # inn2-inews supplies libinn; shlock's system RUNPATH misses our extracted tree.
+          export LD_LIBRARY_PATH="$tools/root/usr/lib/news${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
+          "$tools/root/usr/bin/sqlite3" --version
+          lock_probe="$(mktemp -d "$RUNNER_TEMP/sortie-shlock.XXXXXX")"
+          trap 'rm -rf "$lock_probe"' EXIT
+          "$tools/root/usr/lib/news/bin/shlock" -f "$lock_probe/lock" -p "$$"
+          test "$(cat "$lock_probe/lock")" -eq "$$"
+      # Sortie's Go tests run only when this PR can change Sortie's Go code (ci.py GO_PATHS).
+      # Otherwise the binary is built without them and a go wrapper refuses any go test.
+      - name: choose whether Sortie's Go tests run
+        id: scope
+        shell: bash
+        run: |
+          echo "Resolve scope for $BASE_SHA...$HEAD_SHA"
+          merge_base=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE_SHA...$HEAD_SHA?per_page=1" \
+            --jq '.merge_base_commit.sha') || merge_base=
+          if [[ "$merge_base" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "Fetch scope merge base $merge_base (depth 1)"
+            git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+              fetch --no-tags --depth=1 origin "$merge_base" || merge_base=
+          else
+            merge_base=
+          fi
+          python3 -B scripts/anwisa/ci.py scope --base "$merge_base" --head "$HEAD_SHA" --known-merge-base --guard "$RUNNER_TEMP/go-guard" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      - name: fetch pinned upstream
+        shell: bash
+        run: git clone --branch v1.27.0 --depth 1 https://github.com/sortie-ai/sortie.git "$RUNNER_TEMP/sortie-upstream"
+      - name: apply pinned patches in order, test and build
+        shell: bash
+        run: python3 -B scripts/anwisa/ci.py build --source "$RUNNER_TEMP/sortie-upstream" --output "$RUNNER_TEMP/sortie-build" ${{ steps.scope.outputs.go-tests == 'false' && '--no-go-tests' || '' }}
+      - name: validate generic, profiled and example consumer renders
+        shell: bash
+        run: python3 -B scripts/anwisa/ci.py validate --binary "$RUNNER_TEMP/sortie-build/bin/sortie"
+      - name: shellcheck every template script
+        shell: bash
+        run: python3 -B scripts/anwisa/ci.py shellcheck
+      - name: template contracts and toolchain integration
+        # verify.yml runs the files in scripts/test-lanes.json.
+        timeout-minutes: 50
+        shell: bash
+        run: |
+          pwsh -NoProfile -File scripts/tests/run-tests.ps1 -OnlyFiles anwisa-update-switch.tests.ps1
+          pwsh -NoProfile -File scripts/tests/run-tests.ps1 -OnlyFiles sortie-merge-terminal.tests.ps1
+          pwsh -NoProfile -File scripts/tests/run-tests.ps1 -OnlyFiles sortie-admission.tests.ps1
+          pwsh -NoProfile -File scripts/tests/run-tests.ps1 -OnlyFiles sortie-autonomy.tests.ps1
+          pwsh -NoProfile -File scripts/tests/run-tests.ps1 -OnlyFiles sortie-setup-slots.tests.ps1
+          pwsh -NoProfile -File scripts/tests/run-tests.ps1 -OnlyFiles credential-probe.tests.ps1
+          time pwsh -NoProfile -File scripts/tests/run-tests.ps1 -OnlyFiles sortie-template.tests.ps1
+          pwsh -NoProfile -File scripts/tests/run-tests.ps1 -OnlyFiles ci-recovery.tests.ps1
+          pwsh -NoProfile -File scripts/tests/run-tests.ps1 -OnlyFiles repository-paths.tests.ps1
+          pwsh -NoProfile -File scripts/tests/run-tests.ps1 -OnlyFiles repository-cutover.tests.ps1
+          pwsh -NoProfile -File scripts/tests/run-tests.ps1 -OnlyFiles anwisa-go-scope.tests.ps1
+        env:
+          # Contracts skip their Go cases when SORTIE_SOURCE_DIR is empty.
+          SORTIE_SOURCE_DIR: ${{ steps.scope.outputs.go-tests != 'false' && format('{0}/sortie-upstream', runner.temp) || '' }}
+          GH_TOKEN: ${{ github.token }}
+          SORTIE_VALIDATE_BIN: ${{ runner.temp }}/sortie-build/bin/sortie

@@ -1,0 +1,36 @@
+{
+  "_comment": [
+    "Infra test lanes of the daily run (issue 4058), read by scripts/lib/test-lanes.ps1.",
+    "",
+    "scripts/verify.ps1 -InfraLane template runs only the files listed under lanes.template;",
+    "-InfraLane main runs every other selected file; -InfraLane all (the default) runs both.",
+    "verify-daily.yml runs each lane as several shard jobs (verify.ps1 -InfraShard k/n): the main lane",
+    "as 5 jobs on verify-main, the template lane as 8 jobs on probe (one file each, so no two heavy",
+    "fixtures compete inside one job). The PR check uses the same template matrix for its selection.",
+    "Sharding limits how many files share one scripts/tests budget on an oversubscribed 4-CPU host. On",
+    "27.11.2026, at mean 1-min loads of 36.5 and 24.8, the unsharded main lane finished 86 of 190",
+    "files in 4800 s and the unsharded template lane took 4528 s.",
+    "",
+    "Why these files. The daily runs of 24.11, 25.11 and 26.11.2026 ran one commit with the same",
+    "195 files at throttle 2 on one runner; only the host load differed (mean 1-min load 11.0,",
+    "13.7, 15.1 on 4 logical CPUs). These eight rendered-template and update fixtures took",
+    "1515 s, 2671 s and 3713 s of the per-file seconds; the other files took 5651 s, 4759 s",
+    "and 5546 s. dailySeconds below are the measured per-file seconds of those three runs",
+    "(45386450177, 45596178065, 45798052392), in that order.",
+    "",
+    "A file listed here must exist in scripts/tests and appear once; scripts/tests/test-lanes.tests.ps1",
+    "checks lane and shard coverage, including one template file per shard on the daily and on PRs.",
+    "prContract marks the five original anwisa-template contracts moved to required verify in issue",
+    "4067. PR diffs matching the optional workflow's path filter select those five files together."
+  ],
+  "lanes": {
+    "template": [
+      { "file": "anwisa-update.tests.ps1", "dailySeconds": [284.3, 272.4, 1161.4] },
+      { "file": "anwisa-template.tests.ps1", "prContract": true, "dailySeconds": [108.2, 161.8, 397.9] },
+      { "file": "anwisa-pin-channel.tests.ps1", "dailySeconds": [123.4, 333.2, 302.8] },
+      { "file": "anwisa-install-update.tests.ps1", "prContract": true, "dailySeconds": [284.7, 385.5, 270.0] },
+      { "file": "anwisa-game-main-red.tests.ps1", "prContract": true, "dailySeconds": [218.9, 354.1, 200.9] },
+      { "file": "anwisa-onboard.tests.ps1", "dailySeconds": [133.9, 323.9, 156.6] }
+    ]
+  }
+}

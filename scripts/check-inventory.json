@@ -1,0 +1,208 @@
+{
+  "_comment": "Evidence-based inventory of scripts/*-check.ps1, excluding dot-sourced libraries. Rule: delete a check by default if it has never caught a real defect. To keep one, name a concrete defect it caught or show that it would have caught one. A check can also stay if its rule is genuinely violable and the cost of a violation exceeds the cost of running the check. Record the evidence or judgment in the check's reason.",
+  "_methodology": [
+    "Primary evidence source: every check script's own header comment. This repository's convention is that a gate script's header cites the concrete defect that caused it to be written - issue/PR number, what broke, what it cost - not just a design rationale. That citation is real task/commit history, the same category of evidence this inventory asks for, and it is far cheaper and more precise than mining CI run logs for causation.",
+    "Secondary evidence: before/after cases in scripts/tests/*.tests.ps1 and historical replays of real regressions.",
+    "A later pass replaced the earlier deferred approach with GH Actions log analysis over the verify and pr-gates run history: failed workflow runs were parsed at check/job level, failure output was matched to each candidate check, and each failing source path was correlated with changes in the same PR. Repeated failures for the same check, workflow, and head SHA count once; a code fix counts only when the failing source file changed in that PR. Each candidate reason states the result as the reason for its decision.",
+    "'Real incident' below means: a defect that already occurred in this project and that this check either reproduces-and-guards-against, or that motivated its creation as the direct mechanical fix. A header stating 'no known live occurrence' or offering only a hypothetical defect class, with no concrete instance, is treated as NO EVIDENCE - default DELETE.",
+    "The six *-unstick-check.ps1 scripts remain in this historical inventory, but they are removed now that the common stale-gate cause is fixed. The six narrow recovery paths did not address the observed stuck states."
+  ],
+  "_deferred": "No CI-log mining remains deferred for the candidate checks; the six historical *-unstick-check.ps1 entries are outside them and are removed separately.",
+  "checks": [
+    {
+      "file": "scripts/adr-status-check.ps1",
+      "decision": "delete",
+      "reason": "Never red in the analysed history, so it never led to a code fix. Delete by the default-delete rule."
+    },
+    {
+      "file": "scripts/brief-background-ban-check.ps1",
+      "decision": "keep",
+      "reason": "A real incident: a background subagent left a stray process running after its final report, and the dispatcher stayed stalled until someone noticed. This gate guards the brief template that states the rule that incident violated."
+    },
+    {
+      "file": "scripts/comment-language-check.ps1",
+      "decision": "keep",
+      "reason": "Its reds were followed by a source-code correction in the PR that had the finding: PRs fixed or translated the reported comments. Keep."
+    },
+    {
+      "file": "scripts/declared-paths-check.ps1",
+      "decision": "keep",
+      "reason": "Found real phantom declarations at authoring time - rule-answer-check.ps1 naming a deleted file and still printing green, a dead ownership rule for a removed script, and a wrong claim in the ownership file's own header."
+    },
+    {
+      "file": "scripts/exec-bit-check.ps1",
+      "decision": "keep",
+      "reason": "Committed fake-gh stand-in files were missing their execute bit; a stand-in without it cannot run on the Linux self-hosted runner, so CI went red there with no message pointing at the file mode. Has a mutation-proof entry precedent style (verified against the real committed mode)."
+    },
+    {
+      "file": "scripts/function-duplication-check.ps1",
+      "decision": "keep",
+      "reason": "Measured real drift at authoring time - helpers such as Resolve-GhExe, Invoke-Gh and Resolve-Repo were copied across many files, and the copies had already diverged. Currently a ratchet (ceiling-only), not a hard zero-tolerance gate, but it is what stops that drift from growing further."
+    },
+    {
+      "file": "scripts/gate-removal-notice-check.ps1",
+      "decision": "keep",
+      "reason": "One PR deleted several gates, including the one gate meant to notice a gate being deleted, in one commit and went green with no reviewer; another deleted a set of shim files clean. An unguarded gate deletion can remove its own detector, so the notice must come from a separate check."
+    },
+    {
+      "file": "scripts/gate-scan-usage-check.ps1",
+      "decision": "keep",
+      "reason": "A historical replay showed that the gate catches removal of the scan-count call. The missing-call case is covered by scripts/tests/gate-scan-usage-check.tests.ps1."
+    },
+    {
+      "file": "scripts/gates-manifest-check.ps1",
+      "decision": "delete",
+      "reason": "Its only reds came from this check's own test cases and never led to a production fix. Delete by the default-delete rule."
+    },
+    {
+      "file": "scripts/gh-jq-quote-safety-check.ps1",
+      "decision": "delete",
+      "reason": "Never red in the analysed history, so it never led to a code fix. Delete by the default-delete rule."
+    },
+    {
+      "file": "scripts/goals-check.ps1",
+      "decision": "keep",
+      "reason": "Supersedes the earlier keep decision: goals/KR checks are retired until a redesign, because they have no measured source. Keep only the compatible CLI entry point, which reports suspension and exits successfully."
+    },
+    {
+      "file": "scripts/hidden-owner-dependency-check.ps1",
+      "decision": "delete",
+      "reason": "Never red in the analysed history, so it never led to a code fix. Delete by the default-delete rule."
+    },
+    {
+      "file": "scripts/hook-gates-check.ps1",
+      "decision": "keep",
+      "reason": "Guards a real class: every agent-prohibition hook wired in .claude/settings.json has a matching scripts/gates.json entry, and every manifest entry has its hook (for example deny-live-taskstop's hook without its manifest entry). A check that is never red still keeps this invariant; it was restored after a default-delete removal undid the bidirectional check."
+    },
+    {
+      "file": "scripts/label-dictionary-check.ps1",
+      "decision": "keep",
+      "reason": "A red led to a source-code correction in the PR that had the finding: undeclared labels in scripts/lib/shift-velocity.ps1 were moved to the product-label manifest. Keep. (Historical reference: tag anwisa-2.x-final.)"
+    },
+    {
+      "file": "scripts/link-check.ps1",
+      "decision": "keep",
+      "reason": "ADR-001/002/003/005 argued their decisions through AI_WORKFLOW.md; when a context cleanup deleted that file, the ADRs' own justification was left dangling and unresolved. An unresolved decision reference leaves a decision without its reason."
+    },
+    {
+      "file": "scripts/linked-issue-check.ps1",
+      "decision": "keep",
+      "reason": "Two real PRs got past review using a closing-keyword sentence engineered to contain the keyword without the meaning ('Closes #N's own migration-progress gap' - #N already closed); the exact phrasing was copied from one PR into the next, i.e. it was already reproducing as a live pattern before the fix."
+    },
+    {
+      "file": "scripts/linked-issue-unstick-check.ps1",
+      "decision": "delete",
+      "reason": "Delete: the shared stale-gate cause was removed. These six narrow recovery scripts did not fix the observed stuck states; the live stale-check-conflict branch was removed too."
+    },
+    {
+      "file": "scripts/mojibake-check.ps1",
+      "decision": "keep",
+      "reason": "Two real, independently found instances of the same corruption mechanism - a baseline.json migration that corrupted note fields and selene.toml's lints header comment, both found by a human, neither by any existing gate."
+    },
+    {
+      "file": "scripts/new-tests-check.ps1",
+      "decision": "keep",
+      "reason": "Fewer low-value tests and less verify time: refuses a PR that changes test files without answering the four authoring questions."
+    },
+    {
+      "file": "scripts/owned-pid-policy-check.ps1",
+      "decision": "delete",
+      "reason": "Never red in the analysed history, so it never led to a code fix. Delete by the default-delete rule."
+    },
+    {
+      "file": "scripts/pester-gate-check.ps1",
+      "decision": "delete",
+      "reason": "Its only reds came from this check's own test cases and never led to a production fix. Delete by the default-delete rule."
+    },
+    {
+      "file": "scripts/pin-reachability-check.ps1",
+      "decision": "keep",
+      "reason": "A real broken commit pin was found (a PR's pre-squash branch head) that survived only because its source branch had not yet been deleted - an ordinary branch cleanup would have turned a defect-fix proof into an unrelated infrastructure failure."
+    },
+    {
+      "file": "scripts/pr-cancelled-gen-unstick-check.ps1",
+      "decision": "delete",
+      "reason": "Delete: the shared stale-gate cause was removed. These six narrow recovery scripts did not fix the observed stuck states; the live stale-check-conflict branch was removed too."
+    },
+    {
+      "file": "scripts/pr-gates-invariants-check.ps1",
+      "decision": "keep",
+      "reason": "Guards three invariants, two of which were already violated once for real before this gate existed, and the third replaces an invariant found actually broken (a job-level `if` producing a `skipped` required check-run that could block a PR forever - since fixed)."
+    },
+    {
+      "file": "scripts/pr-missing-context-unstick-check.ps1",
+      "decision": "delete",
+      "reason": "Delete: the shared stale-gate cause was removed. These six narrow recovery scripts did not fix the observed stuck states; the live stale-check-conflict branch was removed too."
+    },
+    {
+      "file": "scripts/pr-model-stamp-check.ps1",
+      "decision": "delete",
+      "reason": "Never red in the analysed history, so it never led to a code fix. Delete by the default-delete rule."
+    },
+    {
+      "file": "scripts/pr-overlap-unstick-check.ps1",
+      "decision": "delete",
+      "reason": "Delete: the shared stale-gate cause was removed. These six narrow recovery scripts did not fix the observed stuck states; the live stale-check-conflict branch was removed too."
+    },
+    {
+      "file": "scripts/pr-run-dup-unstick-check.ps1",
+      "decision": "delete",
+      "reason": "Delete: the shared stale-gate cause was removed. These six narrow recovery scripts did not fix the observed stuck states; the live stale-check-conflict branch was removed too."
+    },
+    {
+      "file": "scripts/pr-size-check.ps1",
+      "decision": "keep",
+      "reason": "Large diffs take more review rounds, and review friction rises sharply above a few hundred changed lines; an advisory at that size prompts splitting the PR or explaining why it stays whole, without blocking a PR that must be large."
+    },
+    {
+      "file": "scripts/pr-stale-base-unstick-check.ps1",
+      "decision": "delete",
+      "reason": "Delete: the shared stale-gate cause was removed. These six narrow recovery scripts did not fix the observed stuck states; the live stale-check-conflict branch was removed too."
+    },
+    {
+      "file": "scripts/ps1-bom-check.ps1",
+      "decision": "keep",
+      "reason": "Caught the naive/live trap twice in one day - a Cyrillic throw string in a BOM-less script made Windows PowerShell 5.1 fail to parse the file entirely, and a test helper's Set-Content silently stripped a BOM back off on macOS."
+    },
+    {
+      "file": "scripts/pwsh7-requires-check.ps1",
+      "decision": "keep",
+      "reason": "No dated instance is cited of a gate script actually running under the wrong engine and silently misbehaving, but the rule is genuinely violable (nothing else stops a new gate script from omitting the version guard) and the violation cost is severe - PS 5.1 vs pwsh 7 differences already caused real parse/marshalling defects elsewhere in this inventory (ps1-bom-check.ps1's and gh-jq-quote-safety-check.ps1's own incidents) - while the check cost is a single first-line grep. Kept under the violable/high-cost exception in this inventory's rule: genuinely violable, violation cost clearly exceeds check cost."
+    },
+    {
+      "file": "scripts/repo-protection-audit-check.ps1",
+      "decision": "keep",
+      "reason": "Re-added for the open repository after the private one's audit was removed. Kept under the violable/high-cost exception: one settings change (a required check that any account can satisfy, a write workflow token, fork PRs running without approval) opens the public repository to outsiders, and the owner runs the audit by hand from ADR-014's checklist."
+    },
+    {
+      "file": "scripts/rule-answer-check.ps1",
+      "decision": "keep",
+      "reason": "One failure class (an implementer ending a turn waiting on a background run) recurred many times and each time produced only another rule-text addition, never a deterministic check, until this gate existed."
+    },
+    {
+      "file": "scripts/script-size-check.ps1",
+      "decision": "delete",
+      "reason": "Never red in the analysed history, so it never led to a code fix. Delete by the default-delete rule."
+    },
+    {
+      "file": "scripts/verify-stage-id-map-check.ps1",
+      "decision": "keep",
+      "reason": "At authoring time several real Invoke-Step calls in verify.ps1 were missing from the stage-id map, including the harness canon gates (required-reading, links, platform-free scan) - i.e. real, currently-running gates were already invisible to gate-removal-notice-check.ps1 before this fix."
+    },
+    {
+      "file": "scripts/windows-only-calls-check.ps1",
+      "decision": "keep",
+      "reason": "Two independent real defects - one PR's Start-Process -WindowStyle Hidden call (a hard parameter-bind error on non-Windows pwsh, invisible locally and found only after a full CI queue and run) and another PR's Get-CimInstance Win32_Process fixture, the most common Windows-only cmdlet call."
+    },
+    {
+      "file": "scripts/workflow-timeout-check.ps1",
+      "decision": "keep",
+      "reason": "No dated instance of an actual multi-hour hung run is cited, but the rule is genuinely violable (nothing else stops a new job from omitting timeout-minutes) and the violation cost is severe by construction - this repo runs verify on a single self-hosted runner slot, so an unbounded job inherits GitHub's multi-hour default and would block every other PR behind it for that whole window, while the check cost is a one-line-per-job text scan. Kept under the violable/high-cost exception in this inventory's rule."
+    },
+    {
+      "file": "scripts/worklog-format-check.ps1",
+      "decision": "keep",
+      "reason": "At introduction most files in reviews/ and proposals/ already lacked the mandatory first line, several with a stray BOM - a real, current compliance gap, not a hypothetical."
+    }
+  ]
+}

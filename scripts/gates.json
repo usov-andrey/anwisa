@@ -1,0 +1,885 @@
+{
+  "_comment": [
+    "Single manifest of anwisa's own gates (ADR-007 Decision item 8).",
+    "Schema (AC-1): each entry is { id, path, tiers[], ...tier-specific fields }.",
+    "The exhaustive script/test-to-manifest checker was removed after 3 red runs and 0 code fixes. gates[] is now maintained as inventory data; it no longer gets checked against every top-level script and test file.",
+    "  id            - stable short name. Equal to the gate script's basename (no .ps1)",
+    "                  wherever one exists; this matches the convention verify.ps1's own",
+    "                  stage-id map already uses on its right-hand side.",
+    "  path          - script path relative to repo root, or null for a verify.ps1 stage",
+    "                  with no separate script file (its body is inline in verify.ps1).",
+    "  tiers         - where this gate actually executes today. One or more of:",
+    "                    verify-stage   - an Invoke-Step in scripts/verify.ps1",
+    "                    pr-gates-job   - a job in .github/workflows/pr-gates.yml",
+    "                    hook           - a Claude Code hook wired in .claude/settings.json",
+    "                    pester-only    - has no scheduled tier of its own; reached only via",
+    "                                     its Pester test file, itself auto-discovered by the",
+    "                                     'infra-tests' verify stage (scripts/tests/run-tests.ps1",
+    "                                     walks the directory - no manifest entry needed for",
+    "                                     that discovery, per pwsh7-requires-check.ps1's own",
+    "                                     'Do Not Change' note)",
+    "  For a verify-stage entry, id equals the short id Add-Timing/gate-removal-notice-check.ps1",
+    "  key on.",
+    "  verifyStageTitle - the exact Invoke-Step title string in scripts/verify.ps1 this",
+    "                  verify-stage entry corresponds to (ADR-007 AC-3). verify.ps1",
+    "                  builds its own $script:stageIdMap from this field at runtime instead of",
+    "                  carrying the title=>id pairs as a hand-written literal; the one",
+    "                  verify-stage id this file deliberately omits (see",
+    "                  verifyStagePatternExemptions below) has no verifyStageTitle here either -",
+    "                  verify.ps1 adds that one entry to the map itself, hand-written, same",
+    "                  reason it cannot be named in this file. Earlier, this file noted",
+    "                  that gates-manifest-check.ps1 traces verify-stage entries 'by value",
+    "                  without a separate title field' - true of THAT check's own bidirectional",
+    "                  id trace (retired since: once verify.ps1 reads",
+    "                  its map from this file directly, comparing verify.ps1's ids against this",
+    "                  file's ids proves nothing two independent sources didn't already agree on",
+    "                  by construction). scripts/verify-stage-id-map-check.ps1 is the check that",
+    "                  now needs the title: it confirms every Invoke-Step call in verify.ps1 has",
+    "                  a declared entry here (and vice versa), which an id-only field cannot do.",
+    "  prGatesJob    - the job name in pr-gates.yml, for tier pr-gates-job entries.",
+    "  hooks         - array of { hookEvent, matcher, prohibition, issues[] }, for tier hook",
+    "                  entries (was scripts/hook-gates.json - MOVED here, file deleted).",
+    "  pwsh7         - true if this gate must declare '#Requires -Version 7' as its literal",
+    "                  first line (was scripts/pwsh7-gates.json's membership - MOVED here,",
+    "                  file deleted; scripts/pwsh7-requires-check.ps1 now reads this field",
+    "                  directly).",
+    "  scanUsage     - true if this gate walks a path set and must call",
+    "                  Write-GateScanCount/Assert-GateScanNonEmpty (was scripts/",
+    "                  gate-scan-declared.json - MOVED here, file deleted).",
+    "  pesterTests   - array of scripts/tests/*.tests.ps1 paths that prove this gate uses",
+    "                  Pester (Describe/It/Mock), not the retired fake-gh PATH shim (was",
+    "                  scripts/pester-gates.json's own list - MOVED here, file deleted;",
+    "                  no checker validates this metadata any more).",
+    "",
+    "What did NOT move here, and why (see PR body for the full reasoning):",
+    "  - scripts/pwsh7-gates.json and scripts/pester-gates.json both moved into this file in a",
+    "    follow-up commit to this same PR, once the open PR that held both merged - they were",
+    "    deliberately NOT folded in the PR's first commit (ffb8869) because deleting a file an",
+    "    open PR also touches is a guaranteed conflict; this manifest carried a 'pwsh7Followup'/",
+    "    'pesterFollowup' snapshot note instead, until that PR",
+    "    landed and the real fold-in (this commit) closed both. scripts/gates-manifest-check.ps1",
+    "    no longer traces a 'pwsh7'/'pesterTests' surface for the same reason it never traced",
+    "    'hook'/'scanUsage': there is no second file left for either to drift from.",
+    "  - scripts/verify.ps1's own $script:stageIdMap was READ by scripts/gates-manifest-check.ps1",
+    "    (parsed the same way scripts/verify-stage-id-map-check.ps1 parsed it) rather than edited",
+    "    or replaced, when this file was first built - verify.ps1 was held by two",
+    "    open PRs at the time, and AC-3 (verify.ps1 reading its stage list FROM this",
+    "    manifest) was deliberately deferred to a follow-up, which landed AC-3: verify.ps1",
+    "    now builds $script:stageIdMap from this file's verify-stage entries' verifyStageTitle/id",
+    "    fields at runtime (plus its own hand-written entry for the one id this file omits, see",
+    "    verifyStagePatternExemptions below); it is no longer a hand-written literal.",
+    "    gates-manifest-check.ps1's old verify-stage leg (comparing verify.ps1's map ids against",
+    "    this file's ids) was retired by the same change, not kept as a leg - once verify.ps1",
+    "    reads its map from here directly, that comparison could only ever agree by construction",
+    "    (see that script's own header). scripts/verify-stage-id-map-check.ps1 re-points at this",
+    "    file's verifyStageTitle field instead of verify.ps1's former hashtable literal, and keeps",
+    "    doing the one comparison that stayed a real invariant: every Invoke-Step call in",
+    "    verify.ps1 has a declared entry here, and vice versa.",
+    "  - .github/workflows/pr-gates.yml's job list is likewise READ, not generated from this",
+    "    manifest (AC-4's weaker form - checked against it by machine, not generated - chosen",
+    "    over YAML codegen, to keep this PR's diff to data + one new checker script).",
+    "gate-callers.tests.ps1 rejects orphan entries. ciSelfCheck runs a deterministic gate against the real tree in CI; ownerCaller names an explicit manual command. Mock-only unit tests are not callers."
+  ],
+  "models": {
+    "_comment": "The ONLY place model classes map to exact ids. Roles and loop rounds pick a class (opus / sonnet); scripts/lib/model-resolve.ps1 turns it into the id passed to claude --model. A short alias is never passed (Claude Code resolved it to Opus 5 instead of 5.5). A model change is one line here.",
+    "opus": "claude-opus-5-5",
+    "sonnet": "claude-sonnet-5-5"
+  },
+  "modelPrices": {
+    "_comment": "USD per million tokens. Source and date of the last check are recorded here (the daily currency check was deleted, tag anwisa-2.x-final).",
+    "source": "session dashboard calculation; refresh from the Anthropic pricing page",
+    "checked": "2026-09-30",
+    "prices": {
+      "claude-opus-5": {
+        "input": 5,
+        "output": 25
+      },
+      "claude-sonnet-5": {
+        "input": 5,
+        "output": 25
+      },
+      "claude-opus-5-5": {
+        "input": 4,
+        "output": 20
+      },
+      "claude-sonnet-5-5": {
+        "input": 4,
+        "output": 20
+      }
+    }
+  },
+  "factoryLoop": {
+    "_comment": "Config of the old factory loop (the loop was deleted, tag anwisa-2.x-final - kept scripts still read some keys: currentMilestone, repos[].mainCheck, checkQueue*, pmTriage*). wipLimit = live agent runs per loop; machineProcessCap = live agent processes per machine. repos[].root '.' = this harness checkout; maintenance[].args may use {root} and {repo}. priorityLaneCap = agent slots only priority work takes (class 1 = wave:0 / conveyor-blocker on the PR or its closing issue, or priority:expedite, expedite first); priority work fills the lane first, then ordinary free slots, and ordinary work never takes a lane slot. wipLimit and machineProcessCap bound ordinary work only (lane runs up to the lane cap do not count against them), so a machine runs at most machineProcessCap + priorityLaneCap agent processes. 0 = no lane. machineProcessCap is only a ceiling; the slot limit is the tighter of it and the machine reserve - no new agent (lane included) starts while free RAM is below minFreeRamGb or CPU load above maxCpuPct (0 = that check off); a reading that cannot be taken (capReason unmeasured, e.g. macOS before vm_stat support) limits slots to unmeasuredProcessCap (0 = no such ceiling); machine-local overrides of any key live in the untracked .state/factory-loop.local.json (e.g. a 16 GB MacBook: wipLimit and machineProcessCap 4, ~1 GB peak per agent); the pass counters carry freeRamGb, cpuPct, capReason and machineMemory (claude/pwsh count and GB by kind: loopAgent, desktop, other).",
+    "wipLimit": 10,
+    "machineProcessCap": 10,
+    "minFreeRamGb": 2,
+    "unmeasuredProcessCap": 4,
+    "maxCpuPct": 85,
+    "cpuOwnLoadFloorProcesses": 3,
+    "minFreeDiskGb": 10,
+    "priorityLaneCap": 2,
+    "_maxLaunchesPerPassComment": "MaxLaunchesPerPass = most agents one pass starts (judge included; 0 = no limit). Without it a pass with headroom filled every free slot at once and the next passes had no RAM/CPU left for urgent PR work. maxNewTasksPerPass = most NEW tasks one pass starts (0 = no limit): the remaining headroom is kept for urgent PR actions (review/escalate/fix) due on the next pass. Raised from 3/2 to 6/4 - with an idle machine (wip=0, free=10) the 3/2 ceiling itself held 12-14 ready tasks and PRs per pass ('skip: launch-ceiling'); the machine reserve (minFreeRamGb, maxCpuPct, minFreeDiskGb) still stops a launch when the machine is tight.",
+    "maxLaunchesPerPass": 6,
+    "maxNewTasksPerPass": 4,
+    "livenessMinutes": 20,
+    "incidentMaxPerHour": 5,
+    "_milestoneComment": "CurrentMilestone = number of the milestone a task the loop filed itself is born in; 0 = no milestone; log the reason for controller assignment. Closed milestones are never used. Change it when the owner moves the plan to the next milestone.",
+    "currentMilestone": 9,
+    "stuckPasses": 6,
+    "judgmentStuckMinutes": 180,
+    "judgmentNoRuleMinutes": 60,
+    "agentFailStreak": 3,
+    "claimNotReleasedPasses": 3,
+    "noMergeMinutes": 90,
+    "_capComment": "The launch cap: noProgressRunCap runs with no push cap a (PR, role, head, action); noProgressCapHours is the time ceiling; a capped PR goes to the judge after noProgressJudgmentPasses capped passes, a priority one after noProgressUrgentJudgmentPasses. factory-config-check.ps1 requires every factoryLoop.review expectation to be no stricter than the loop constant that governs the same wait.",
+    "noProgressRunCap": 2,
+    "noProgressCapHours": 3,
+    "noProgressJudgmentPasses": 6,
+    "noProgressUrgentJudgmentPasses": 2,
+    "waitCiMinutes": 60,
+    "waitCiNotStartedMinutes": 15,
+    "_ghComment": "GhBudget = gh calls per pass by kind (the pass log's counters.gh); a pass above it carries counters.gh.overBudget - a metric for analysis, never an incident. ghPause* = the loop-wide pause after GitHub refuses a call with a rate limit and names no Retry-After (minutes; doubled after a recent pause, capped).",
+    "ghBudget": {
+      "graphqlPerPass": 12,
+      "restPerPass": 60
+    },
+    "ghPauseMinutes": 5,
+    "ghPauseMaxMinutes": 60,
+    "ghPauseChainMinutes": 30,
+    "_checkQueueComment": "The check queue as a resource (scripts/lib/check-queue.ps1), read from the one `gh run list --status queued` the pass already makes: a machine lane (first runsOn label of the workflow in .anwisa/factory.json) with more than checkQueueMaxQueued queued runs, or whose oldest queued run waited more than checkQueueMaxOldestMinutes, is jammed (0 = that threshold off). A jam is ONE urgent conveyor-blocker finding per lane (the per-PR ci-not-started / ci-not-finished / no-merge-90min symptoms are folded into it), and while it stands checkQueueBlockNewTasks stops workers on NEW tasks (each adds a PR to the same queue); fixes and reviews of open PRs go on. If the stop is too strict, change the threshold, never delete the measurement.",
+    "checkQueueMaxQueued": 20,
+    "checkQueueMaxOldestMinutes": 45,
+    "_checkQueueLaneComment": "Verify lane: the oldest wait that stops new-task workers is 10 minutes. The run count limit of a lane is checkQueueMaxQueuedPerRunner x its runners in .anwisa/factory.json (verify: 2 runners). An in_progress run with a queued job counts as queued in its workflow's lane (at most checkQueueJobsFetchLimit jobs reads per pass).",
+    "checkQueueLaneMaxOldestMinutes": {
+      "verify": 10
+    },
+    "checkQueueMaxQueuedPerRunner": 3,
+    "checkQueueBlockNewTasks": true,
+    "checkQueueNoJobsMinutes": 60,
+    "checkQueueJobsFetchLimit": 5,
+    "repos": [
+      {
+        "repo": "{anwisaRepo}",
+        "root": ".",
+        "mainCheck": "verify-main.yml",
+        "maintenance": [
+          {
+            "name": "hook-worktree-sync-check",
+            "script": "scripts/hook-worktree-sync-check.ps1",
+            "args": [
+              "-RepoRoot",
+              "{root}"
+            ]
+          }
+        ]
+      }
+    ],
+    "_pmTriageReposComment": "Repos whose open issues without a status:* label get the hourly PM pass and the 2-hour watchdog. Independent of repos (workers): a target project takes issues but runs no worker here. Target repos are named only in the loop host's untracked .state/factory-loop.local.json (per-key override): this tree carries no target-project context. A relative root is resolved against the harness root.",
+    "_pmTriagePausedReposComment": "Tracked per-repo PM pause, valid on every machine and not lifted by pmTriageRepos in either file (only a local pmTriagePausedRepos key overrides this list). A listed repo is reported as paused by the retained triage-packet and triage-apply tools; Sortie dispatch and the status:next queue are untouched. TO LIFT THE PAUSE: remove the repo from this list.",
+    "pmTriagePausedRepos": [],
+    "_queuePromotePausedReposComment": "A listed repo gets no queue promotion: the pass does not move a status:backlog task to status:next when the head is empty, and prints queue-promote:<repo>=paused. Empty by default; a repo is listed only on an explicit owner Decision: line in an issue. TO LIFT: remove the repo from this list.",
+    "queuePromotePausedRepos": [],
+    "_pmTriageOwnerOnlyReposComment": "A listed repo gets the PM pass, but triage-apply.ps1 refuses a `next` decision without priority:expedite (the owner's marker) and a `backlog` decision for a task already in status:next (owner-set). Other decisions are unchanged; triage-packet.ps1 opens with a line naming the mode. A local .state/factory-loop.local.json key overrides this list. Use it when the PM may start new work only when it comes from the owner. TO GET THE FULL PM PASS: remove the repo from this list; TO TURN THE PM PASS OFF: put it into pmTriagePausedRepos.",
+    "pmTriageOwnerOnlyRepos": [
+      "{anwisaRepo}"
+    ],
+    "pmTriageRepos": [
+      {
+        "repo": "{anwisaRepo}",
+        "root": "."
+      }
+    ]
+  },
+  "verifyStagePatternExemptions": [
+    "One scripts/verify.ps1 stage-id-map value is not listed literally as a gates[] entry:",
+    "the harness canon's platform-name gate (the one Invoke-Step title/value ending in",
+    "\"-free\", right next to \"required-reading\"/\"links\" in verify.ps1's own map). Writing",
+    "that value down in ANY tracked file under scripts/ or docs/ other than scripts/verify.ps1",
+    "itself is exactly what that same gate forbids (scripts/lib/canon-gates.ps1's own",
+    "$canonForbiddenTermExempt has exactly one entry, scripts/verify.ps1) - scripts/gates.json",
+    "is under scripts/ and carries no such exemption, so writing the term here would fail that",
+    "gate on this very file. scripts/gates-manifest-check.ps1 accounts for exactly one",
+    "verify-stage value matching the shape '*-free' without ever naming it, the same",
+    "match-by-shape discipline scripts/tests/verify-stage-id-map-check.tests.ps1's own header",
+    "already documents for the identical reason. Match-by-shape alone could not tell a genuine",
+    "rename of that id apart from a silent swap for a different '-free' id (a review finding), so",
+    "an identity check was added on top of the shape match -",
+    "once exactly one stage-id-map value matched '*-free', its SHA-256 hex fingerprint was",
+    "compared against -ExpectedFreeIdHash, a parameter default in scripts/gates-manifest-check.ps1",
+    "itself (never the literal id, for the same forbidden-term reason as above). A later change moved",
+    "the whole verify-stage leg (including this identity check) out of gates-manifest-check.ps1",
+    "into scripts/verify-stage-id-map-check.ps1, title-shaped instead of id-shaped - but the move",
+    "carried the shape-count check across without rebuilding the identity check on the new ground,",
+    "so a silent swap for a different '-free'-shaped title went uncaught until a follow-up",
+    "found the gap and restored the identity check (SHA-256 digest of the title,",
+    "compared against -ExpectedFreeTitleHash) directly in scripts/verify-stage-id-map-check.ps1 -",
+    "see that script's own header, 'THE IDENTITY CHECK', for the current form; ADR-007",
+    "(docs/decisions/ADR-007-zero-copy-gate-execution.md, Decision item 8's own added note) records",
+    "the same finding and fix. A mismatch reddens with a 'PATTERN-EXEMPTION IDENTITY' finding,",
+    "distinct from the 'PATTERN-EXEMPTION' count finding this paragraph describes; a deliberate",
+    "rename updates -ExpectedFreeTitleHash's default, an undetected swap does not.",
+    "",
+    "verify.ps1 itself carries this one entry's title=>id pair as a hand-written literal line,",
+    "right next to (not inside) the loop that builds the rest of $script:stageIdMap from this",
+    "file - scripts/verify-stage-id-map-check.ps1 accounts for it the same way,",
+    "matching the Invoke-Step title by shape rather than requiring a gates.json entry for it.",
+    "",
+    "This is the one place scripts/gates.json is knowingly incomplete BY THIS PATTERN-EXEMPTION",
+    "RULE SPECIFICALLY - a structural exception forced by a different gate's own rule, not an",
+    "oversight. It does NOT mean this is the only way this file can be incomplete in general:",
+    "gates[] was originally built as the union of scripts/verify.ps1's stage-id map, .github/",
+    "workflows/pr-gates.yml's job list, and the (now-partly-deleted) JSON manifests - a union",
+    "can prove nothing was LOST relative to those inputs, but cannot prove nothing was ALWAYS",
+    "MISSING from all of them (a 'pester-only' gate absent from every one of those surfaces is",
+    "absent from their union by definition). Independent review of this file's first version",
+    "found exactly that: six real, currently-running gates - including",
+    "scripts/gates-manifest-check.ps1 itself - had no entry here at all. scripts/",
+    "gates-manifest-check.ps1's fifth leg (its own header, 'THE FIFTH SURFACE') now traces a",
+    "surface independent of this file's own derivation - every top-level scripts/*-check.ps1",
+    "file with a matching scripts/tests/*.tests.ps1 file must appear in gates[] - so a future",
+    "gate in that same 'pester-only, never in any of the four traced surfaces' shape is",
+    "discoverable, not silently missing the way the six above were."
+  ],
+  "gates": [
+    {
+      "id": "required-reading",
+      "path": null,
+      "tiers": [
+        "verify-stage"
+      ],
+      "verifyStageTitle": "required-reading (harness canon)"
+    },
+    {
+      "id": "links",
+      "path": null,
+      "tiers": [
+        "verify-stage"
+      ],
+      "verifyStageTitle": "links (harness canon)"
+    },
+    {
+      "id": "ci-history-check",
+      "path": null,
+      "tiers": [
+        "verify-stage",
+        "pr-gates-job"
+      ],
+      "prGatesJob": "light-gates",
+      "verifyStageTitle": "CI git history check"
+    },
+    {
+      "id": "exec-bit-check",
+      "path": "scripts/exec-bit-check.ps1",
+      "tiers": [
+        "verify-stage",
+        "pr-gates-job"
+      ],
+      "prGatesJob": "light-gates",
+      "cpuTimeBudget": true,
+      "verifyStageTitle": "execute bit check for scripts/tests/helpers"
+    },
+    {
+      "id": "verify-stage-id-map-check",
+      "path": "scripts/verify-stage-id-map-check.ps1",
+      "tiers": [
+        "verify-stage",
+        "pr-gates-job"
+      ],
+      "prGatesJob": "light-gates",
+      "pwsh7": true,
+      "scanUsage": true,
+      "cpuTimeBudget": true,
+      "verifyStageTitle": "verify stage-id map check"
+    },
+    {
+      "id": "declared-paths-check",
+      "path": "scripts/declared-paths-check.ps1",
+      "tiers": [
+        "verify-stage",
+        "pr-gates-job"
+      ],
+      "prGatesJob": "light-gates",
+      "pwsh7": true,
+      "scanUsage": true,
+      "cpuTimeBudget": true,
+      "verifyStageTitle": "declared paths check"
+    },
+    {
+      "id": "workflow-timeout-check",
+      "path": "scripts/workflow-timeout-check.ps1",
+      "tiers": [
+        "verify-stage",
+        "pr-gates-job"
+      ],
+      "prGatesJob": "light-gates",
+      "cpuTimeBudget": true,
+      "verifyStageTitle": "workflow timeout check"
+    },
+    {
+      "id": "label-dictionary-check",
+      "path": "scripts/label-dictionary-check.ps1",
+      "tiers": [
+        "verify-stage",
+        "pr-gates-job"
+      ],
+      "prGatesJob": "light-gates",
+      "pwsh7": true,
+      "scanUsage": true,
+      "verifyStageTitle": "label dictionary check"
+    },
+    {
+      "id": "link-check",
+      "path": "scripts/link-check.ps1",
+      "tiers": [
+        "verify-stage",
+        "pr-gates-job"
+      ],
+      "prGatesJob": "light-gates",
+      "scanUsage": true,
+      "cpuTimeBudget": true,
+      "verifyStageTitle": "link check (TASK-013)"
+    },
+    {
+      "id": "function-duplication-check",
+      "path": "scripts/function-duplication-check.ps1",
+      "tiers": [
+        "verify-stage",
+        "pr-gates-job"
+      ],
+      "prGatesJob": "light-gates",
+      "scanUsage": true,
+      "cpuTimeBudget": true,
+      "verifyStageTitle": "function duplication check"
+    },
+    {
+      "id": "brief-background-ban-check",
+      "path": "scripts/brief-background-ban-check.ps1",
+      "tiers": [
+        "verify-stage",
+        "pr-gates-job"
+      ],
+      "prGatesJob": "light-gates",
+      "cpuTimeBudget": true,
+      "verifyStageTitle": "brief no-background/report-ends-session rule check"
+    },
+    {
+      "id": "operational-project-name-check",
+      "path": "scripts/operational-project-name-check.ps1",
+      "tiers": [
+        "verify-stage",
+        "pr-gates-job"
+      ],
+      "prGatesJob": "light-gates",
+      "pwsh7": true,
+      "scanUsage": true,
+      "cpuTimeBudget": true,
+      "pesterTests": [
+        "scripts/tests/operational-project-name-check.tests.ps1"
+      ],
+      "verifyStageTitle": "operational project-name check"
+    },
+    {
+      "id": "publish-scan",
+      "path": "scripts/publish-scan.ps1",
+      "tiers": [
+        "verify-stage",
+        "pr-gates-job"
+      ],
+      "prGatesJob": "light-gates",
+      "pwsh7": true,
+      "cpuTimeBudget": true,
+      "pesterTests": [
+        "scripts/tests/publish-scan.tests.ps1"
+      ],
+      "verifyStageTitle": "publish scan"
+    },
+    {
+      "id": "factory-version-chain-sync-check",
+      "path": "scripts/factory-version-chain-sync-check.ps1",
+      "tiers": [
+        "verify-stage",
+        "pr-gates-job"
+      ],
+      "prGatesJob": "light-gates",
+      "pwsh7": true,
+      "scanUsage": true,
+      "cpuTimeBudget": true,
+      "pesterTests": [
+        "scripts/tests/factory-version-chain-sync-check.tests.ps1"
+      ],
+      "verifyStageTitle": "factory version-chain sync check"
+    },
+    {
+      "id": "pin-reachability-check",
+      "path": "scripts/pin-reachability-check.ps1",
+      "tiers": [
+        "verify-stage",
+        "pr-gates-job"
+      ],
+      "prGatesJob": "light-gates",
+      "scanUsage": true,
+      "cpuTimeBudget": true,
+      "verifyStageTitle": "pin reachability check"
+    },
+    {
+      "id": "mojibake",
+      "path": "scripts/mojibake-check.ps1",
+      "tiers": [
+        "verify-stage",
+        "pr-gates-job"
+      ],
+      "prGatesJob": "light-gates",
+      "scanUsage": true,
+      "cpuTimeBudget": true,
+      "verifyStageTitle": "mojibake check"
+    },
+    {
+      "id": "ps1-bom-check",
+      "path": "scripts/ps1-bom-check.ps1",
+      "tiers": [
+        "verify-stage",
+        "pr-gates-job"
+      ],
+      "prGatesJob": "light-gates",
+      "pwsh7": true,
+      "scanUsage": true,
+      "cpuTimeBudget": true,
+      "verifyStageTitle": "PS1 BOM / non-ASCII string literal check"
+    },
+    {
+      "id": "windows-only-calls-check",
+      "path": "scripts/windows-only-calls-check.ps1",
+      "tiers": [
+        "verify-stage",
+        "pr-gates-job"
+      ],
+      "prGatesJob": "light-gates",
+      "pwsh7": true,
+      "scanUsage": true,
+      "cpuTimeBudget": true,
+      "verifyStageTitle": "Windows-only calls in scripts/tests check"
+    },
+    {
+      "id": "comment-language",
+      "path": "scripts/comment-language-check.ps1",
+      "tiers": [
+        "verify-stage",
+        "pr-gates-job"
+      ],
+      "prGatesJob": "light-gates",
+      "scanUsage": true,
+      "cpuTimeBudget": true,
+      "verifyStageTitle": "comment language check"
+    },
+    {
+      "id": "standalone-docs",
+      "path": "scripts/standalone-docs-check.ps1",
+      "tiers": [
+        "verify-stage",
+        "pr-gates-job"
+      ],
+      "prGatesJob": "light-gates",
+      "pwsh7": true,
+      "scanUsage": true,
+      "cpuTimeBudget": true,
+      "pesterTests": [
+        "scripts/tests/standalone-docs-check.tests.ps1"
+      ],
+      "verifyStageTitle": "standalone docs check"
+    },
+    {
+      "id": "worklog-format-check",
+      "path": "scripts/worklog-format-check.ps1",
+      "tiers": [
+        "verify-stage",
+        "pr-gates-job"
+      ],
+      "prGatesJob": "light-gates",
+      "cpuTimeBudget": true,
+      "verifyStageTitle": "worklog format check"
+    },
+    {
+      "id": "context-size",
+      "path": "scripts/context-size.ps1",
+      "tiers": [
+        "verify-stage",
+        "pr-gates-job"
+      ],
+      "prGatesJob": "light-gates",
+      "cpuTimeBudget": true,
+      "verifyStageTitle": "context-size (required context <= 16000 characters)"
+    },
+    {
+      "id": "infra-tests",
+      "path": "scripts/tests/run-tests.ps1",
+      "tiers": [
+        "verify-stage"
+      ],
+      "verifyStageTitle": "infra tests (scripts/tests)"
+    },
+    {
+      "id": "linked-issue-check",
+      "path": "scripts/linked-issue-check.ps1",
+      "tiers": [
+        "pr-gates-job",
+        "pester-only"
+      ],
+      "prGatesJob": "linked-issue",
+      "pesterTests": [
+        "scripts/tests/linked-issue-check.tests.ps1"
+      ]
+    },
+    {
+      "id": "pr-overlap-gate",
+      "path": "scripts/pr-overlap-gate.ps1",
+      "tiers": [
+        "pr-gates-job",
+        "pester-only"
+      ],
+      "prGatesJob": "pr-overlap",
+      "pesterTests": [
+        "scripts/tests/pr-overlap-gate.tests.ps1"
+      ]
+    },
+    {
+      "id": "new-tests-check",
+      "path": "scripts/new-tests-check.ps1",
+      "tiers": [
+        "pester-only"
+      ],
+      "pesterTests": [
+        "scripts/tests/new-tests-check.tests.ps1"
+      ]
+    },
+    {
+      "id": "pr-body-check",
+      "path": "scripts/pr-body-check.ps1",
+      "tiers": [
+        "pr-gates-job",
+        "pester-only"
+      ],
+      "prGatesJob": "pr-body",
+      "pwsh7": true,
+      "pesterTests": [
+        "scripts/tests/pr-body-check.tests.ps1"
+      ]
+    },
+    {
+      "id": "rule-answer-check",
+      "path": "scripts/rule-answer-check.ps1",
+      "tiers": [
+        "pr-gates-job",
+        "pester-only"
+      ],
+      "prGatesJob": "rule-answer-check",
+      "pesterTests": [
+        "scripts/tests/rule-answer-check.tests.ps1"
+      ]
+    },
+    {
+      "id": "gate-removal-notice-check",
+      "path": "scripts/gate-removal-notice-check.ps1",
+      "tiers": [
+        "pr-gates-job"
+      ],
+      "prGatesJob": "gate-removal-notice"
+    },
+    {
+      "id": "deny-ci-wait",
+      "path": "scripts/hooks/deny-ci-wait.ps1",
+      "tiers": [
+        "hook"
+      ],
+      "hooks": [
+        {
+          "hookEvent": "PreToolUse",
+          "matcher": "Monitor|ScheduleWakeup|Bash|PowerShell",
+          "prohibition": "no-waiting-on-ci-inside-agents",
+          "issues": [
+            878,
+            852
+          ],
+          "codex": {
+            "hookEvent": "PreToolUse",
+            "matcher": "^Bash$"
+          }
+        }
+      ]
+    },
+    {
+      "id": "deny-part-of-closing-commit",
+      "path": "scripts/hooks/deny-part-of-closing-commit.ps1",
+      "tiers": [
+        "hook"
+      ],
+      "pwsh7": true,
+      "pesterTests": [
+        "scripts/tests/deny-part-of-closing-commit.tests.ps1",
+        "scripts/tests/commit-message-guard.tests.ps1"
+      ],
+      "hooks": [
+        {
+          "hookEvent": "PreToolUse",
+          "matcher": "Bash|PowerShell",
+          "prohibition": "no-closing-keyword-on-part-of-commit",
+          "issues": [
+            1335
+          ],
+          "codex": {
+            "hookEvent": "PreToolUse",
+            "matcher": "^Bash$"
+          }
+        }
+      ]
+    },
+    {
+      "id": "deny-pr-body-gates",
+      "path": "scripts/hooks/deny-pr-body-gates.ps1",
+      "tiers": [
+        "hook"
+      ],
+      "pwsh7": true,
+      "pesterTests": [
+        "scripts/tests/deny-pr-body-gates.tests.ps1"
+      ],
+      "hooks": [
+        {
+          "hookEvent": "PreToolUse",
+          "matcher": "Bash|PowerShell",
+          "prohibition": "no-pr-create-or-edit-with-failing-body-checks",
+          "issues": [
+            3248
+          ],
+          "codex": {
+            "hookEvent": "PreToolUse",
+            "matcher": "^Bash$"
+          }
+        }
+      ]
+    },
+    {
+      "id": "deny-main-checkout-writes",
+      "path": "scripts/hooks/deny-main-checkout-writes.ps1",
+      "tiers": [
+        "hook"
+      ],
+      "hooks": [
+        {
+          "hookEvent": "PreToolUse",
+          "matcher": "Edit|Write|Bash|PowerShell",
+          "prohibition": "no-main-checkout-writes",
+          "issues": [
+            379,
+            418
+          ],
+          "codex": {
+            "hookEvent": "PreToolUse",
+            "matcher": "^(Bash|apply_patch)$"
+          }
+        }
+      ]
+    },
+    {
+      "id": "stop-guard",
+      "path": "scripts/hooks/stop-guard.ps1",
+      "tiers": [
+        "hook"
+      ],
+      "hooks": [
+        {
+          "hookEvent": "Stop",
+          "matcher": null,
+          "prohibition": "no-ending-turn-while-waiting-on-monitor",
+          "issues": [
+            43
+          ],
+          "codex": {
+            "hookEvent": "Stop",
+            "matcher": null
+          }
+        },
+        {
+          "hookEvent": "SubagentStop",
+          "matcher": null,
+          "prohibition": "no-ending-turn-while-waiting-on-monitor",
+          "issues": [
+            43
+          ],
+          "codex": {
+            "hookEvent": "SubagentStop",
+            "matcher": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "pwsh7-requires-check",
+      "path": "scripts/pwsh7-requires-check.ps1",
+      "tiers": [
+        "pester-only"
+      ],
+      "pwsh7": true,
+      "ciSelfCheck": true
+    },
+    {
+      "id": "pr-gates-invariants-check",
+      "path": "scripts/pr-gates-invariants-check.ps1",
+      "tiers": [
+        "pester-only"
+      ],
+      "pwsh7": true,
+      "ciSelfCheck": true
+    },
+    {
+      "id": "gate-scan-usage-check",
+      "path": "scripts/gate-scan-usage-check.ps1",
+      "tiers": [
+        "pester-only"
+      ],
+      "scanUsage": true,
+      "ciSelfCheck": true
+    },
+    {
+      "id": "hook-gates-check",
+      "path": "scripts/hook-gates-check.ps1",
+      "tiers": [
+        "pester-only"
+      ],
+      "ciSelfCheck": true
+    },
+    {
+      "id": "codex-hook-gates-check",
+      "path": "scripts/codex-hook-gates-check.ps1",
+      "tiers": [
+        "pester-only"
+      ],
+      "ciSelfCheck": true
+    },
+    {
+      "id": "pr-size-check",
+      "path": "scripts/pr-size-check.ps1",
+      "tiers": [
+        "pester-only"
+      ],
+      "pesterTests": [
+        "scripts/tests/pr-size-check.tests.ps1"
+      ],
+      "ownerCaller": ".claude/skills/dev-process/SKILL.md"
+    },
+    {
+      "id": "gh-comment",
+      "path": "scripts/gh-comment.ps1",
+      "tiers": [
+        "pester-only"
+      ],
+      "pesterTests": [
+        "scripts/tests/gh-comment.tests.ps1"
+      ]
+    },
+    {
+      "id": "issue-intake",
+      "path": "scripts/issue-intake.ps1",
+      "tiers": [
+        "pester-only"
+      ],
+      "pwsh7": true,
+      "pesterTests": [
+        "scripts/tests/issue-intake.tests.ps1"
+      ]
+    },
+    {
+      "id": "gh-reviewer",
+      "path": "scripts/gh-reviewer.ps1",
+      "tiers": [
+        "pester-only"
+      ],
+      "pesterTests": [
+        "scripts/tests/gh-reviewer.tests.ps1",
+        "scripts/tests/gh-reviewer-bodyfile.tests.ps1",
+        "scripts/tests/gh-reviewer-self-approval.tests.ps1",
+        "scripts/tests/gh-reviewer-ancestry.tests.ps1"
+      ],
+      "ownerCaller": "scripts/anwisa/mac/prompts/review.md"
+    },
+    {
+      "id": "main-race-guard",
+      "path": "scripts/main-race-guard.ps1",
+      "tiers": [
+        "pester-only"
+      ],
+      "pwsh7": true,
+      "pesterTests": [
+        "scripts/tests/main-race-guard.tests.ps1"
+      ]
+    },
+    {
+      "id": "daily-red-to-issue",
+      "path": "scripts/daily-red-to-issue.ps1",
+      "tiers": [
+        "pester-only"
+      ],
+      "pwsh7": true,
+      "pesterTests": [
+        "scripts/tests/daily-red-to-issue.tests.ps1"
+      ]
+    },
+    {
+      "id": "factory-config-check",
+      "path": "scripts/factory-config-check.ps1",
+      "tiers": [
+        "pester-only"
+      ],
+      "pwsh7": true,
+      "pesterTests": [
+        "scripts/tests/factory-config-check.tests.ps1"
+      ]
+    },
+    {
+      "id": "factory-config-dryrun",
+      "path": "scripts/factory-config-dryrun.ps1",
+      "tiers": [
+        "pester-only"
+      ],
+      "pwsh7": true,
+      "pesterTests": [
+        "scripts/tests/factory-config-dryrun.tests.ps1"
+      ],
+      "ownerCaller": "docs/factory-config-v2.md"
+    },
+    {
+      "id": "hosted-runner-check",
+      "path": "scripts/hosted-runner-check.ps1",
+      "tiers": [
+        "pester-only"
+      ],
+      "pwsh7": true,
+      "pesterTests": [
+        "scripts/tests/hosted-runner-check.tests.ps1"
+      ]
+    },
+    {
+      "id": "gate-coverage-check",
+      "path": "scripts/gate-coverage-check.ps1",
+      "tiers": [
+        "pester-only"
+      ],
+      "pwsh7": true,
+      "pesterTests": [
+        "scripts/tests/gate-coverage-check.tests.ps1"
+      ],
+      "ciSelfCheck": true
+    },
+    {
+      "id": "repo-protection-audit-check",
+      "path": "scripts/repo-protection-audit-check.ps1",
+      "tiers": [
+        "pester-only"
+      ],
+      "pwsh7": true,
+      "pesterTests": [
+        "scripts/tests/repo-protection-audit-check.tests.ps1"
+      ],
+      "ownerCaller": "docs/decisions/ADR-014-how-anwisa-opens.md"
+    }
+  ]
+}

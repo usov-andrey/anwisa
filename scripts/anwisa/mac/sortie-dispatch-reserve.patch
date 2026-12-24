@@ -1,0 +1,951 @@
+diff --git a/internal/config/dispatch.go b/internal/config/dispatch.go
+index be351be..6345079 100644
+--- a/internal/config/dispatch.go
++++ b/internal/config/dispatch.go
+@@ -69,4 +69,7 @@ type DispatchRule struct {
+ 	Next string
+ 
++	// TokenReserve is the remaining token budget required before a new session.
++	TokenReserve int
++
+ 	// Match holds the per-key predicates evaluated with AND across
+ 	// keys and OR within a key. A zero Match matches every issue.
+@@ -165,10 +168,11 @@ type DispatchSelection struct {
+ // ruleKeyAllowed enumerates the closed set of recognized per-rule keys.
+ var ruleKeyAllowed = map[string]bool{
+-	"name":     true,
+-	"stage":    true,
+-	"next":     true,
+-	"match":    true,
+-	"agent":    true,
+-	"template": true,
++	"name":          true,
++	"stage":         true,
++	"next":          true,
++	"match":         true,
++	"agent":         true,
++	"template":      true,
++	"token_reserve": true,
+ }
+ 
+@@ -525,4 +529,8 @@ func parseDispatchRule(index int, elem any, agentKindProbe func(kind string) boo
+ 		return DispatchRule{}, nil, err
+ 	}
++	tokenReserve, err := coerceIntField(ruleMap, "token_reserve", tokenReserveField(index, name))
++	if err != nil {
++		return DispatchRule{}, nil, err
++	}
+ 	if hasStage && name == "" {
+ 		return DispatchRule{}, nil, &ConfigError{
+@@ -549,13 +557,34 @@ func parseDispatchRule(index int, elem any, agentKindProbe func(kind string) boo
+ 
+ 	return DispatchRule{
+-		Name:       name,
+-		Stage:      stage,
+-		Next:       next,
+-		Match:      match,
+-		Selection:  selection,
+-		IsCatchAll: stage == "" && isEmptyMatch(match),
++		Name:         name,
++		TokenReserve: tokenReserve,
++		Stage:        stage,
++		Next:         next,
++		Match:        match,
++		Selection:    selection,
++		IsCatchAll:   stage == "" && isEmptyMatch(match),
+ 	}, blockKeys, nil
+ }
+ 
++// ValidateTokenReserves checks reserves against the effective agent ceiling.
++func (d DispatchConfig) ValidateTokenReserves(maxTokens int) error {
++	for index, rule := range d.Rules {
++		if rule.TokenReserve < 0 {
++			return &ConfigError{Field: tokenReserveField(index, rule.Name), Message: "must be non-negative"}
++		}
++		if rule.TokenReserve > 0 && rule.TokenReserve >= maxTokens {
++			return &ConfigError{Field: tokenReserveField(index, rule.Name), Message: "must be less than agent.max_tokens"}
++		}
++	}
++	return nil
++}
++
++func tokenReserveField(index int, name string) string {
++	if name != "" {
++		return fmt.Sprintf("dispatch.rules[%s].token_reserve", name)
++	}
++	return fmt.Sprintf("dispatch.rules[%d].token_reserve", index)
++}
++
+ // parseStageLabel reads a rule's optional stage key. present reports
+ // whether the key exists, a null value included, because dropping a blank
+diff --git a/internal/config/dispatch_reserve_test.go b/internal/config/dispatch_reserve_test.go
+new file mode 100644
+index 0000000..26546f2
+--- /dev/null
++++ b/internal/config/dispatch_reserve_test.go
+@@ -0,0 +1,47 @@
++package config_test
++
++import (
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++
++	"github.com/sortie-ai/sortie/internal/workflow"
++)
++
++func TestDispatchReserveWorkflowValidation(t *testing.T) {
++	for _, tc := range []struct {
++		name, budget, field, wantError string
++		want                           int
++	}{
++		{"omitted with no ceiling", "", "", "", 0},
++		{"explicit zero", "", "      token_reserve: 0\n", "", 0},
++		{"accepted", "agent: {max_tokens: 1000}\n", "      token_reserve: 999\n", "", 999},
++		{"negative", "agent: {max_tokens: 1000}\n", "      token_reserve: -1\n", "must be non-negative", 0},
++		{"at ceiling", "agent: {max_tokens: 1000}\n", "      token_reserve: 1000\n", "must be less than agent.max_tokens", 0},
++		{"above ceiling", "agent: {max_tokens: 1000}\n", "      token_reserve: 1001\n", "must be less than agent.max_tokens", 0},
++		{"positive with no ceiling", "", "      token_reserve: 1\n", "must be less than agent.max_tokens", 0},
++		{"fractional", "agent: {max_tokens: 1000}\n", "      token_reserve: 1.5\n", "invalid integer", 0},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			path := filepath.Join(t.TempDir(), "WORKFLOW.md")
++			body := "---\n" + tc.budget + "dispatch:\n  rules:\n    - name: implement\n      agent: mock\n" + tc.field + "---\nWork.\n"
++			if err := os.WriteFile(path, []byte(body), 0600); err != nil {
++				t.Fatal(err)
++			}
++			manager, err := workflow.NewManager(path, nil)
++			if tc.wantError != "" {
++				if err == nil || !strings.Contains(err.Error(), "dispatch.rules[implement].token_reserve") || !strings.Contains(err.Error(), tc.wantError) {
++					t.Fatalf("load error = %v, want rule and %q", err, tc.wantError)
++				}
++				return
++			}
++			if err != nil {
++				t.Fatal(err)
++			}
++			if got := manager.Config().Dispatch.Rules[0].TokenReserve; got != tc.want {
++				t.Fatalf("reserve = %d, want %d", got, tc.want)
++			}
++		})
++	}
++}
+diff --git a/internal/orchestrator/budget_hold_notice.go b/internal/orchestrator/budget_hold_notice.go
+index c150ffd..b8effa2 100644
+--- a/internal/orchestrator/budget_hold_notice.go
++++ b/internal/orchestrator/budget_hold_notice.go
+@@ -75,4 +75,22 @@ func budgetHoldNoticeAllowed(state *State, now time.Time) bool {
+ }
+ 
++// maybePostBudgetHoldNotice returns false when pacing postpones delivery.
++func maybePostBudgetHoldNotice(state *State, router *route.Router, params budgetHoldNoticeParams, now time.Time) bool {
++	noticed, held := state.BudgetHoldNoticed[params.IssueID], params.Entry.Reason
++	// Crossing between the reserve and hard token ceiling keeps the same notice latch.
++	if noticed == held || (noticed != "" && budgetMetricReason(noticed) == budgetMetricReason(held)) {
++		return true
++	}
++	params.Delivery = router.Route(budgetHeldNotification(params.IssueID, params.Entry))
++	if params.Delivery.Empty() {
++		return true
++	}
++	if !budgetHoldNoticeAllowed(state, now) {
++		return false
++	}
++	postBudgetHoldNotice(state, params)
++	return true
++}
++
+ // postBudgetHoldNotice writes the durable notice row, records the memory
+ // entry, and starts the detached delivery. It makes no decision about
+@@ -161,5 +179,7 @@ func buildBudgetHoldComment(entry *BudgetExhaustedEntry) string {
+ 	word, hasWord := budgetHoldCeilingWords[entry.Reason]
+ 	setting, hasSetting := ceilingSettingByBudgetReason[entry.Reason]
+-	if hasWord && hasSetting {
++	if entry.Reason == budgetReasonReserve {
++		lines = append(lines, fmt.Sprintf("Dispatch rule %q requires a reserve of %d tokens.", entry.RuleName, entry.ReserveTokens))
++	} else if hasWord && hasSetting {
+ 		lines = append(lines, fmt.Sprintf("Ceiling: %s (%s)", word, setting))
+ 	}
+@@ -179,5 +199,7 @@ func buildBudgetHoldComment(entry *BudgetExhaustedEntry) string {
+ 	}
+ 
+-	if hasSetting {
++	if entry.Reason == budgetReasonReserve {
++		lines = append(lines, "Work continues under a new issue.")
++	} else if hasSetting {
+ 		lines = append(lines, fmt.Sprintf("Raising %s raises this ceiling.", setting))
+ 	}
+diff --git a/internal/orchestrator/dispatch_reserve.go b/internal/orchestrator/dispatch_reserve.go
+new file mode 100644
+index 0000000..dc49bb0
+--- /dev/null
++++ b/internal/orchestrator/dispatch_reserve.go
+@@ -0,0 +1,64 @@
++package orchestrator
++
++import (
++	"cmp"
++	"context"
++	"fmt"
++	"log/slog"
++	"time"
++
++	"github.com/sortie-ai/sortie/internal/config"
++	"github.com/sortie-ai/sortie/internal/domain"
++	"github.com/sortie-ai/sortie/internal/persistence"
++)
++
++// tokenReserveHold checks completed spend against the selected rule's reserve.
++// The caller checks the existing ceilings first.
++func tokenReserveHold(issue domain.Issue, route DispatchResolution, agent config.AgentConfig, usage persistence.IssueTokenUsage) *BudgetExhaustedEntry {
++	if route.TokenReserve <= 0 || agent.MaxTokens <= 0 || usage.TotalTokens < int64(agent.MaxTokens-route.TokenReserve) {
++		return nil
++	}
++	return &BudgetExhaustedEntry{
++		Identifier: issue.Identifier, DisplayID: issue.DisplayID,
++		Reason: budgetReasonReserve, RuleName: cmp.Or(route.RuleName, "<unnamed>"), ReserveTokens: route.TokenReserve,
++		UsedSessions: usage.Sessions, BudgetSessions: agent.MaxSessions,
++		UsedTokens: &usage.TotalTokens, BudgetTokens: int64(agent.MaxTokens),
++		UnmeasuredSessions: &usage.UnmeasuredSessions, StoppedInFlight: &usage.StoppedInFlight,
++	}
++}
++
++// The reserve and ceiling both contribute to the existing token-budget metrics.
++func budgetMetricReason(reason string) string {
++	if reason == budgetReasonReserve {
++		return budgetReasonToken
++	}
++	return reason
++}
++
++func announceBudgetHold(ctx context.Context, state *State, id string, entry *BudgetExhaustedEntry, metrics domain.Metrics, log *slog.Logger, now time.Time) {
++	if told, ok := state.BudgetAnnounced[id]; ok && told.Reason == entry.Reason {
++		entry.ExhaustedAt = told.At
++		return
++	}
++	entry.ExhaustedAt = now
++	state.BudgetAnnounced[id] = BudgetAnnouncement{Reason: entry.Reason, At: now}
++	attrs := []slog.Attr{
++		slog.String("reason", entry.Reason),
++		slog.Int("used_sessions", entry.UsedSessions),
++		slog.Int("budget_sessions", entry.BudgetSessions),
++	}
++	if entry.UsedTokens != nil {
++		attrs = append(attrs, slog.Int64("used_tokens", *entry.UsedTokens), slog.Int64("budget_tokens", entry.BudgetTokens))
++	}
++	if entry.Reason == budgetReasonReserve {
++		attrs = append(attrs,
++			slog.Int("reserve_tokens", entry.ReserveTokens),
++			slog.String("rule_name", entry.RuleName),
++			slog.String("ceiling_setting", fmt.Sprintf("dispatch.rules[%s].token_reserve", entry.RuleName)),
++		)
++	} else if setting, known := ceilingSettingByBudgetReason[entry.Reason]; known {
++		attrs = append(attrs, slog.String("ceiling_setting", setting))
++	}
++	log.LogAttrs(ctx, slog.LevelWarn, "candidate held by budget ceiling", attrs...)
++	metrics.IncBudgetExhaustions(budgetMetricReason(entry.Reason))
++}
+diff --git a/internal/orchestrator/dispatch_reserve_test.go b/internal/orchestrator/dispatch_reserve_test.go
+new file mode 100644
+index 0000000..1323c87
+--- /dev/null
++++ b/internal/orchestrator/dispatch_reserve_test.go
+@@ -0,0 +1,197 @@
++package orchestrator
++
++import (
++	"context"
++	"fmt"
++	"testing"
++	"time"
++
++	"github.com/sortie-ai/sortie/internal/config"
++	"github.com/sortie-ai/sortie/internal/domain"
++	"github.com/sortie-ai/sortie/internal/notify/route"
++	"github.com/sortie-ai/sortie/internal/persistence"
++	"github.com/sortie-ai/sortie/internal/registry"
++)
++
++func reserveHarness(t *testing.T, implement, review int) *runHarness {
++	cfg := runConfig(t, map[string]any{"agent": map[string]any{"kind": "mock", "max_tokens": 1000}})
++	cfg.Dispatch.Rules = []config.DispatchRule{
++		{Name: "implement", Match: config.DispatchMatch{Labels: []string{"work"}}, TokenReserve: implement},
++		{Name: "review", Stage: "stage-review", TokenReserve: review},
++	}
++	h := newRunHarness(t, cfg, "mock")
++	h.build()
++	h.o.router = route.NewRouter(h.tracker, nil)
++	h.o.updateRouter(cfg)
++	return h
++}
++
++func TestDispatchReserveTick(t *testing.T) {
++	t.Parallel()
++	for _, tc := range []struct {
++		name                 string
++		implement, review    int
++		used                 int64
++		labels               []string
++		wantRule, wantReason string
++	}{
++		{"implement threshold", 300, 100, 700, []string{"work"}, "implement", "token_reserve"},
++		{"one token below implement", 300, 100, 699, []string{"work"}, "implement", ""},
++		{"review threshold", 300, 100, 900, []string{"work", "stage-review"}, "review", "token_reserve"},
++		{"review uses its own reserve", 300, 100, 899, []string{"work", "stage-review"}, "review", ""},
++		{"zero reserve below mac22 ceiling", 0, 0, 999, []string{"work"}, "implement", ""},
++		{"zero reserve at mac22 ceiling", 0, 0, 1000, []string{"work"}, "", "token_budget"},
++		{"unmatched labels use no reserve", 300, 100, 999, nil, "", ""},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			h := reserveHarness(t, tc.implement, tc.review)
++			issue := candidate("issue", "TEST-1", tc.labels...)
++			h.tracker.candidates = []domain.Issue{issue}
++			h.store.tokenExhaustedIDs = []string{issue.ID}
++			h.store.tokenExhaustedUsage = map[string]persistence.IssueTokenUsage{issue.ID: {TotalTokens: tc.used}}
++
++			h.o.handleTick(context.Background())
++			h.state.WorkerWg.Wait()
++			h.state.TrackerOpsWg.Wait()
++			active, held := h.state.Running[issue.ID], h.state.BudgetExhausted[issue.ID]
++			if tc.wantReason == "" {
++				if held != nil || active == nil || active.RuleName != tc.wantRule {
++					t.Fatalf("running = %v, hold = %v, want dispatch on %q", active, held, tc.wantRule)
++				}
++				return
++			}
++			if active != nil || held == nil || held.Reason != tc.wantReason || held.RuleName != tc.wantRule {
++				t.Fatalf("running = %v, hold = %v, want %q for %q", active, held, tc.wantReason, tc.wantRule)
++			}
++		})
++	}
++}
++
++func TestDispatchReserveNotice(t *testing.T) {
++	t.Parallel()
++	h := reserveHarness(t, 300, 100)
++	issue := candidate("issue", "TEST-1", "work")
++	h.tracker.candidates = []domain.Issue{issue}
++	h.store.tokenExhaustedIDs = []string{issue.ID}
++	h.store.tokenExhaustedUsage = map[string]persistence.IssueTokenUsage{issue.ID: {TotalTokens: 700}}
++	ctx := context.Background()
++	h.o.handleTick(ctx)
++	h.state.WorkerWg.Wait()
++	h.state.TrackerOpsWg.Wait()
++	if held := h.state.BudgetExhausted[issue.ID]; held == nil {
++		t.Fatal("issue was not held")
++	}
++	recorded := h.state.BudgetExhausted[issue.ID].ExhaustedAt.Format(time.RFC3339)
++	h.o.handleTick(ctx)
++	// The hard ceiling supersedes the reserve without posting a second notice.
++	h.store.tokenExhaustedUsage[issue.ID] = persistence.IssueTokenUsage{TotalTokens: 1000}
++	h.o.handleTick(ctx)
++	h.state.TrackerOpsWg.Wait()
++
++	logs := logRecords(t, h.logs, "candidate held by budget ceiling")
++	if len(logs) != 2 {
++		t.Fatalf("hold records = %v, want one for reserve and one for hard ceiling", logs)
++	}
++	for key, want := range map[string]any{
++		"reason": "token_reserve", "used_tokens": float64(700), "budget_tokens": float64(1000),
++		"reserve_tokens": float64(300), "rule_name": "implement", "ceiling_setting": "dispatch.rules[implement].token_reserve",
++	} {
++		if got := logs[0][key]; got != want {
++			t.Errorf("reserve log %s = %v, want %v", key, got, want)
++		}
++	}
++	want := fmt.Sprintf("Sortie stopped dispatching this issue.\nRecorded: %s\nDispatch rule \"implement\" requires a reserve of 300 tokens.\nTokens: 700 of 1000\nWork continues under a new issue.", recorded)
++	calls := h.tracker.commentCalls
++	if len(calls) != 1 || calls[0].IssueID != issue.ID || calls[0].Text != want {
++		t.Fatalf("comments = %+v, want exactly one for %s with text:\n%s", calls, issue.ID, want)
++	}
++}
++
++func TestDispatchReserveStageHop(t *testing.T) {
++	t.Parallel()
++	h := reserveHarness(t, 100, 300)
++	issue := candidate("issue", "TEST-1", "work")
++	h.tracker.candidates = []domain.Issue{issue}
++	h.tracker.issues[issue.ID] = candidate(issue.ID, issue.Identifier, "work", "stage-review")
++	h.state.StageHops[issue.ID] = &StageHopEntry{Identifier: issue.Identifier, TargetRule: "review", TargetLabel: "stage-review"}
++	h.store.tokenExhaustedIDs = []string{issue.ID}
++	h.store.tokenExhaustedUsage = map[string]persistence.IssueTokenUsage{issue.ID: {TotalTokens: 700}}
++
++	h.o.handleTick(context.Background())
++	h.state.WorkerWg.Wait()
++	h.state.TrackerOpsWg.Wait()
++	if held := h.state.BudgetExhausted[issue.ID]; held == nil || held.RuleName != "review" || h.state.Running[issue.ID] != nil {
++		t.Fatalf("hold = %v, want reserve hold on the stage observed by direct read", held)
++	}
++}
++
++func TestDispatchReserveRetry(t *testing.T) {
++	t.Parallel()
++	for _, tc := range []struct {
++		name, kind, state, templateID string
++		labels                        []string
++		wantRule                      string
++	}{
++		{"frozen retry rule", "", "To Do", "", []string{"work"}, "review"},
++		{"rerouted retry", "", "To Do", "/missing", []string{"work"}, "implement"},
++		{"reaction retry", ReactionKindReview, "In Review", "", nil, "review"},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			h := reserveHarness(t, 100, 300)
++			issue := candidate("issue", "TEST-1", tc.labels...)
++			issue.State = tc.state
++			h.tracker.issues[issue.ID] = issue
++			h.state.RetryAttempts[issue.ID] = &RetryEntry{
++				Identifier: issue.Identifier, Attempt: 1, AgentKind: "mock",
++				RuleName: "review", ReactionKind: tc.kind, TemplateID: tc.templateID,
++			}
++			h.state.Claimed[issue.ID] = struct{}{}
++			h.store.tokenSum = 900
++
++			h.o.handleRetryTimer(context.Background(), issue.ID)
++			h.state.WorkerWg.Wait()
++			h.state.TrackerOpsWg.Wait()
++			entry := h.state.BudgetExhausted[issue.ID]
++			_, claimed := h.state.Claimed[issue.ID]
++			if entry == nil || entry.Reason != "token_reserve" || entry.RuleName != tc.wantRule ||
++				claimed || h.state.Running[issue.ID] != nil || h.state.RetryAttempts[issue.ID] != nil {
++				t.Fatalf("retry did not release its claim under a reserve hold on %s, entry = %v", tc.wantRule, entry)
++			}
++			if len(h.tracker.commentCalls) != 1 {
++				t.Fatalf("retry hold comments = %v, want one notice", h.tracker.commentCalls)
++			}
++		})
++	}
++}
++
++func TestDispatchReserveInFlight(t *testing.T) {
++	t.Parallel()
++	h := reserveHarness(t, 300, 100)
++	issue := candidate("issue", "TEST-1", "work")
++	h.tracker.candidates = []domain.Issue{issue}
++	h.store.tokenSum = 650
++	ctx := context.Background()
++	h.o.handleTick(ctx)
++	h.state.WorkerWg.Wait()
++	entry := h.state.Running[issue.ID]
++	if entry == nil || entry.RuleName != "implement" {
++		t.Fatalf("running entry = %v, want implement", entry)
++	}
++	entry.UsageArrival = registry.UsageArrivalIncremental
++	var stopped int
++	entry.TokenCeilingCancelFunc = func() { stopped++ }
++	tokens := func(total int64) {
++		h.o.applyAgentEvent(ctx, agentEventMsg{IssueID: issue.ID, Event: domain.AgentEvent{
++			Type: domain.EventTokenUsage, Usage: domain.TokenUsage{TotalTokens: total},
++		}}, true)
++	}
++
++	tokens(50)
++	if stopped != 0 || entry.TokenCeilingStopRequest != nil {
++		t.Fatal("run stopped at the reserve threshold of 700 total tokens")
++	}
++	tokens(350)
++	if stopped != 1 || entry.TokenCeilingStopRequest == nil {
++		t.Fatal("run continued at the hard ceiling of 1000 total tokens")
++	}
++}
+diff --git a/internal/orchestrator/orchestrator.go b/internal/orchestrator/orchestrator.go
+index 3986729..3200870 100644
+--- a/internal/orchestrator/orchestrator.go
++++ b/internal/orchestrator/orchestrator.go
+@@ -10,4 +10,5 @@
+ 	"log/slog"
+ 	"slices"
++	"strings"
+ 	"sync/atomic"
+ 	"time"
+@@ -706,5 +707,5 @@ func (o *Orchestrator) updateGauges(now time.Time) {
+ 	budgetCounts := make(map[string]int, len(knownBudgetReasons))
+ 	for _, entry := range o.state.BudgetExhausted {
+-		budgetCounts[entry.Reason]++
++		budgetCounts[budgetMetricReason(entry.Reason)]++
+ 	}
+ 	for _, reason := range knownBudgetReasons {
+@@ -848,5 +849,5 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
+ 	sorted := SortForDispatch(issues)
+ 
+-	o.rebuildBudgetExhausted(ctx, cfg, sorted)
++	tokenUsage := o.rebuildBudgetExhausted(ctx, cfg, sorted)
+ 	o.refreshParkedIssues(ctx, sorted)
+ 	o.parkExhaustedAbsences(ctx, cfg, sorted)
+@@ -923,4 +924,15 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
+ 
+ 		resolution := ResolveRule(issue, cfg.Dispatch, hopRouteOf(o.state, issue.ID), cfg.Agent.Kind, "")
++		// A direct stage-hop read can supply labels that the candidate list did not have.
++		if held := tokenReserveHold(issue, resolution, cfg.Agent, tokenUsage[issue.ID]); held != nil {
++			now := time.Now().UTC()
++			issueLog := logging.WithIssue(o.logger, issue.ID, issue.Identifier)
++			o.state.BudgetExhausted[issue.ID] = held
++			announceBudgetHold(ctx, o.state, issue.ID, held, o.metrics, issueLog, now)
++			maybePostBudgetHoldNotice(o.state, o.router, budgetHoldNoticeParams{
++				IssueID: issue.ID, Entry: held, Store: o.store, Metrics: o.metrics, Logger: issueLog, Ctx: ctx,
++			}, now)
++			continue
++		}
+ 		warnSeveralStageLabels(o.logger, issue, cfg.Dispatch, resolution.RuleName)
+ 		adapter, adapterErr := o.agentAdapterByKind(resolution.AgentKind)
+@@ -1441,10 +1453,10 @@ func (o *Orchestrator) parkExhaustedAbsences(ctx context.Context, cfg config.Ser
+ // counter increment; a hold the memory already knows produces neither. Must
+ // run on the event loop.
+-func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.ServiceConfig, sorted []domain.Issue) {
++func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.ServiceConfig, sorted []domain.Issue) map[string]persistence.IssueTokenUsage {
+ 	if cfg.Agent.MaxSessions == 0 && cfg.Agent.MaxTokens == 0 {
+ 		o.state.BudgetExhausted = make(map[string]*BudgetExhaustedEntry)
+ 		o.state.TokenBudgetIncomplete = make(map[string]struct{})
+ 		releaseAllBudgetHoldNotices(ctx, o.state, o.store, o.logger)
+-		return
++		return nil
+ 	}
+ 
+@@ -1467,4 +1479,5 @@ func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.Se
+ 	// comment is not retractable.
+ 	foldedForward := make(map[string]struct{})
++	pendingRoute := make(map[string]struct{})
+ 
+ 	// budgetEvidenceComplete records that every configured axis was read
+@@ -1504,6 +1517,8 @@ func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.Se
+ 
+ 	freshIncomplete := make(map[string]struct{})
++	var usageByIssue map[string]persistence.IssueTokenUsage
+ 	if cfg.Agent.MaxTokens > 0 {
+-		usageByIssue, qErr := o.store.QueryTokenBudgetUsage(ctx, candidateIDs)
++		var qErr error
++		usageByIssue, qErr = o.store.QueryTokenBudgetUsage(ctx, candidateIDs)
+ 		if qErr != nil {
+ 			o.logger.Warn("token budget exhaustion query failed, retaining previous set",
+@@ -1511,6 +1526,7 @@ func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.Se
+ 			)
+ 			budgetEvidenceComplete = false
++			usageByIssue = nil
+ 			for id, entry := range prior {
+-				if entry.Reason != budgetReasonToken {
++				if entry.Reason != budgetReasonToken && entry.Reason != budgetReasonReserve {
+ 					continue
+ 				}
+@@ -1519,5 +1535,11 @@ func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.Se
+ 			}
+ 		} else {
+-			for _, id := range candidateIDs {
++			activeSet := stateSet(cfg.Tracker.ActiveStates)
++			maxReserve := 0
++			for _, rule := range cfg.Dispatch.Rules {
++				maxReserve = max(maxReserve, rule.TokenReserve)
++			}
++			for _, issue := range sorted {
++				id := issue.ID
+ 				usage := usageByIssue[id]
+ 				if usage.TotalTokens >= int64(cfg.Agent.MaxTokens) {
+@@ -1539,4 +1561,13 @@ func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.Se
+ 					entry.UnmeasuredSessions = &usage.UnmeasuredSessions
+ 					entry.StoppedInFlight = &usage.StoppedInFlight
++				} else if _, active := activeSet[strings.ToLower(issue.State)]; active && o.state.Running[id] == nil && usage.TotalTokens >= int64(cfg.Agent.MaxTokens-maxReserve) {
++					if resolution, known := o.reserveCandidateRoute(cfg, issue); known {
++						if held := tokenReserveHold(issue, resolution, cfg.Agent, usage); held != nil {
++							fresh[id] = held
++							continue
++						}
++					} else {
++						pendingRoute[id] = struct{}{}
++					}
+ 				}
+ 				if !usage.SpendIncomplete() {
+@@ -1555,28 +1586,5 @@ func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.Se
+ 
+ 	for id, entry := range fresh {
+-		told, wasTold := o.state.BudgetAnnounced[id]
+-		if wasTold && told.Reason == entry.Reason {
+-			entry.ExhaustedAt = told.At
+-			continue
+-		}
+-		entry.ExhaustedAt = now
+-		o.state.BudgetAnnounced[id] = BudgetAnnouncement{Reason: entry.Reason, At: now}
+-		issueLog := logging.WithIssue(o.logger, id, entry.Identifier)
+-		attrs := []slog.Attr{
+-			slog.String("reason", entry.Reason),
+-			slog.Int("used_sessions", entry.UsedSessions),
+-			slog.Int("budget_sessions", entry.BudgetSessions),
+-		}
+-		if entry.UsedTokens != nil {
+-			attrs = append(attrs,
+-				slog.Int64("used_tokens", *entry.UsedTokens),
+-				slog.Int64("budget_tokens", entry.BudgetTokens),
+-			)
+-		}
+-		if setting, known := ceilingSettingByBudgetReason[entry.Reason]; known {
+-			attrs = append(attrs, slog.String("ceiling_setting", setting))
+-		}
+-		issueLog.LogAttrs(ctx, slog.LevelWarn, "candidate held by budget ceiling", attrs...)
+-		o.metrics.IncBudgetExhaustions(entry.Reason)
++		announceBudgetHold(ctx, o.state, id, entry, o.metrics, logging.WithIssue(o.logger, id, entry.Identifier), now)
+ 	}
+ 
+@@ -1596,27 +1604,15 @@ func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.Se
+ 			continue
+ 		}
+-		if o.state.BudgetHoldNoticed[id] == fresh[id].Reason {
+-			continue
+-		}
+-		delivery := o.router.Route(budgetHeldNotification(id, fresh[id]))
+-		if delivery.Empty() {
+-			continue
+-		}
+-		if !budgetHoldNoticeAllowed(o.state, now) {
++		if !maybePostBudgetHoldNotice(o.state, o.router, budgetHoldNoticeParams{
++			IssueID: id, Entry: fresh[id], Store: o.store, Metrics: o.metrics,
++			Logger: logging.WithIssue(o.logger, id, fresh[id].Identifier), Ctx: ctx,
++		}, now) {
+ 			break
+ 		}
+-		postBudgetHoldNotice(o.state, budgetHoldNoticeParams{
+-			IssueID:  id,
+-			Entry:    fresh[id],
+-			Store:    o.store,
+-			Delivery: delivery,
+-			Metrics:  o.metrics,
+-			Logger:   logging.WithIssue(o.logger, id, fresh[id].Identifier),
+-			Ctx:      ctx,
+-		})
+ 	}
+ 
+ 	for _, id := range candidateIDs {
+-		if _, held := fresh[id]; !held {
++		_, pending := pendingRoute[id]
++		if _, held := fresh[id]; !held && !pending {
+ 			delete(o.state.BudgetAnnounced, id)
+ 			if budgetEvidenceComplete {
+@@ -1627,4 +1623,21 @@ func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.Se
+ 
+ 	o.state.BudgetExhausted = fresh
++	return usageByIssue
++}
++
++// reserveCandidateRoute selects the rule for a waiting retry or a fresh
++// candidate. A pending hop with stale labels is checked after its direct read.
++func (o *Orchestrator) reserveCandidateRoute(cfg config.ServiceConfig, issue domain.Issue) (DispatchResolution, bool) {
++	hop := hopRouteOf(o.state, issue.ID)
++	if retry := o.state.RetryAttempts[issue.ID]; retry != nil && !retryStageRemoved(cfg.Dispatch, retry, issue) {
++		frozen := frozenRetrySelection(retry, cfg.Agent.Kind)
++		templateHeld := func(id string) bool { return o.workflowManager.PromptTemplateByID(id) != nil }
++		resolution, _ := retrySelection(cfg, templateHeld, frozen, issue, hop)
++		return resolution, true
++	}
++	if pending := o.state.StageHops[issue.ID]; pending != nil && !pending.TargetObserved && !carriesLabel(issue.Labels, pending.TargetLabel) {
++		return DispatchResolution{}, false
++	}
++	return ResolveRule(issue, cfg.Dispatch, hop, cfg.Agent.Kind, ""), true
+ }
+ 
+diff --git a/internal/orchestrator/retry.go b/internal/orchestrator/retry.go
+index dbf981e..40d4b66 100644
+--- a/internal/orchestrator/retry.go
++++ b/internal/orchestrator/retry.go
+@@ -283,21 +283,11 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ 	// reason, so a hold surviving a gap in candidacy keeps its onset time.
+ 	blocked := false
+-	blockBudget := func(reason string, usedSessions int, usedTokens *int64, unmeasuredSessions *int, stoppedInFlight *int) {
++	blockBudget := func(entry *BudgetExhaustedEntry) {
+ 		at := time.Now().UTC()
+-		if told, wasTold := state.BudgetAnnounced[issueID]; wasTold && told.Reason == reason {
++		if told, wasTold := state.BudgetAnnounced[issueID]; wasTold && told.Reason == entry.Reason {
+ 			at = told.At
+ 		}
+-		state.BudgetExhausted[issueID] = &BudgetExhaustedEntry{
+-			Identifier:         popped.Identifier,
+-			DisplayID:          popped.DisplayID,
+-			Reason:             reason,
+-			UsedSessions:       usedSessions,
+-			BudgetSessions:     params.MaxSessions,
+-			UsedTokens:         usedTokens,
+-			BudgetTokens:       int64(params.MaxTokens),
+-			UnmeasuredSessions: unmeasuredSessions,
+-			StoppedInFlight:    stoppedInFlight,
+-			ExhaustedAt:        at,
+-		}
++		entry.ExhaustedAt = at
++		state.BudgetExhausted[issueID] = entry
+ 		delete(state.Claimed, issueID)
+ 		if !blocked {
+@@ -325,5 +315,8 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ 				slog.Int("max_sessions", params.MaxSessions),
+ 			)
+-			blockBudget(budgetReasonSession, count, nil, nil, nil)
++			blockBudget(&BudgetExhaustedEntry{
++				Identifier: popped.Identifier, DisplayID: popped.DisplayID, Reason: budgetReasonSession,
++				UsedSessions: count, BudgetSessions: params.MaxSessions, BudgetTokens: int64(params.MaxTokens),
++			})
+ 		}
+ 	}
+@@ -333,7 +326,13 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ 	// both axes reports the token budget; a query error fails open on the
+ 	// token axis only, leaving any session block above intact.
++	var completedUsage persistence.IssueTokenUsage
+ 	if params.MaxTokens > 0 {
+ 		usage, usageErr := params.Store.TokenUsageByIssue(ctx, issueID)
+ 		if usageErr != nil {
++			if prior := state.BudgetExhausted[issueID]; !blocked && prior != nil && prior.Reason == budgetReasonReserve {
++				log.Warn("token budget check failed, retaining reserve hold", slog.Any("error", usageErr))
++				reschedule(popped.Attempt, computeBackoffDelay(popped.Attempt, params.MaxRetryBackoffMS), popped.Error)
++				return
++			}
+ 			log.Warn("token budget check failed, proceeding with dispatch",
+ 				slog.Any("error", usageErr),
+@@ -347,6 +346,11 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ 				slog.Int("budget_sessions", params.MaxSessions),
+ 			)
+-			blockBudget(budgetReasonToken, usage.Sessions, &usage.TotalTokens, &usage.UnmeasuredSessions, &usage.StoppedInFlight)
++			blockBudget(&BudgetExhaustedEntry{
++				Identifier: popped.Identifier, DisplayID: popped.DisplayID, Reason: budgetReasonToken,
++				UsedSessions: usage.Sessions, BudgetSessions: params.MaxSessions, BudgetTokens: int64(params.MaxTokens),
++				UsedTokens: &usage.TotalTokens, UnmeasuredSessions: &usage.UnmeasuredSessions, StoppedInFlight: &usage.StoppedInFlight,
++			})
+ 		} else {
++			completedUsage = usage
+ 			if blocked {
+ 				// Session gate already blocked; enrich the entry with both
+@@ -362,4 +366,9 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ 	}
+ 
++	postRetryBudgetHold := func(held *BudgetExhaustedEntry) {
++		maybePostBudgetHoldNotice(state, params.Router, budgetHoldNoticeParams{
++			IssueID: issueID, Entry: held, Store: params.Store, Metrics: metrics, Logger: log, Ctx: ctx,
++		}, time.Now().UTC())
++	}
+ 	if blocked {
+ 		held := state.BudgetExhausted[issueID]
+@@ -369,19 +378,5 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ 			metrics.IncBudgetExhaustions(held.Reason)
+ 		}
+-
+-		if state.BudgetHoldNoticed[issueID] != held.Reason {
+-			delivery := params.Router.Route(budgetHeldNotification(issueID, held))
+-			if !delivery.Empty() && budgetHoldNoticeAllowed(state, time.Now().UTC()) {
+-				postBudgetHoldNotice(state, budgetHoldNoticeParams{
+-					IssueID:  issueID,
+-					Entry:    held,
+-					Store:    params.Store,
+-					Delivery: delivery,
+-					Metrics:  metrics,
+-					Logger:   log,
+-					Ctx:      ctx,
+-				})
+-			}
+-		}
++		postRetryBudgetHold(held)
+ 		return
+ 	}
+@@ -602,18 +597,29 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ 	// session the hold avoided. Release the claim: the next poll routes by
+ 	// labels. Other retries keep their frozen selection.
+-	if isActive && !isKnownReaction && (popped.Error == workspace.ErrSetupDeferred.Error() || popped.Error == agentcore.ErrCredentialProbeTimeout.Error()) {
+-		if rule, ok := params.Dispatch.RuleByName(popped.RuleName); ok && rule.Stage != "" && !carriesLabel(issue.Labels, rule.Stage) {
+-			log.Info("stage label removed, releasing claim",
+-				slog.String("rule_name", popped.RuleName),
+-				slog.String("stage_label", rule.Stage),
+-			)
+-			delete(state.Claimed, issueID)
+-			if err := params.Store.DeleteRetryEntry(ctx, issueID); err != nil {
+-				log.Error("failed to delete retry entry from store",
+-					slog.Any("error", err),
+-				)
+-			}
+-			return
++	if isActive && retryStageRemoved(params.Dispatch, popped, issue) {
++		rule, _ := params.Dispatch.RuleByName(popped.RuleName)
++		log.Info("stage label removed, releasing claim",
++			slog.String("rule_name", popped.RuleName),
++			slog.String("stage_label", rule.Stage),
++		)
++		delete(state.Claimed, issueID)
++		if err := params.Store.DeleteRetryEntry(ctx, issueID); err != nil {
++			log.Error("failed to delete retry entry from store", slog.Any("error", err))
+ 		}
++		return
++	}
++
++	frozen := frozenRetrySelection(popped, params.DefaultAgentKind)
++	selection := frozen
++	if params.ResolveSelection != nil {
++		selection = params.ResolveSelection(frozen, issue)
++	}
++
++	agentBudget := config.AgentConfig{MaxTokens: params.MaxTokens, MaxSessions: params.MaxSessions}
++	if held := tokenReserveHold(issue, selection, agentBudget, completedUsage); held != nil {
++		blockBudget(held)
++		announceBudgetHold(ctx, state, issueID, held, metrics, log, held.ExhaustedAt)
++		postRetryBudgetHold(held)
++		return
+ 	}
+ 
+@@ -662,31 +668,18 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ 	}
+ 
+-	// Legacy retry rows persisted before dispatch rule routing carry an
+-	// empty AgentKind; coalesce to the workflow-wide default.
+-	agentKind := popped.AgentKind
+-	if agentKind == "" {
+-		agentKind = params.DefaultAgentKind
+-	}
+-	templateID := popped.TemplateID
+-	ruleName := popped.RuleName
++	agentKind, templateID, ruleName := selection.AgentKind, selection.TemplateID, selection.RuleName
+ 	resumeSessionID := popped.SessionID
+-
+-	if params.ResolveSelection != nil {
+-		frozen := DispatchResolution{AgentKind: agentKind, TemplateID: templateID, RuleName: ruleName}
+-		selection := params.ResolveSelection(frozen, issue)
+-		if selection.AgentKind != frozen.AgentKind || selection.TemplateID != frozen.TemplateID || selection.RuleName != frozen.RuleName {
+-			log.Info("retry dispatching on the selection the configuration in force gives it",
+-				slog.String("agent_kind", frozen.AgentKind),
+-				slog.String("template_id", frozen.TemplateID),
+-				slog.String("rule_name", frozen.RuleName),
+-				slog.String("dispatch_agent_kind", selection.AgentKind),
+-				slog.String("dispatch_template_id", selection.TemplateID),
+-				slog.String("dispatch_rule_name", selection.RuleName),
+-			)
+-		}
+-		if selection.AgentKind != frozen.AgentKind || selection.TemplateID != frozen.TemplateID {
+-			resumeSessionID = ""
+-		}
+-		agentKind, templateID, ruleName = selection.AgentKind, selection.TemplateID, selection.RuleName
++	if agentKind != frozen.AgentKind || templateID != frozen.TemplateID || ruleName != frozen.RuleName {
++		log.Info("retry dispatching on the selection the configuration in force gives it",
++			slog.String("agent_kind", frozen.AgentKind),
++			slog.String("template_id", frozen.TemplateID),
++			slog.String("rule_name", frozen.RuleName),
++			slog.String("dispatch_agent_kind", agentKind),
++			slog.String("dispatch_template_id", templateID),
++			slog.String("dispatch_rule_name", ruleName),
++		)
++	}
++	if agentKind != frozen.AgentKind || templateID != frozen.TemplateID {
++		resumeSessionID = ""
+ 	}
+ 
+@@ -804,4 +797,13 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ }
+ 
++func retryStageRemoved(dispatch config.DispatchConfig, retry *RetryEntry, issue domain.Issue) bool {
++	if isKnownReactionKind(retry.ReactionKind) ||
++		(retry.Error != workspace.ErrSetupDeferred.Error() && retry.Error != agentcore.ErrCredentialProbeTimeout.Error()) {
++		return false
++	}
++	rule, ok := dispatch.RuleByName(retry.RuleName)
++	return ok && rule.Stage != "" && !carriesLabel(issue.Labels, rule.Stage)
++}
++
+ // isStaleRetryTimer reports whether the entry belongs to a newer
+ // ScheduleRetry than the timer that just fired. The monotonic-clock check
+diff --git a/internal/orchestrator/route.go b/internal/orchestrator/route.go
+index ccfe298..985146d 100644
+--- a/internal/orchestrator/route.go
++++ b/internal/orchestrator/route.go
+@@ -2,4 +2,5 @@
+ 
+ import (
++	"cmp"
+ 	"log/slog"
+ 	"path"
+@@ -69,4 +70,6 @@ type DispatchResolution struct {
+ 	// MatchedAt records which resolution layer produced this result.
+ 	MatchedAt ResolutionLayer
++
++	TokenReserve int
+ }
+ 
+@@ -130,8 +133,9 @@ func ResolveRule(issue domain.Issue, dispatch config.DispatchConfig, hop HopRout
+ func ruleResolution(rule config.DispatchRule, dispatch config.DispatchConfig, defaultAgentKind, defaultTemplateID string) DispatchResolution {
+ 	return DispatchResolution{
+-		AgentKind:  coalesce(rule.Selection.AgentKind, dispatch.Default.AgentKind, defaultAgentKind),
+-		TemplateID: coalesce(rule.Selection.TemplateID, dispatch.Default.TemplateID, defaultTemplateID),
+-		RuleName:   rule.Name,
+-		MatchedAt:  ResolvedFromRule,
++		AgentKind:    coalesce(rule.Selection.AgentKind, dispatch.Default.AgentKind, defaultAgentKind),
++		TemplateID:   coalesce(rule.Selection.TemplateID, dispatch.Default.TemplateID, defaultTemplateID),
++		RuleName:     rule.Name,
++		MatchedAt:    ResolvedFromRule,
++		TokenReserve: rule.TokenReserve,
+ 	}
+ }
+@@ -214,4 +218,10 @@ func warnSeveralStageLabels(log *slog.Logger, issue domain.Issue, dispatch confi
+ }
+ 
++func frozenRetrySelection(retry *RetryEntry, defaultAgentKind string) DispatchResolution {
++	return DispatchResolution{
++		AgentKind: cmp.Or(retry.AgentKind, defaultAgentKind), TemplateID: retry.TemplateID, RuleName: retry.RuleName,
++	}
++}
++
+ // retrySelection selects the agent kind, template ID, and rule name a
+ // waiting retry dispatches on under cfg, the configuration in force.
+@@ -233,5 +243,12 @@ func retrySelection(cfg config.ServiceConfig, templateHeld func(id string) bool,
+ 	reachable := slices.ContainsFunc(orderedUniqueAgentKinds(cfg), func(ref agentKindRef) bool { return ref.Kind == target })
+ 	if reachable && templateHeld(frozen.TemplateID) {
+-		return DispatchResolution{AgentKind: target, TemplateID: frozen.TemplateID, RuleName: frozen.RuleName, MatchedAt: frozen.MatchedAt}, false
++		frozen.AgentKind = target
++		if rule, ok := cfg.Dispatch.RuleByName(frozen.RuleName); ok {
++			frozen.TokenReserve = rule.TokenReserve
++		} else if frozen.RuleName == "" {
++			// Legacy or unnamed selections have no rule key to look up.
++			frozen.TokenReserve = ResolveRule(issue, cfg.Dispatch, hop, cfg.Agent.Kind, "").TokenReserve
++		}
++		return frozen, false
+ 	}
+ 	return ResolveRule(issue, cfg.Dispatch, hop, cfg.Agent.Kind, ""), true
+diff --git a/internal/orchestrator/state.go b/internal/orchestrator/state.go
+index 74e7c54..3f5158b 100644
+--- a/internal/orchestrator/state.go
++++ b/internal/orchestrator/state.go
+@@ -52,4 +52,5 @@
+ const (
+ 	budgetReasonToken   = "token_budget"
++	budgetReasonReserve = "token_reserve"
+ 	budgetReasonSession = "session_budget"
+ )
+@@ -733,5 +734,5 @@ type BudgetExhaustedEntry struct {
+ 	Identifier         string // human-readable ticket key; empty when the candidate carried none
+ 	DisplayID          string // qualified form of Identifier; empty when Identifier is display-ready
+-	Reason             string // budgetReasonSession or budgetReasonToken
++	Reason             string // budgetReasonSession, budgetReasonToken, or budgetReasonReserve
+ 	UsedSessions       int    // completed sessions counted from run history
+ 	BudgetSessions     int    // configured agent.max_sessions; 0 means unlimited
+@@ -740,4 +741,6 @@ type BudgetExhaustedEntry struct {
+ 	UnmeasuredSessions *int   // nil exactly when UsedTokens is nil; else runs whose spend is unknown
+ 	StoppedInFlight    *int   // nil exactly when UsedTokens is nil; else sessions the token ceiling stopped mid-run
++	ReserveTokens      int
++	RuleName           string
+ 	ExhaustedAt        time.Time
+ }
+diff --git a/internal/server/dashboard.go b/internal/server/dashboard.go
+index 069d1ad..494ab98 100644
+--- a/internal/server/dashboard.go
++++ b/internal/server/dashboard.go
+@@ -283,4 +283,5 @@ type dashboardBudgetEntry struct {
+ 	"session_budget": "Session budget",
+ 	"token_budget":   "Token budget",
++	"token_reserve":  "Token reserve",
+ }
+ 
+@@ -583,5 +584,5 @@ func buildDashboardData(
+ 		var used string
+ 		switch e.Reason {
+-		case "token_budget":
++		case "token_budget", "token_reserve":
+ 			var usedTokens int64
+ 			if e.UsedTokens != nil {
+diff --git a/internal/workflow/manager.go b/internal/workflow/manager.go
+index b33d5a7..ead3cb4 100644
+--- a/internal/workflow/manager.go
++++ b/internal/workflow/manager.go
+@@ -387,4 +387,7 @@ func (m *Manager) loadPipeline() (config.ServiceConfig, *prompt.Template, map[st
+ 		return config.ServiceConfig{}, nil, nil, err
+ 	}
++	if err := dispatchCfg.ValidateTokenReserves(cfg.Agent.MaxTokens); err != nil {
++		return config.ServiceConfig{}, nil, nil, err
++	}
+ 	cfg.SetDispatch(dispatchCfg)
+ 	if err := config.ValidateNextRequiresHandoff(dispatchCfg, cfg.Tracker.HandoffState); err != nil {

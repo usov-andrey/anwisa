@@ -1,0 +1,38 @@
+# Authored synthetic migration input.
+name: verify
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ github.event.action }}
+  cancel-in-progress: true
+jobs:
+  verify-fast:
+    if: github.event.action != 'edited'
+    runs-on: [self-hosted, linux]
+    steps:
+      - name: "bypass trace example"
+        run: pwsh -File scripts/verify-fast-skip-check.ps1
+      - name: "golden-run line example"
+        run: pwsh -File scripts/golden-run-line-check.ps1
+      - name: verify fast tier
+        run: pwsh -NoProfile -File scripts/verify.ps1 -Tier fast
+  verify-slow:
+    if: github.event.action != 'edited'
+    runs-on: [self-hosted, linux]
+    steps:
+      - name: verify slow tier
+        run: pwsh -NoProfile -File scripts/verify.ps1 -Tier slow
+  verify-comment:
+    uses: ./.github/workflows/verify-comment.yml
+  verify-line:
+    runs-on: [self-hosted, linux]
+    steps:
+      - name: read CI comments and check head
+        run: pwsh -File scripts/verify-line-sha-check.ps1
+  verify:
+    runs-on: [self-hosted, linux]
+    steps:
+      - run: echo superseded aggregator

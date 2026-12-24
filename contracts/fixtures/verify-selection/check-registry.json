@@ -1,0 +1,8 @@
+{
+  "_comment": "Test-only input fixture for scripts/tests/verify-selection-contract.tests.ps1 - NOT a verify-selection-v1 instance and not schema-validated. Mirrors the role a consumer's own check/evaluator manifest plays: mapping an opaque check id to the module-contract-v1 module id(s) it covers. Reused read-only against contracts/fixtures/module-contract/valid.json's 'core'/'billing' modules, same 'reuse the existing fixture, no second registry' choice scripts/tests/task-scope-contract.tests.ps1 already made for its own module-contract read.",
+  "checks": {
+    "core-unit-tests": ["core"],
+    "billing-unit-tests": ["billing"],
+    "billing-integration-tests": ["billing"]
+  }
+}

@@ -1,0 +1,30 @@
+Anwisa
+Copyright 2026 Andrey Usov
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Anwisa distributes modifications to Sortie (https://github.com/sortie-ai/sortie),
+upstream v1.27.0, commit 6e397dc85b75f2919e88cc4546089da0b540a3dc.
+Sortie is licensed under the Apache License, Version 2.0. The build retains
+upstream's LICENSE and source notices. These Anwisa patches produce 1.27.0-mac24,
+in the following application order (files under scripts/anwisa/mac/):
+
+1. sortie-latest-check-run.patch: select the latest check run so stale results do not block merging, preferring uncancelled runs even over a higher cancelled run ID.
+2. sortie-codex-maxline.patch: raise Codex JSON-RPC's line limit to 64 MiB.
+3. sortie-priority-labels.patch: dispatch by the lowest matching label priority, followed by unmatched issues in age order.
+4. sortie-setup-defer.patch: defer before_run exit 75 without a slot or session charge and reroute on the next poll if the stage label disappears.
+5. sortie-claude-resume-usage.patch: count only per-turn token increases on Claude resume, using turn usage for the first turn of a session resumed from an earlier run.
+6. sortie-review-ci-hold.patch: retain the recorded review stage while CI is pending and retry its rule after 60 seconds.
+7. sortie-session-budget.patch: exclude preparation failures with no agent work and unverified credential probes from retry admission and budget rebuilds, including historical rows.
+8. sortie-trusted-authors.patch: filter review and tracker text by login, log rejection metadata only, allow listed reviewer App bots, and key reactions by review and comment IDs.
+9. sortie-token-file.patch: refresh the GitHub token from its configured file, retain the last good token on read errors and redact refreshed tokens.
+10. sortie-handoff-aliases.patch: read configured aliases at handoff precedence, remove them on transitions and write only the canonical handoff label.
+11. sortie-retry-priority.patch: order eligible retries with fresh candidates by priority and age, and cap priority setup holds and slot waits at the poll interval.
+12. sortie-admission.patch: enforce WIP on queued starts and retries, honor owner and blocker holds and durable parks, and expose the same count through `sortie wip`.
+13. sortie-merge-terminal.patch: finish terminal writes after keyword closure, retain retries for failed writes and release watchers on confirmed cancellation.
+14. sortie-blocker-resume.patch: resume agent-blocked parks once all native blockers close and record the blockers once per park.
+15. sortie-credential-probe.patch: cap credential probes and graceful shutdown, retry timed-out stages without a failed run, isolate local Claude probes and distinguish safeguard refusals.
+16. sortie-setup-slots.patch: keep setup holds until due, drain completed workers before slot checks, wake intake on deferral and report deferred waiters separately.
+17. sortie-dispatch-reserve.patch: hold issues before dispatch using the selected rule's token reserve and deliver a budget-hold notice.
+
+The patches and this notice describe Anwisa's changes, not an endorsement by
+Sortie's authors. Other dependencies retain their own licenses and notices.

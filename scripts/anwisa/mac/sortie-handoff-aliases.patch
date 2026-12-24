@@ -1,0 +1,326 @@
+diff --git a/cmd/sortie/boot.go b/cmd/sortie/boot.go
+index 0f850dd..893a4f8 100644
+--- a/cmd/sortie/boot.go
++++ b/cmd/sortie/boot.go
+@@ -276,6 +276,8 @@ func boot(ctx context.Context, p bootParams) (bootResult, int) {
+ 			Terminal:   tracker.TerminalStates,
+ 			Handoff:    tracker.HandoffState,
+ 			InProgress: tracker.InProgressState,
++
++			HandoffAliases: tracker.HandoffAliases,
+ 		}
+ 	})
+ 
+diff --git a/cmd/sortie/resolve.go b/cmd/sortie/resolve.go
+index b6ea03f..805ef78 100644
+--- a/cmd/sortie/resolve.go
++++ b/cmd/sortie/resolve.go
+@@ -35,6 +35,7 @@ func trackerConfigMap(tc config.TrackerConfig) map[string]any {
+ 		"terminal_states":   tc.TerminalStates,
+ 		"query_filter":      tc.QueryFilter,
+ 		"handoff_state":     tc.HandoffState,
++		"handoff_aliases":   tc.HandoffAliases,
+ 		"handoff_evidence":  string(tc.HandoffEvidence.Effective()),
+ 		"no_change_state":   tc.NoChangeState,
+ 		"in_progress_state": tc.InProgressState,
+diff --git a/internal/config/config.go b/internal/config/config.go
+index c52c3b9..cb6eec0 100644
+--- a/internal/config/config.go
++++ b/internal/config/config.go
+@@ -182,6 +182,7 @@ type TrackerConfig struct {
+ 	TerminalStates  []string
+ 	QueryFilter     string
+ 	HandoffState    string
++	HandoffAliases  []string
+ 	HandoffEvidence HandoffEvidencePolicy
+ 	NoChangeState   string
+ 	InProgressState string
+@@ -628,6 +629,9 @@ func NewServiceConfig(raw map[string]any, opts ...ServiceConfigOption) (ServiceC
+ 	if err := ValidateHandoffState(tracker.HandoffState, tracker.ActiveStates, tracker.TerminalStates); err != nil {
+ 		return ServiceConfig{}, err
+ 	}
++	if err := ValidateHandoffAliases(tracker.HandoffAliases, tracker.HandoffState, tracker.ActiveStates, tracker.TerminalStates); err != nil {
++		return ServiceConfig{}, err
++	}
+ 
+ 	if rawVal, ok := rawTracker["no_change_state"]; ok && rawVal != nil && tracker.NoChangeState == "" {
+ 		return ServiceConfig{}, &ConfigError{
+@@ -914,6 +918,7 @@ func buildTrackerConfig(m map[string]any, envKeys map[string]bool) (TrackerConfi
+ 		TerminalStates:  extractStringSlice(mapVal(m, "terminal_states")),
+ 		QueryFilter:     queryFilter,
+ 		HandoffState:    handoffState,
++		HandoffAliases:  extractStringSlice(mapVal(m, "handoff_aliases")),
+ 		NoChangeState:   noChangeState,
+ 		InProgressState: inProgressState,
+ 		APIVersion:      apiVersion,
+@@ -1478,6 +1483,35 @@ func ValidateHandoffState(handoffState string, activeStates, terminalStates []st
+ 	return nil
+ }
+ 
++// ValidateHandoffAliases reports a [*ConfigError] when handoff aliases
++// are set without a handoff state, or an alias is empty, repeats, or
++// names the handoff, an active or a terminal state. Comparison is
++// case-insensitive (anwisa 3.1 label rename bridge).
++func ValidateHandoffAliases(aliases []string, handoffState string, activeStates, terminalStates []string) error {
++	if len(aliases) == 0 {
++		return nil
++	}
++	if handoffState == "" {
++		return &ConfigError{Field: "tracker.handoff_aliases", Message: "requires tracker.handoff_state"}
++	}
++	taken := append(append([]string{handoffState}, activeStates...), terminalStates...)
++	for _, alias := range aliases {
++		if strings.TrimSpace(alias) == "" {
++			return &ConfigError{Field: "tracker.handoff_aliases", Message: "must not contain an empty name"}
++		}
++		for _, s := range taken {
++			if strings.EqualFold(strings.TrimSpace(alias), strings.TrimSpace(s)) {
++				return &ConfigError{
++					Field:   "tracker.handoff_aliases",
++					Message: fmt.Sprintf("%q repeats configured state %q", alias, s),
++				}
++			}
++		}
++		taken = append(taken, alias)
++	}
++	return nil
++}
++
+ // ValidateInProgressState reports a [*ConfigError] when inProgressState
+ // collides with a terminal state, is absent from the active states, or
+ // equals handoffState. Comparison is case-insensitive and an empty
+diff --git a/internal/config/schema.go b/internal/config/schema.go
+index 76e7105..04f890f 100644
+--- a/internal/config/schema.go
++++ b/internal/config/schema.go
+@@ -52,6 +52,7 @@ type SectionSchema struct {
+ 			{Name: "terminal_states", Type: FieldStringList},
+ 			{Name: "query_filter", Type: FieldString},
+ 			{Name: "handoff_state", Type: FieldString},
++			{Name: "handoff_aliases", Type: FieldStringList},
+ 			{Name: "handoff_evidence", Type: FieldString},
+ 			{Name: "no_change_state", Type: FieldString},
+ 			{Name: "in_progress_state", Type: FieldString},
+diff --git a/internal/domain/tracker.go b/internal/domain/tracker.go
+index 024fbc7..7956ba9 100644
+--- a/internal/domain/tracker.go
++++ b/internal/domain/tracker.go
+@@ -17,6 +17,10 @@ type TrackerStates struct {
+ 	// Handoff is tracker.handoff_state.
+ 	Handoff string
+ 
++	// HandoffAliases is tracker.handoff_aliases: other label names that
++	// read as the handoff state and that a transition removes.
++	HandoffAliases []string
++
+ 	// InProgress is tracker.in_progress_state.
+ 	InProgress string
+ }
+diff --git a/internal/issuekit/handoff_aliases_test.go b/internal/issuekit/handoff_aliases_test.go
+new file mode 100644
+index 0000000..0c6fc85
+--- /dev/null
++++ b/internal/issuekit/handoff_aliases_test.go
+@@ -0,0 +1,89 @@
++package issuekit
++
++import (
++	"slices"
++	"testing"
++
++	"github.com/sortie-ai/sortie/internal/config"
++	"github.com/sortie-ai/sortie/internal/domain"
++)
++
++// anwisa 3.1 label rename bridge: a handoff alias reads as the handoff state,
++// suppresses dispatch next to an active label, and every transition removes it.
++func TestHandoffAliasReadsAsHandoff(t *testing.T) {
++	s := LabelStates{
++		Active:         []string{"a:sortie", "a:active"},
++		Terminal:       []string{"a:sortie-done", "a:done"},
++		Handoff:        "a:sortie-review",
++		HandoffAliases: []string{"a:review"},
++	}
++	for _, labels := range [][]string{
++		{"a:review"},
++		{"a:sortie", "a:review"},
++		{"a:active", "A:Review"},
++		{"a:sortie", "a:sortie-review", "a:review"},
++	} {
++		state, _ := s.Derive(labels, false)
++		if state != "a:sortie-review" {
++			t.Errorf("%v reads %q, want handoff", labels, state)
++		}
++		kept, _ := s.Candidates([]domain.Issue{{Identifier: "1", State: state}})
++		if len(kept) != 0 {
++			t.Errorf("%v dispatches", labels)
++		}
++	}
++	if state, _ := s.Derive([]string{"a:review", "a:done"}, false); state != "a:done" {
++		t.Errorf("terminal does not outrank the alias: %q", state)
++	}
++
++	cases := []struct {
++		target string
++		labels []string
++		add    string
++		remove []string
++	}{
++		{"a:sortie-review", []string{"a:review"}, "a:sortie-review", []string{"a:review"}},
++		{"a:sortie-review", []string{"a:active", "a:review"}, "a:sortie-review", []string{"a:active", "a:review"}},
++		{"a:sortie", []string{"a:active", "a:review"}, "a:sortie", []string{"a:active", "a:review"}},
++		{"a:done", []string{"a:sortie-review", "a:review"}, "a:done", []string{"a:review", "a:sortie-review"}},
++		{"a:done", []string{"a:review", "a:sortie"}, "a:done", []string{"a:sortie", "a:review"}},
++	}
++	for _, c := range cases {
++		plan, err := s.PlanTransition(c.target, c.labels, false)
++		if err != nil || plan.Add != c.add || !slices.Equal(plan.Remove, c.remove) {
++			t.Errorf("%s from %v: %+v, %v; want add %q remove %v", c.target, c.labels, plan, err, c.add, c.remove)
++		}
++	}
++	if _, err := s.PlanTransition("a:review", nil, false); err == nil {
++		t.Error("an alias is a transition target")
++	}
++
++	// Without a handoff state an alias names nothing.
++	if state, _ := (LabelStates{Active: s.Active, HandoffAliases: s.HandoffAliases}).Derive([]string{"a:review"}, false); state != "" {
++		t.Errorf("alias without handoff reads %q", state)
++	}
++}
++
++func TestHandoffAliasesFromConfigAndSnapshot(t *testing.T) {
++	states, err := TrackerStatesFromConfig(map[string]any{
++		"handoff_state": "R", "handoff_aliases": []any{" Alt "}, "active_states": []any{"A"},
++	})
++	if err != nil || !slices.Equal(states.HandoffAliases, []string{" Alt "}) {
++		t.Fatalf("config read: %+v, %v", states, err)
++	}
++	snap := NewLabelStateModel(NewStateSource(states), nil).Snapshot()
++	if !slices.Equal(snap.HandoffAliases, []string{"alt"}) {
++		t.Errorf("snapshot aliases %v", snap.HandoffAliases)
++	}
++	for _, bad := range [][]string{{"R"}, {"a"}, {"D"}, {""}, {"x", "X"}} {
++		if config.ValidateHandoffAliases(bad, "r", []string{"A"}, []string{"d"}) == nil {
++			t.Errorf("aliases %q accepted", bad)
++		}
++	}
++	if config.ValidateHandoffAliases([]string{"x"}, "", nil, nil) == nil {
++		t.Error("aliases without handoff_state accepted")
++	}
++	if err := config.ValidateHandoffAliases([]string{"x"}, "r", []string{"a"}, []string{"d"}); err != nil {
++		t.Error(err)
++	}
++}
+diff --git a/internal/issuekit/labelstate.go b/internal/issuekit/labelstate.go
+index 46353dd..8d31594 100644
+--- a/internal/issuekit/labelstate.go
++++ b/internal/issuekit/labelstate.go
+@@ -11,19 +11,25 @@
+ )
+ 
+ // LabelStates is one snapshot of the state vocabulary a label-modelled
+-// tracker derives issue state from. Every entry is lowercased, and Handoff
+-// and InProgress are also trimmed, by the caller before construction.
++// tracker derives issue state from. Every entry is lowercased, and Handoff,
++// HandoffAliases and InProgress are also trimmed, by the caller before
++// construction.
+ type LabelStates struct {
+ 	Active     []string
+ 	Terminal   []string
+ 	Handoff    string
+ 	InProgress string
++
++	// HandoffAliases are other names of the handoff label: an issue
++	// carrying one reads the handoff state, and a transition removes it.
++	HandoffAliases []string
+ }
+ 
+ // Derive returns the state of an issue carrying labels and the configured
+ // states those labels name, in precedence order: each terminal state, then
+ // the handoff state, then each active state. A label names a state when the
+-// two compare equal ignoring letter case.
++// two compare equal ignoring letter case. A handoff alias ranks with the
++// handoff state and reads as it; carried still names the alias.
+ //
+ // An open issue reads the first carried state, or the empty string when it
+ // carries none. A closed issue reads the first carried terminal state, else
+@@ -55,7 +61,16 @@ func (s LabelStates) Derive(labels []string, closed bool) (state string, carried
+ 	if len(carried) == 0 {
+ 		return "", carried
+ 	}
+-	return carried[0], carried
++	return s.stateOf(carried[0]), carried
++}
++
++// stateOf returns the configured state a carried name reads as: the handoff
++// state for a handoff alias, else the name itself.
++func (s LabelStates) stateOf(name string) string {
++	if s.Handoff != "" && slices.Contains(s.HandoffAliases, name) {
++		return s.Handoff
++	}
++	return name
+ }
+ 
+ // Candidates splits open into the issues whose state is a configured active
+@@ -103,7 +118,7 @@ func (s LabelStates) nonTerminalStates() []string {
+ 	if s.Handoff == "" {
+ 		return s.Active
+ 	}
+-	return append([]string{s.Handoff}, s.Active...)
++	return append(append([]string{s.Handoff}, s.HandoffAliases...), s.Active...)
+ }
+ 
+ func carriesState(labels []string, state string) bool {
+@@ -149,6 +164,8 @@ func (m *LabelStateModel) Snapshot() LabelStates {
+ 		Terminal:   lowerAll(current.Terminal),
+ 		Handoff:    strings.ToLower(strings.TrimSpace(current.Handoff)),
+ 		InProgress: strings.ToLower(strings.TrimSpace(current.InProgress)),
++
++		HandoffAliases: lowerTrimAll(current.HandoffAliases),
+ 	}
+ }
+ 
+@@ -253,6 +270,16 @@ func lowerAll(in []string) []string {
+ 	return out
+ }
+ 
++func lowerTrimAll(in []string) []string {
++	var out []string
++	for _, s := range in {
++		if name := strings.ToLower(strings.TrimSpace(s)); name != "" {
++			out = append(out, name)
++		}
++	}
++	return out
++}
++
+ func sortedCopy(in []string) []string {
+ 	out := slices.Clone(in)
+ 	slices.Sort(out)
+diff --git a/internal/issuekit/states.go b/internal/issuekit/states.go
+index f6bb168..dce9879 100644
+--- a/internal/issuekit/states.go
++++ b/internal/issuekit/states.go
+@@ -58,5 +58,7 @@ func TrackerStatesFromConfig(config map[string]any) (domain.TrackerStates, error
+ 		Terminal:   typeutil.ExtractStringSlice(config["terminal_states"]),
+ 		Handoff:    handoff,
+ 		InProgress: inProgress,
++
++		HandoffAliases: typeutil.ExtractStringSlice(config["handoff_aliases"]),
+ 	}, nil
+ }
+diff --git a/internal/issuekit/transition.go b/internal/issuekit/transition.go
+index 971a59f..80cdca2 100644
+--- a/internal/issuekit/transition.go
++++ b/internal/issuekit/transition.go
+@@ -72,6 +72,10 @@ func (s LabelStates) PlanTransition(target string, labels []string, closed bool)
+ 	}
+ 
+ 	start, carried := s.Derive(labels, closed)
++	if len(carried) > 0 && s.stateOf(carried[0]) == start {
++		// The carried label that decides the state, a handoff alias included.
++		start = carried[0]
++	}
+ 	stale := slices.DeleteFunc(slices.Clone(carried), func(name string) bool { return name == t })
+ 	if i := slices.Index(stale, start); i >= 0 {
+ 		stale = append(slices.Delete(stale, i, i+1), start)

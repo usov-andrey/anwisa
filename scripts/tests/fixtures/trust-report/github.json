@@ -1,0 +1,467 @@
+{
+ "api --paginate --slurp repos/owner/game/issues?state=all&labels=type:defect&since=2026-10-22T00:00:00Z&per_page=100": [
+  [
+   {
+    "number": 1001,
+    "created_at": "2026-10-23T08:00:00Z",
+    "title": "Fixture text that must not reach the report",
+    "body": "Fixture text that must not reach the report",
+    "labels": [
+     {
+      "name": "type:defect"
+     },
+     {
+      "name": "found-by:owner"
+     },
+     {
+      "name": "class:regression"
+     }
+    ]
+   },
+   {
+    "number": 1002,
+    "created_at": "2026-10-24T08:00:00Z",
+    "title": "Fixture text that must not reach the report",
+    "body": "Fixture text that must not reach the report",
+    "labels": [
+     {
+      "name": "type:defect"
+     },
+     {
+      "name": "found-by:owner"
+     }
+    ]
+   },
+   {
+    "number": 1003,
+    "created_at": "2026-10-25T08:00:00Z",
+    "title": "Fixture text that must not reach the report",
+    "body": "Fixture text that must not reach the report",
+    "labels": [
+     {
+      "name": "type:defect"
+     },
+     {
+      "name": "found-by:agent"
+     }
+    ]
+   },
+   {
+    "number": 1004,
+    "created_at": "2026-10-20T08:00:00Z",
+    "title": "Fixture text that must not reach the report",
+    "body": "Fixture text that must not reach the report",
+    "labels": [
+     {
+      "name": "type:defect"
+     },
+     {
+      "name": "found-by:owner"
+     }
+    ]
+   },
+   {
+    "number": 1005,
+    "created_at": "2026-10-26T08:00:00Z",
+    "title": "Fixture text that must not reach the report",
+    "body": "Fixture text that must not reach the report",
+    "labels": [
+     {
+      "name": "type:defect"
+     },
+     {
+      "name": "found-by:owner"
+     }
+    ],
+    "pull_request": {}
+   },
+   {
+    "number": 1006,
+    "created_at": "2026-10-26T08:00:00Z",
+    "labels": [
+     {
+      "name": "type:defect"
+     },
+     {
+      "name": "found-by:owner"
+     },
+     {
+      "name": "class:validation"
+     }
+    ]
+   }
+  ]
+ ],
+ "graphql search repo:owner/game is:pr updated:>=2026-10-22T00:00:00Z created:<2026-10-30T00:00:00Z": {
+  "data": {
+   "search": {
+    "issueCount": 6,
+    "pageInfo": {
+     "hasNextPage": true,
+     "endCursor": "cursor-2"
+    },
+    "nodes": [
+     {
+      "number": 11,
+      "mergedAt": "2026-10-24T10:00:00Z",
+      "headRefName": "feature/issue-901",
+      "title": "Fixture text that must not reach the report",
+      "closingIssuesReferences": {
+       "nodes": []
+      },
+      "reviews": {
+       "totalCount": 3,
+       "nodes": [
+        {
+         "url": "https://github.com/owner/game/pull/11#pullrequestreview-2310",
+         "submittedAt": "2026-10-23T10:00:00Z",
+         "author": {
+          "login": "reviewer-login"
+         },
+         "commit": {
+          "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+         },
+         "body": "Fixture text that must not reach the report"
+        },
+        {
+         "url": "https://github.com/owner/game/pull/11#pullrequestreview-2312",
+         "submittedAt": "2026-10-23T12:00:00Z",
+         "author": {
+          "login": "reviewer-login"
+         },
+         "commit": {
+          "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+         },
+         "body": "Fixture text that must not reach the report"
+        },
+        {
+         "url": "https://github.com/owner/game/pull/11#pullrequestreview-2215",
+         "submittedAt": "2026-10-21T15:00:00Z",
+         "author": {
+          "login": "reviewer-login"
+         },
+         "commit": {
+          "oid": "dddddddddddddddddddddddddddddddddddddddd"
+         },
+         "body": "Fixture text that must not reach the report"
+        }
+       ]
+      }
+     },
+     {
+      "number": 12,
+      "mergedAt": "2026-10-25T10:00:00Z",
+      "headRefName": "fix/outline",
+      "title": "Fixture text that must not reach the report",
+      "closingIssuesReferences": {
+       "nodes": [
+        {
+         "number": 77,
+         "repository": {
+          "nameWithOwner": "other/repo"
+         }
+        },
+        {
+         "number": 902,
+         "repository": {
+          "nameWithOwner": "owner/game"
+         }
+        }
+       ]
+      },
+      "reviews": {
+       "totalCount": 2,
+       "nodes": [
+        {
+         "url": "https://github.com/owner/game/pull/12#pullrequestreview-2410",
+         "submittedAt": "2026-10-24T10:00:00Z",
+         "author": {
+          "login": "owner-login"
+         },
+         "commit": {
+          "oid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+         },
+         "body": "Fixture text that must not reach the report"
+        },
+        {
+         "url": "https://github.com/owner/game/pull/12#pullrequestreview-2430",
+         "submittedAt": "2026-10-24T10:30:00Z",
+         "author": {
+          "login": "someone-else"
+         },
+         "commit": {
+          "oid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+         },
+         "body": "Fixture text that must not reach the report"
+        }
+       ]
+      }
+     },
+     {
+      "number": 13,
+      "mergedAt": "2026-10-26T10:00:00Z",
+      "headRefName": "feature/issue-901",
+      "title": "Fixture text that must not reach the report",
+      "closingIssuesReferences": {
+       "nodes": []
+      },
+      "reviews": {
+       "totalCount": 0,
+       "nodes": []
+      }
+     }
+    ]
+   }
+  }
+ },
+ "graphql search repo:owner/game is:pr updated:>=2026-10-22T00:00:00Z created:<2026-10-30T00:00:00Z cursor-2": {
+  "data": {
+   "search": {
+    "issueCount": 6,
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": [
+     {},
+     {
+      "number": 14,
+      "mergedAt": "2026-10-27T10:00:00Z",
+      "headRefName": "anwisa-pin-bump/abc",
+      "title": "Fixture text that must not reach the report",
+      "closingIssuesReferences": {
+       "nodes": []
+      },
+      "reviews": {
+       "totalCount": 0,
+       "nodes": []
+      }
+     },
+     {
+      "number": 15,
+      "mergedAt": null,
+      "headRefName": "feature/issue-904",
+      "title": "Fixture text that must not reach the report",
+      "closingIssuesReferences": {
+       "nodes": []
+      },
+      "reviews": {
+       "totalCount": 3,
+       "nodes": [
+        {
+         "url": "https://github.com/owner/game/pull/15#pullrequestreview-2811",
+         "submittedAt": "2026-10-28T11:00:00Z",
+         "author": {
+          "login": "reviewer-login"
+         },
+         "commit": {
+          "oid": "cccccccccccccccccccccccccccccccccccccccc"
+         },
+         "body": "Fixture text that must not reach the report"
+        },
+        {
+         "url": "https://github.com/owner/game/pull/15#pullrequestreview-2830",
+         "submittedAt": "2026-10-28T11:30:00Z",
+         "author": {
+          "login": "owner-login"
+         },
+         "commit": {
+          "oid": "cccccccccccccccccccccccccccccccccccccccc"
+         },
+         "body": "Fixture text that must not reach the report"
+        },
+        {
+         "url": "https://github.com/owner/game/pull/15#pullrequestreview-3005",
+         "submittedAt": "2026-10-30T05:00:00Z",
+         "author": {
+          "login": "reviewer-login"
+         },
+         "commit": {
+          "oid": "cccccccccccccccccccccccccccccccccccccccc"
+         },
+         "body": "Fixture text that must not reach the report"
+        }
+       ]
+      }
+     },
+     {
+      "number": 16,
+      "mergedAt": "2026-10-31T10:00:00Z",
+      "headRefName": "feature/issue-903",
+      "title": "Fixture text that must not reach the report",
+      "closingIssuesReferences": {
+       "nodes": []
+      },
+      "reviews": {
+       "totalCount": 0,
+       "nodes": []
+      }
+     }
+    ]
+   }
+  }
+ },
+ "graphql commits aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb cccccccccccccccccccccccccccccccccccccccc": {
+  "data": {
+   "repository": {
+    "c0": {
+     "checkSuites": {
+      "totalCount": 3,
+      "nodes": [
+       {
+        "checkRuns": {
+         "totalCount": 1,
+         "nodes": [
+          {
+           "name": "pr-body",
+           "conclusion": "FAILURE",
+           "completedAt": "2026-10-23T09:00:00Z"
+          }
+         ]
+        }
+       },
+       {
+        "checkRuns": {
+         "totalCount": 1,
+         "nodes": [
+          {
+           "name": "pr-body",
+           "conclusion": "SUCCESS",
+           "completedAt": "2026-10-23T11:00:00Z"
+          }
+         ]
+        }
+       },
+       {
+        "checkRuns": {
+         "totalCount": 1,
+         "nodes": [
+          {
+           "name": "fixture-compile",
+           "conclusion": "FAILURE",
+           "completedAt": "2026-10-23T11:30:00Z"
+          }
+         ]
+        }
+       }
+      ]
+     }
+    },
+    "c1": {
+     "checkSuites": {
+      "totalCount": 1,
+      "nodes": [
+       {
+        "checkRuns": {
+         "totalCount": 2,
+         "nodes": [
+          {
+           "name": "pr-body",
+           "conclusion": "SUCCESS",
+           "completedAt": "2026-10-24T08:00:00Z"
+          },
+          {
+           "name": "review-required",
+           "conclusion": "FAILURE",
+           "completedAt": "2026-10-24T09:00:00Z"
+          }
+         ]
+        }
+       }
+      ]
+     }
+    },
+    "c2": {
+     "checkSuites": {
+      "totalCount": 1,
+      "nodes": [
+       {
+        "checkRuns": {
+         "totalCount": 2,
+         "nodes": [
+          {
+           "name": "new-tests-check",
+           "conclusion": "FAILURE",
+           "completedAt": "2026-10-28T12:00:00Z"
+          },
+          {
+           "name": "linked-issue",
+           "conclusion": "SUCCESS",
+           "completedAt": "2026-10-28T10:00:00Z"
+          }
+         ]
+        }
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ "api --paginate --slurp repos/owner/game/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/statuses?per_page=100": [
+  [
+   {
+    "context": "linked-issue",
+    "state": "success",
+    "created_at": "2026-10-23T08:00:00Z",
+    "description": "Fixture text that must not reach the report"
+   }
+  ]
+ ],
+ "api --paginate --slurp repos/owner/game/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/statuses?per_page=100": [
+  [
+   {
+    "context": "anwisa/review-required",
+    "state": "failure",
+    "created_at": "2026-10-24T09:45:00Z",
+    "description": "Fixture text that must not reach the report"
+   },
+   {
+    "context": "fixture-deploy",
+    "state": "success",
+    "created_at": "2026-10-24T11:00:00Z",
+    "description": "Fixture text that must not reach the report"
+   },
+   {
+    "context": "fixture-deploy",
+    "state": "failure",
+    "created_at": "2026-10-24T09:00:00Z",
+    "description": "Fixture text that must not reach the report"
+   },
+   {
+    "context": "fixture-deploy",
+    "state": "pending",
+    "created_at": "2026-10-24T09:30:00Z",
+    "description": "Fixture text that must not reach the report"
+   }
+  ]
+ ],
+ "api --paginate --slurp repos/owner/game/commits/cccccccccccccccccccccccccccccccccccccccc/statuses?per_page=100": [
+  [
+   {
+    "context": "fixture-compile",
+    "state": "error",
+    "created_at": "2026-10-28T10:45:00Z",
+    "description": "Fixture text that must not reach the report"
+   },
+   {
+    "context": "fixture-package",
+    "state": "failure",
+    "created_at": "2026-10-28T11:15:00Z",
+    "description": "Fixture text that must not reach the report"
+   },
+   {
+    "context": "roadmap-link",
+    "state": "pending",
+    "created_at": "2026-10-28T10:30:00Z",
+    "description": "Fixture text that must not reach the report"
+   },
+   {
+    "context": "roadmap-link",
+    "state": "failure",
+    "created_at": "2026-10-28T09:00:00Z",
+    "description": "Fixture text that must not reach the report"
+   }
+  ]
+ ]
+}

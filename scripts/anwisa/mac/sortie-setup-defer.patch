@@ -1,0 +1,446 @@
+diff --git a/internal/orchestrator/exit.go b/internal/orchestrator/exit.go
+index acfdba2..ba258ee 100644
+--- a/internal/orchestrator/exit.go
++++ b/internal/orchestrator/exit.go
+@@ -261,6 +261,43 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
+ 		}
+ 	}
+ 
++	// A temporary before_run hold is not an agent run. Keep it outside run
++	// history, token/session totals, handoff and session-stop notifications.
++	// Real setup errors still take the ordinary failed-run path below.
++	if workerResult.ExitKind == WorkerExitError &&
++		workerResult.TurnsStarted == 0 && workerResult.SessionID == "" &&
++		errors.Is(workerResult.Error, workspace.ErrSetupDeferred) {
++		if ctx.Err() != nil || entry.PendingCleanup {
++			delete(state.Claimed, workerResult.IssueID)
++			return
++		}
++		if retrySlotIncumbent(state, workerResult.IssueID) == nil {
++			ScheduleRetry(state, ScheduleRetryParams{
++				IssueID: workerResult.IssueID, Identifier: workerResult.Identifier,
++				DisplayID: entry.Issue.DisplayID, Attempt: normalizeAttempt(entry.RetryAttempt),
++				DelayMS: 60_000, Error: workspace.ErrSetupDeferred.Error(), LastSSHHost: workerResult.SSHHost,
++				ContinuationContext: entry.ContinuationContext, ReactionKind: entry.ReactionKind,
++				AgentKind: entry.AgentKind, RuleName: entry.RuleName,
++				StageLineage: entry.StageLineage, RuleSettingsApplied: entry.RuleSettingsApplied,
++				TemplateID: entry.TemplateID, Logger: log,
++			}, params.OnRetryFire)
++			retry := state.RetryAttempts[workerResult.IssueID]
++			if !isKnownReactionKind(retry.ReactionKind) {
++				if err := params.Store.SaveRetryEntry(ctx, persistence.RetryEntry{
++					IssueID: retry.IssueID, Identifier: retry.Identifier,
++					Attempt: retry.Attempt, DueAtMs: retry.DueAtMS, Error: stringPtr(retry.Error),
++					RuleName: retry.RuleName, TemplateID: retry.TemplateID, AgentKind: retry.AgentKind,
++					StagePrevious:        retry.StageLineage.PreviousRule,
++					StagePreviousOutcome: retry.StageLineage.PreviousOutcome, ChainID: retry.StageLineage.ChainID,
++				}); err != nil {
++					log.Error("failed to persist setup deferral", slog.Any("error", err))
++				}
++			}
++		}
++		log.Info("setup deferred without consuming a session")
++		return
++	}
++
+ 	now := time.Now().UTC()
+ 	if params.NowFunc != nil {
+ 		now = params.NowFunc().UTC()
+diff --git a/internal/orchestrator/retry.go b/internal/orchestrator/retry.go
+index 51c7a74..8642e1f 100644
+--- a/internal/orchestrator/retry.go
++++ b/internal/orchestrator/retry.go
+@@ -13,6 +13,7 @@
+ 	"github.com/sortie-ai/sortie/internal/notify/route"
+ 	"github.com/sortie-ai/sortie/internal/persistence"
+ 	"github.com/sortie-ai/sortie/internal/prompt"
++	"github.com/sortie-ai/sortie/internal/workspace"
+ )
+ 
+ // pausedRetryMaxDwell bounds how long a known-reaction retry may be
+@@ -581,6 +582,27 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ 		return
+ 	}
+ 
++	// A setup hold's retry runs its stage rule only while the issue still
++	// carries that stage label. A before_run that hands the issue back removes
++	// the label and holds setup (exit 75); the frozen rule would start the very
++	// session the hold avoided. Release the claim: the next poll routes by
++	// labels. Other retries keep their frozen selection.
++	if isActive && !isKnownReaction && popped.Error == workspace.ErrSetupDeferred.Error() {
++		if rule, ok := params.Dispatch.RuleByName(popped.RuleName); ok && rule.Stage != "" && !carriesLabel(issue.Labels, rule.Stage) {
++			log.Info("stage label removed, releasing claim",
++				slog.String("rule_name", popped.RuleName),
++				slog.String("stage_label", rule.Stage),
++			)
++			delete(state.Claimed, issueID)
++			if err := params.Store.DeleteRetryEntry(ctx, issueID); err != nil {
++				log.Error("failed to delete retry entry from store",
++					slog.Any("error", err),
++				)
++			}
++			return
++		}
++	}
++
+ 	if !HasAvailableSlots(state, issue.State) {
+ 		nextAttempt := popped.Attempt + 1
+ 		delayMS := computeBackoffDelay(nextAttempt, params.MaxRetryBackoffMS)
+diff --git a/internal/orchestrator/setup_defer_test.go b/internal/orchestrator/setup_defer_test.go
+new file mode 100644
+index 0000000..df44763
+--- /dev/null
++++ b/internal/orchestrator/setup_defer_test.go
+@@ -0,0 +1,325 @@
++package orchestrator
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/sortie-ai/sortie/internal/config"
++	"github.com/sortie-ai/sortie/internal/domain"
++	"github.com/sortie-ai/sortie/internal/persistence"
++	"github.com/sortie-ai/sortie/internal/prompt"
++	"github.com/sortie-ai/sortie/internal/workspace"
++)
++
++// With SORTIE_TEMPLATE_* this runs the rendered Mac hook and publication
++// command. Otherwise it exercises the same orchestration with a minimal hook.
++func TestSetupDeferralPreservesReviewReserve(t *testing.T) {
++	for _, snapshot := range []string{"pending", "missing"} {
++		t.Run(snapshot, func(t *testing.T) {
++			testSetupDeferralPreservesReviewReserve(t, snapshot)
++		})
++	}
++}
++
++func testSetupDeferralPreservesReviewReserve(t *testing.T, snapshot string) {
++	ctx := context.Background()
++	root := t.TempDir()
++	store, err := persistence.Open(ctx, filepath.Join(root, "sortie.db"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = store.Close() })
++	if err := store.Migrate(ctx); err != nil {
++		t.Fatal(err)
++	}
++	issue := candidateIssue("42", "42", "To Do")
++	issue.Labels = []string{"anwisa:sortie", "anwisa:stage-review"}
++	for i := 0; i < 26; i++ {
++		if _, err := store.AppendRunHistory(ctx, persistence.RunHistory{
++			IssueID: issue.ID, Identifier: issue.Identifier, Status: "succeeded",
++			StartedAt: time.Now().UTC().Format(time.RFC3339), CompletedAt: time.Now().UTC().Format(time.RFC3339),
++		}); err != nil {
++			t.Fatal(err)
++		}
++	}
++	stateFile := os.Getenv("SORTIE_FIXTURE_STATE")
++	if stateFile == "" {
++		stateFile = filepath.Join(root, "ci.json")
++		t.Setenv("SORTIE_FIXTURE_STATE", stateFile)
++	}
++	setCI := func(bucket string) {
++		t.Helper()
++		checks := []map[string]string{
++			{"name": "verify", "bucket": bucket}, {"name": "review-required", "bucket": "pending"},
++		}
++		if bucket == "missing" {
++			checks = []map[string]string{}
++		}
++		data, _ := json.Marshal(map[string]any{"labels": issue.Labels, "checks": checks})
++		if err := os.WriteFile(stateFile, data, 0o600); err != nil {
++			t.Fatal(err)
++		}
++	}
++	beforeRun := os.Getenv("SORTIE_TEMPLATE_BEFORE_RUN")
++	if beforeRun == "" {
++		beforeRun = `if grep -q '"checks":\[\]\|"name":"verify","bucket":"pending"\|"bucket":"pending","name":"verify"' "$SORTIE_FIXTURE_STATE"; then exit 75; fi`
++	}
++	cfg := defaultWorkerConfig(filepath.Join(root, "worktrees"))
++	if configured := os.Getenv("SORTIE_TEMPLATE_WORKSPACE_ROOT"); configured != "" {
++		cfg.Workspace.Root = configured
++	}
++	cfg.Hooks.BeforeRun = beforeRun
++	cfg.Agent.MaxTurns = 1
++	tracker := &mockRetryTracker{fetchedIssue: issue}
++	var started, published atomic.Int32
++	agent := &mockAgentAdapter{
++		startSessionFn: func(_ context.Context, _ domain.StartSessionParams) (domain.Session, error) {
++			started.Add(1)
++			return domain.Session{ID: "reviewer"}, nil
++		},
++		runTurnFn: func(ctx context.Context, session domain.Session, params domain.RunTurnParams) (domain.TurnResult, error) {
++			data, _ := os.ReadFile(stateFile)
++			if !strings.Contains(string(data), `"bucket":"pass"`) {
++				return domain.TurnResult{}, errors.New("reviewer started before CI")
++			}
++			if command := os.Getenv("SORTIE_TEMPLATE_PUBLICATION"); command != "" {
++				if output, err := exec.CommandContext(ctx, "/bin/sh", "-c", command).CombinedOutput(); err != nil {
++					return domain.TurnResult{}, errors.New(string(output))
++				}
++			}
++			published.Add(1)
++			writeStatusFile(t, filepath.Join(cfg.Workspace.Root, issue.Identifier), "needs-human-review\nreview published")
++			return domain.TurnResult{SessionID: session.ID, ExitReason: domain.EventTurnCompleted}, nil
++		},
++	}
++	results := make(chan WorkerResult, 1)
++	deps := WorkerDeps{
++		TrackerAdapter: &mockTrackerAdapter{}, AgentAdapter: agent,
++		ConfigFunc:             func() config.ServiceConfig { return cfg },
++		PromptTemplateByIDFunc: func(string) *prompt.Template { return mustParseTemplate(t, "independent review") },
++		OnExit:                 func(_ string, result WorkerResult) { results <- result }, Logger: discardLogger(),
++		OnEvent: func(string, domain.AgentEvent) {},
++	}
++	state := NewState(5000, 1, 0, nil, AgentTotals{})
++	state.Claimed[issue.ID] = struct{}{}
++	state.Running[issue.ID] = &RunningEntry{Issue: issue, Identifier: issue.Identifier, RuleName: "review", AgentKind: "mock", StartedAt: time.Now()}
++	exitParams := HandleWorkerExitParams{Store: store, Logger: discardLogger(), OnRetryFire: noopRetryFire,
++		TrackerAdapter: &mockTrackerAdapter{}, ActiveStates: cfg.Tracker.ActiveStates, HandoffState: "review-handoff"}
++	retryParams := HandleRetryTimerParams{Store: store, TrackerAdapter: tracker,
++		ActiveStates: cfg.Tracker.ActiveStates, MaxSessions: 28, Logger: discardLogger(), Ctx: ctx,
++		OnRetryFire:            noopRetryFire,
++		AgentAdapterByKind:     func(string) (domain.AgentAdapter, error) { return agent, nil },
++		ResolveAttemptSettings: func(DispatchResolution, string) AttemptSettings { return AttemptSettings{} },
++		MakeWorkerFn: func(_, _, _, _, _ string, _ domain.AgentAdapter, _ AttemptSettings) WorkerFunc {
++			return func(ctx context.Context, issue domain.Issue, attempt *int) {
++				RunWorkerAttempt(ctx, issue, attempt, deps)
++			}
++		},
++	}
++	t.Cleanup(func() { CancelRetry(state, issue.ID) })
++	setCI(snapshot)
++	RunWorkerAttempt(ctx, issue, nil, deps)
++	for i := 0; i < 2; i++ {
++		var result WorkerResult
++		select {
++		case result = <-results:
++		case <-time.After(10 * time.Second):
++			t.Fatal("no worker result")
++		}
++		if !errors.Is(result.Error, workspace.ErrSetupDeferred) || result.TurnsStarted != 0 {
++			t.Fatalf("not deferred: %+v", result)
++		}
++		HandleWorkerExit(state, result, exitParams)
++		count, err := store.CountRunHistoryByIssue(ctx, issue.ID)
++		if err != nil || count != 26 || started.Load() != 0 || state.AgentTotals.UnmeasuredSessions != 0 {
++			t.Fatalf("pending spent reserve: count=%d started=%d totals=%+v err=%v", count, started.Load(), state.AgentTotals, err)
++		}
++		retry := state.RetryAttempts[issue.ID]
++		if retry == nil || retry.RuleName != "review" {
++			t.Fatal("review route lost")
++		}
++		if i == 1 {
++			setCI("pass")
++		}
++		// Fire the actual scheduled retry through production budget admission.
++		retry.TimerHandle.Stop()
++		retry.DueAtMS = time.Now().Add(-time.Second).UnixMilli()
++		retry.scheduledAt = time.Now().Add(-2 * time.Minute)
++		HandleRetryTimer(state, issue.ID, retryParams)
++		if _, held := state.BudgetExhausted[issue.ID]; held {
++			t.Fatal("review held at budget ceiling")
++		}
++	}
++	var final WorkerResult
++	select {
++	case final = <-results:
++	case <-time.After(10 * time.Second):
++		t.Fatal("green CI did not resume reviewer")
++	}
++	if final.Error != nil || published.Load() != 1 || started.Load() != 1 {
++		t.Fatalf("publication failed: %+v started=%d published=%d", final, started.Load(), published.Load())
++	}
++	HandleWorkerExit(state, final, exitParams)
++	count, err := store.CountRunHistoryByIssue(ctx, issue.ID)
++	if err != nil || count != 27 {
++		t.Fatalf("completed review count=%d err=%v", count, err)
++	}
++}
++
++func TestSetupDeferralDoesNotHideSetupErrors(t *testing.T) {
++	for _, tc := range []struct{ name, after, before string }{
++		{"ordinary-before-run", "", "exit 1"}, {"after-create-75", "exit 75", ""},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			cfg := defaultWorkerConfig(t.TempDir())
++			cfg.Hooks.AfterCreate, cfg.Hooks.BeforeRun = tc.after, tc.before
++			capture := newExitCapture()
++			RunWorkerAttempt(context.Background(), workerTestIssue(), nil, WorkerDeps{
++				TrackerAdapter: &mockTrackerAdapter{}, AgentAdapter: &mockAgentAdapter{},
++				ConfigFunc: func() config.ServiceConfig { return cfg }, OnExit: capture.onExit, Logger: discardLogger(),
++				PromptTemplateByIDFunc: func(string) *prompt.Template { return mustParseTemplate(t, "independent review") },
++				OnEvent:                func(string, domain.AgentEvent) {},
++			})
++			result := capture.waitResult(t)
++			if result.Error == nil || errors.Is(result.Error, workspace.ErrSetupDeferred) {
++				t.Fatalf("hidden setup failure: %+v", result)
++			}
++			store := &mockExitStore{}
++			state := exitState(t, result.IssueID, nil)
++			HandleWorkerExit(state, result, defaultExitParams(t, store))
++			if len(store.runHistories) != 1 || store.runHistories[0].Status != "failed" {
++				t.Fatal("real setup failure not counted")
++			}
++			CancelRetry(state, result.IssueID)
++		})
++	}
++}
++
++// A before_run that hands the issue back to the implementer removes the stage
++// label and holds setup. The setup retry then starts no session on the frozen
++// review rule: it releases the claim, and the labels route the next poll to the
++// implementer. With SORTIE_TEMPLATE_RETURN_HOOK the rendered readiness hook runs
++// against the caller's SORTIE_FIXTURE_STATE.
++func TestSetupDeferralReturnReleasesStageRetry(t *testing.T) {
++	ctx := context.Background()
++	root := t.TempDir()
++	store, err := persistence.Open(ctx, filepath.Join(root, "sortie.db"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = store.Close() })
++	if err := store.Migrate(ctx); err != nil {
++		t.Fatal(err)
++	}
++	issue := candidateIssue("42", "42", "To Do")
++	issue.Labels = []string{"anwisa:sortie", "anwisa:stage-review"}
++	stateFile, beforeRun := os.Getenv("SORTIE_FIXTURE_STATE"), os.Getenv("SORTIE_TEMPLATE_RETURN_HOOK")
++	if beforeRun == "" {
++		stateFile = filepath.Join(root, "github.json")
++		t.Setenv("SORTIE_FIXTURE_STATE", stateFile)
++		if err := os.WriteFile(stateFile, []byte(`{"issues":{"42":{"labels":["anwisa:sortie","anwisa:stage-review"]}}}`), 0o600); err != nil {
++			t.Fatal(err)
++		}
++		beforeRun = `printf '{"issues":{"42":{"labels":["anwisa:sortie"]}}}' > "$SORTIE_FIXTURE_STATE"; exit 75`
++	}
++	cfg := defaultWorkerConfig(filepath.Join(root, "worktrees"))
++	cfg.Hooks.BeforeRun = beforeRun
++	cfg.Agent.MaxTurns = 1
++	cfg.Dispatch = config.DispatchConfig{Rules: []config.DispatchRule{
++		{Name: "review", Stage: "anwisa:stage-review"},
++		{Name: "implement", Next: "review", IsCatchAll: true},
++	}}
++	var started atomic.Int32
++	agent := &mockAgentAdapter{
++		startSessionFn: func(_ context.Context, _ domain.StartSessionParams) (domain.Session, error) {
++			started.Add(1)
++			return domain.Session{ID: "reviewer"}, nil
++		},
++	}
++	results := make(chan WorkerResult, 2)
++	deps := WorkerDeps{
++		TrackerAdapter: &mockTrackerAdapter{}, AgentAdapter: agent,
++		ConfigFunc:             func() config.ServiceConfig { return cfg },
++		PromptTemplateByIDFunc: func(string) *prompt.Template { return mustParseTemplate(t, "independent review") },
++		OnExit:                 func(_ string, result WorkerResult) { results <- result }, Logger: discardLogger(),
++		OnEvent: func(string, domain.AgentEvent) {},
++	}
++	state := NewState(5000, 1, 0, nil, AgentTotals{})
++	state.Claimed[issue.ID] = struct{}{}
++	state.Running[issue.ID] = &RunningEntry{Issue: issue, Identifier: issue.Identifier, RuleName: "review", AgentKind: "mock", StartedAt: time.Now()}
++	t.Cleanup(func() { CancelRetry(state, issue.ID) })
++	RunWorkerAttempt(ctx, issue, nil, deps)
++	var result WorkerResult
++	select {
++	case result = <-results:
++	case <-time.After(30 * time.Second):
++		t.Fatal("no worker result")
++	}
++	if !errors.Is(result.Error, workspace.ErrSetupDeferred) || result.TurnsStarted != 0 {
++		t.Fatalf("return not held: %+v", result)
++	}
++	HandleWorkerExit(state, result, HandleWorkerExitParams{Store: store, Logger: discardLogger(), OnRetryFire: noopRetryFire,
++		TrackerAdapter: &mockTrackerAdapter{}, ActiveStates: cfg.Tracker.ActiveStates, HandoffState: "review-handoff"})
++	retry := state.RetryAttempts[issue.ID]
++	if retry == nil || retry.RuleName != "review" {
++		t.Fatal("setup hold scheduled no review retry")
++	}
++	// The tracker now shows the labels the hook left.
++	var github struct {
++		Issues map[string]struct{ Labels []string } `json:"issues"`
++	}
++	data, err := os.ReadFile(stateFile)
++	if err != nil || json.Unmarshal(data, &github) != nil {
++		t.Fatalf("fixture state unreadable: %v", err)
++	}
++	fetched := issue
++	fetched.Labels = github.Issues["42"].Labels
++	if carriesLabel(fetched.Labels, "anwisa:stage-review") {
++		t.Fatalf("hook kept the stage label: %v", fetched.Labels)
++	}
++	var dispatched atomic.Int32
++	retry.TimerHandle.Stop()
++	retry.DueAtMS = time.Now().Add(-time.Second).UnixMilli()
++	retry.scheduledAt = time.Now().Add(-2 * time.Minute)
++	HandleRetryTimer(state, issue.ID, HandleRetryTimerParams{Store: store, TrackerAdapter: &mockRetryTracker{fetchedIssue: fetched},
++		ActiveStates: cfg.Tracker.ActiveStates, Dispatch: cfg.Dispatch, MaxSessions: 28, Logger: discardLogger(), Ctx: ctx,
++		OnRetryFire:            noopRetryFire,
++		AgentAdapterByKind:     func(string) (domain.AgentAdapter, error) { return agent, nil },
++		ResolveAttemptSettings: func(DispatchResolution, string) AttemptSettings { return AttemptSettings{} },
++		MakeWorkerFn: func(_, _, _, _, _ string, _ domain.AgentAdapter, _ AttemptSettings) WorkerFunc {
++			return func(ctx context.Context, issue domain.Issue, attempt *int) {
++				dispatched.Add(1)
++				RunWorkerAttempt(ctx, issue, attempt, deps)
++			}
++		},
++	})
++	select {
++	case result = <-results:
++		t.Fatalf("retry dispatched the review rule: %+v", result)
++	case <-time.After(time.Second):
++	}
++	if dispatched.Load() != 0 || started.Load() != 0 {
++		t.Fatalf("returned issue started a session: dispatched=%d started=%d", dispatched.Load(), started.Load())
++	}
++	if _, claimed := state.Claimed[issue.ID]; claimed {
++		t.Fatal("claim kept after the return")
++	}
++	if _, waiting := state.RetryAttempts[issue.ID]; waiting {
++		t.Fatal("retry kept after the return")
++	}
++	count, err := store.CountRunHistoryByIssue(ctx, issue.ID)
++	if err != nil || count != 0 {
++		t.Fatalf("return charged a run: count=%d err=%v", count, err)
++	}
++	if rule := ResolveRule(fetched, cfg.Dispatch, HopRoute{}, "mock", "").RuleName; rule != "implement" {
++		t.Fatalf("next poll routes to %q, want implement", rule)
++	}
++}
+diff --git a/internal/workspace/lifecycle.go b/internal/workspace/lifecycle.go
+index 234bf00..f5dcf71 100644
+--- a/internal/workspace/lifecycle.go
++++ b/internal/workspace/lifecycle.go
+@@ -12,6 +12,10 @@
+ 	"github.com/sortie-ai/sortie/internal/agent/procutil"
+ )
+ 
++// ErrSetupDeferred means before_run exited with EX_TEMPFAIL (75). The
++// workspace is intact and no agent has started; retry without charging a run.
++var ErrSetupDeferred = errors.New("workspace setup deferred")
++
+ // logHookLeftovers logs the INFO record naming a hook that exited on
+ // its own and left a process of its tree behind, when the reap's
+ // termination reached one.
+@@ -174,6 +178,11 @@ func Prepare(ctx context.Context, params PrepareParams) (PrepareResult, error) {
+ 			var he *HookError
+ 			errors.As(hookErr, &he)
+ 			attrs := []slog.Attr{slog.String("hook", "before_run"), slog.String("workspace", wsResult.Path), slog.Any("error", hookErr)}
++			if he != nil && he.ExitCode == 75 && ctx.Err() == nil {
++				logHookLeftovers(ctx, logger, "before_run", wsResult.Path, he.TerminatedLeftovers)
++				logger.InfoContext(ctx, "before_run deferred", slog.String("workspace", wsResult.Path))
++				return PrepareResult{}, ErrSetupDeferred
++			}
+ 			if he != nil && he.Output != "" {
+ 				attrs = append(attrs, slog.String("hook_output", he.Output))
+ 			}

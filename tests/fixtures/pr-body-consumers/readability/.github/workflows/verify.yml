@@ -1,0 +1,19 @@
+# Authored synthetic migration input.
+name: verify
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: [self-hosted, linux]
+    steps:
+      - name: verify product
+        run: pwsh -NoProfile -File scripts/verify.ps1
+      # Required through verify, synthetic legacy readability step.
+      - name: child readability
+        run: pwsh -File kit/tools/readability-check.ps1

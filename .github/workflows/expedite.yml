@@ -1,0 +1,78 @@
+name: expedite
+
+# Keeps the `priority:expedite` label and the reserved `expedite` runner in step with
+# the tracker, so the owner can expedite by hand-labelling an issue or PR and a PR closing a
+# `conveyor-blocker` issue is expedited without anyone calling a script.
+#
+#   sync  - an issue or PR got priority:expedite / conveyor-blocker, or a PR opened:
+#           scripts/expedite.ps1 -Sync labels the PR + issue, records the reason and dispatches
+#           verify.yml onto the reserved runner (or frees a regular runner when that one is busy
+#           with another urgent PR). A non-urgent PR is a no-op.
+#   clear - a PR or issue carrying priority:expedite closed: scripts/expedite.ps1 -Clear removes
+#           the label.
+#
+# Thin, like verify.yml: every decision lives in scripts/expedite.ps1 and
+# scripts/lib/expedite.ps1. Runs on the `gates` lane (seconds of work); these job names are not
+# required checks, so a skipped job here never stands in for a real verdict.
+# The GITHUB_TOKEN may dispatch a workflow (workflow_dispatch is the documented exception to
+# "a GITHUB_TOKEN event starts no workflow"); its label edits start nothing, by design.
+#
+# Agents change labels all the time, and every label event used to queue BOTH jobs
+# on a `gates` runner (step-level conditions only; 48 expedite runs queued against 11 pr-gates
+# runs on 02.10 06:19Z), so short required checks waited behind no-op jobs. The conditions now
+# sit on the jobs: a job whose `if` is false is skipped without taking any runner.
+# `synchronize` is no longer a trigger: once a PR carries the label, verify.yml's own `runs-on`
+# routes every push to the reserved runner, and re-running -Sync on each push only re-dispatched
+# verify and preempted regular runs again.
+
+on:
+  issues:
+    types: [labeled, closed]
+  pull_request:
+    types: [opened, reopened, labeled, closed]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+  actions: write
+
+# Gates-lane invariants (scripts/pr-gates-invariants-check.ps1): a job-level `if:` is
+# allowed only on a job marked `# job-level-if-ok:` whose name is not a required context;
+# the concurrency group carries github.event_name. The in-progress run is never cancelled; an older
+# pending run may be replaced by a newer one, which is safe because `expedite.ps1 -Sync`/`-Clear`
+# re-reads the live labels.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    # job-level-if-ok: not a required context; an unrelated label event must not take a gates runner
+    if: >-
+      github.event.action != 'closed' &&
+      (github.event.action != 'labeled' ||
+       contains(fromJSON('["priority:expedite","conveyor-blocker"]'), github.event.label.name))
+    runs-on: ${{ github.repository == 'usov-andrey/anwisa' && github.event.repository.visibility == 'public' && 'ubuntu-latest' || 'gates' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: expedite sync
+        run: pwsh ./scripts/expedite.ps1 -Sync -Repo "${{ github.repository }}" ${{ github.event_name == 'issues' && format('-Issue {0}', github.event.issue.number) || format('-Pr {0}', github.event.pull_request.number) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  clear:
+    # job-level-if-ok: not a required context; a close of an item without the label must not take a gates runner
+    if: >-
+      github.event.action == 'closed' &&
+      (contains(github.event.pull_request.labels.*.name, 'priority:expedite') ||
+       contains(github.event.issue.labels.*.name, 'priority:expedite'))
+    runs-on: ${{ github.repository == 'usov-andrey/anwisa' && github.event.repository.visibility == 'public' && 'ubuntu-latest' || 'gates' }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: expedite clear
+        run: pwsh ./scripts/expedite.ps1 -Clear -Repo "${{ github.repository }}" ${{ github.event_name == 'issues' && format('-Issue {0}', github.event.issue.number) || format('-Pr {0}', github.event.pull_request.number) }}
+        env:
+          GH_TOKEN: ${{ github.token }}

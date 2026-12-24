@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "doc": "docs/process/review-policy.md",
+  "modes": {
+    "reviewer": "an independent reviewer is required",
+    "auto": "automatic checks are enough (verify green)",
+    "owner": "the owner decides"
+  },
+  "rules": [
+    { "glob": "src/core/**", "mode": "reviewer" },
+    { "glob": "vendor/kit/**", "mode": "reviewer" },
+    { "glob": "src/content/**", "mode": "auto", "requiresGate": "arch-content-pure" },
+    { "glob": ".anwisa/**", "mode": "owner" },
+    { "glob": "scripts/architecture-check.ps1", "mode": "owner" },
+    { "glob": "tests/gates/**", "mode": "owner" }
+  ],
+  "goldenRun": {
+    "doc": "docs/process/golden-run.md",
+    "full": [
+      "src/content/golden/**", "src/core/assembly/**", "src/core/bot/**",
+      "src/features/routing/graph*", "src/features/routing/branch*", "src/features/routing/barrier*",
+      "src/features/routing/domain*", "src/features/routing/config.\u006cuau",
+      "places/sample/run/golden.\u006cuau", "places/sample/run/waypoints.\u006cuau", "places/sample/run/config.\u006cuau"
+    ],
+    "room": ["src/core/combat/**", "src/core/boss/**", "places/**"]
+  },
+  "mixedPr": "the strictest mode of the touched paths wins: owner > reviewer > auto",
+  "default": "reviewer"
+}

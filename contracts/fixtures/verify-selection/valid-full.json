@@ -1,0 +1,12 @@
+{
+  "schema": "verify-selection-v1",
+  "mode": "full",
+  "impacted_modules": ["core", "billing"],
+  "selected_checks": [
+    { "check": "core-unit-tests", "modules": ["core"], "reason": "FAIL_CLOSED (UNOWNED_PATH): unable to prove a safe narrowing, every known check selected" },
+    { "check": "billing-unit-tests", "modules": ["billing"], "reason": "FAIL_CLOSED (UNOWNED_PATH): unable to prove a safe narrowing, every known check selected" },
+    { "check": "billing-integration-tests", "modules": ["billing"], "reason": "FAIL_CLOSED (UNOWNED_PATH): unable to prove a safe narrowing, every known check selected" }
+  ],
+  "skipped_checks": [],
+  "fallback_reason": "UNOWNED_PATH"
+}

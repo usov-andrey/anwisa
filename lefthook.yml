@@ -1,0 +1,52 @@
+# Lefthook pilot config (gate-canon.md Rule 1 item 3: "Lefthook (or pre-commit) as the hook
+# runner"). Wraps scripts/verify.ps1 exactly as it already runs elsewhere - no change to its
+# internal logic - and stays a PARALLEL, opt-in path only: the mere presence of this file does
+# not make Lefthook the active git hook runner - only `lefthook install` (never run by this
+# repo's own tooling) would wire it into a real `git push`. A separate owner decision removed
+# the local pre-push hook altogether (`.githooks/pre-push` deleted, `verify` on CI is the sole
+# required gate) - not a promotion of this pilot to "active". How to try this pilot, how it was
+# proven equivalent, and how to roll back: docs/process/lefthook-pilot.md.
+#
+# Deliberately simpler than .githooks/pre-push for now (documented boundary, not a silent
+# gap - see the pilot doc): this job always runs the FULL scripts/verify.ps1 (no
+# -SkipInfraTests), where .githooks/pre-push conditionally skips that tier
+# based on a diff against the pushed commit's base. A full run is a strict superset of a
+# skip-optimized run - by verify.ps1's own documented contract, the skip flags exist only for
+# a caller that has already proven the skipped surface is untouched, so a full run can only
+# find the same failures or more, never fewer. Reproducing that diff-skip optimization inside
+# Lefthook is real future work (gate-canon.md's promised "changed-file filtering"), out of
+# scope for this pilot (full migration is a separate owner decision).
+#
+# `-File`, never `-Command "...; exit $LASTEXITCODE"` (measured, not guessed - see
+# docs/process/lefthook-pilot.md's "quoting hazard" section): on Windows, Lefthook execs the
+# job's `run:` string through git-bash's sh.exe using Go's own Windows command-line escaping,
+# which does not round-trip a `-Command` value containing embedded double quotes the way a
+# real POSIX shell would - the string silently split into two commands at the `;`, the
+# verify.ps1 failure never reached `exit $LASTEXITCODE`, and a red run reported success
+# (exit 0). `-File <path>` takes the script path as a bare, unquoted argument, has nothing
+# for that escaping bug to corrupt, and PowerShell's own `-File` behavior already sets the
+# host process's exit code to the script's `exit $exitCode` (verify.ps1's own last line) with
+# no extra plumbing needed.
+#
+# `powershell.exe` first, `pwsh` as fallback - via scripts/hooks/lefthook-verify, not
+# hardcoded here (measured not guessed - docs/process/lefthook-pilot.md's
+# "interpreter parity" section): this job used to hardcode `powershell.exe` directly in
+# `run:` below. That binary does not exist on PATH on macOS (only `pwsh` does), so
+# `lefthook run pre-push` died with "command not found" (exit 127) before verify.ps1 ever
+# started there - the pilot gate was simply unreachable from a non-Windows clone. The fix
+# moves interpreter selection into scripts/hooks/lefthook-verify (see that file for the
+# actual candidate loop and its comments), using the SAME candidate order
+# `.githooks/pre-push` already uses: `powershell.exe` first, `pwsh` only
+# when it is genuinely absent. Both hooks now share one fallback policy instead of two
+# divergent ones. On the Windows machine the equivalence proof was measured on, `powershell.exe`
+# exists, so the loop stops at the first candidate there - same binary, same flags, no
+# change to the proven case. A pwsh-7 run of the full suite elsewhere surfaced a real
+# divergence unrelated to this job's interpreter choice: scripts/tests/detached-push.tests.ps1's
+# `Add-Type -Language CSharp -OutputType ConsoleApplication` fixture throws under pwsh
+# 7/.NET Core ("assembly types ... are not currently supported") but not under Windows
+# PowerShell 5.1 - an existing incompatibility that predates this pilot, out of its scope to
+# fix.
+pre-push:
+  jobs:
+    - name: verify
+      run: sh ./scripts/hooks/lefthook-verify

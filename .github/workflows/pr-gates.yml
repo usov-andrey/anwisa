@@ -1,0 +1,967 @@
+name: pr-gates
+
+# Publishes scripts/linked-issue-check.ps1's verdict as a commit
+# status on the PR's own head - the first of what were then scripts/merge-pr.ps1's four
+# surviving text gates (linked-issue, roadmap-link, pr-overlap, rule-answer-check; merge-pr.ps1
+# itself since deleted) to gain a second, independent invocation point that runs BEFORE
+# review/merge, not only if/when someone happened to run merge-pr.ps1 by hand. The gate script
+# itself is unchanged and unmoved (scripts/linked-issue-
+# check.ps1) - only where its verdict gets published changed. roadmap-link, pr-overlap, and
+# rule-answer-check followed later, not in the same PR that retired the other four gates
+# ("if the volume exceeds one PR, implement the most valuable one, file the rest").
+#
+# Not (yet) added to branch protection's required_status_checks.contexts: adding a context
+# there before a workflow that publishes it exists would block every PR indefinitely, and this
+# is that workflow's first run. Promoting `linked-issue` to an actual required context is a
+# separate, deliberate step (same reasoning docs/process/native-auto-merge.md's AC-3 section
+# applies to `verify/full`: a context only belongs in required_status_checks once it is proven
+# live).
+#
+# Deliberately thin, same shape as .github/workflows/verify.yml (new gates go only
+# through the ready framework - this is not a new gate, it is an existing gate
+# relocating its publish point, so the full Danger/Lefthook migration is out of this issue's
+# scope, same "migration by displacement, not big-bang" Rule 2 already allows): checkout, run
+# the existing PowerShell gate script unchanged, publish the result. No gate logic lives in this
+# file.
+#
+# `roadmap-link` and `pr-overlap` were added later, each job copying
+# the `linked-issue` job's shape verbatim (pending -> run gate script, continue-on-error ->
+# publish verdict). `rule-answer-check` was the last of the four, added the same
+# way: scripts/rule-answer-check.ps1 is unmodified, it reads the PR's changed files/patches via
+# `gh api repos/.../pulls/{n}/files --paginate` (same GH_TOKEN pattern the other three jobs
+# already use), and only where its verdict gets published is new.
+#
+# `roadmap-link` (the closed task's milestone link) was removed by owner decision:
+# no job publishes it and it is no required context. Its mentions below are history.
+#
+# `pr-overlap` staleness, decided here: the gate compares THIS PR's changed files
+# against every OTHER currently open PR at the moment this job runs - not a pure function of
+# this PR's own head. The trigger stays THIS PR's own `pull_request` events, same list as the
+# other two jobs; it does NOT also fire on other PRs' events (no repo-wide `workflow_run`/cross-
+# PR trigger). Accepted trade-off, same one docs/local-ci.md already names for
+# review-independence's live-trigger gap (AC-2 table, row 5): a result can go stale the moment
+# some OTHER PR opens/closes/changes files, until this PR gets its own next event. Judged
+# acceptable, at the time the gate shipped, because (a) this project runs ~1 PR at a time in
+# practice, (b) the gate was not yet promoted to a required check, so a stale verdict
+# could not by itself block native auto-merge, and (c) the priority rule inside
+# pr-overlap-gate.ps1 (lower PR number wins) already limits a false-looking red to a
+# genuine, nameable other PR - the published `failure` description below points at the run log,
+# and that log always names which PR(s) this one is waiting for, rather than an unexplained red
+# nobody can trace back to a cause (an incident of exactly that class happened on a different gate).
+#
+# Promoted to a required status-check context 2026-08-27 - (b) above no longer
+# holds, and it changes what the staleness trade-off costs: a PR that loses the lower-number tiebreak now
+# carries a REQUIRED red that cannot clear itself once the lower-numbered PR it was waiting on
+# merges, because pr-overlap still only re-runs on ITS OWN `pull_request` events, per the
+# "does NOT also fire on other PRs' events" sentence above - unchanged by this promotion. Left
+# alone, that is a PR stuck on a required check with no future event ever going to re-evaluate it.
+# scripts/pr-overlap-unstick-check.ps1 closes that gap without
+# adding a cross-PR trigger here: run from the dispatcher tick (docs/roles/dispatcher.md, same (Historical: tag anwisa-2.x-final.)
+# "Watching for required-status-check drift" family as the sibling read above), it re-runs the
+# `pr-overlap` JOB (`POST /repos/{owner}/{repo}/actions/jobs/{job_id}/rerun`) of the latest
+# completed `pull_request`-triggered run for every open PR whose live `pr-overlap` entry (a
+# classic-status `FAILURE`, a check-run `failure` conclusion, or both - `pr-overlap` IS a real
+# Actions job, so it mints a check-run on every run same as any other job here, not only a status)
+# is currently red. Round 1 of that change's review shipped a direct status republish instead, on the
+# premise that `pr-overlap`'s verdict "lives ONLY in the flat, commit-scoped classic Statuses API"
+# because its job never carries a job-level `if`; round 2 measured that premise false on this PR's
+# own head (`gh api repos/.../commits/<sha>/check-runs` returned a real `pr-overlap` check-run) and
+# found the consequence: branch protection pins `pr-overlap` the same `checks: [{app_id, context}]`
+# way `review-required` was pinned, which the review recompute script's own header
+# documented as requiring BOTH a check and a status of the same name to pass when either exists - a
+# correct classic-status republish does not clear a stale Checks-API check-run, so the direct
+# write neither unblocked the PR nor left any trace that it had failed to (its own trigger
+# condition disappeared the moment it posted `success`). The job-rerun mechanism below has the
+# same shape as the review recompute fix for the structurally identical `review-required` problem
+# (see the two-suite race section further down): it never computes or asserts a verdict itself, it only asks the
+# unmodified `scripts/pr-overlap-gate.ps1` to run again, inside its existing check suite, against
+# live data - the worst outcome of a wrong or redundant rerun request is a wasted Actions run that
+# comes back with the same, still-correct verdict, never a fabricated green.
+#
+# `gate-removal-notice` - fifth job, same copied shape. One PR deleted four gates
+# in one commit and went green; the one mechanism built to notice a gate being touched
+# (gate-self-touch-notice) was itself one of the four things deleted, so nothing objected. This
+# job runs scripts/gate-removal-notice-check.ps1, which diffs the PR's base against its head
+# across three already-existing gate-declaration lists (scripts/verify.ps1's stage-id map,
+# this file's own job names, scripts/hook-gates.json/scripts/pester-gates.json) and fails only
+# when something disappears from one of them AND the PR body carries no `gate-removed:` line -
+# deletion itself is often legitimate (four gates were deleted by deliberate decision the same
+# day that PR landed), so this is a notice gate, not a prohibition. Not promoted to a required
+# check for the same "prove it live first" reason `linked-issue` above names.
+#
+# `review-required` - sixth job, same copied shape, added 2026-08-26 (job and script since
+# removed, tag anwisa-2.x-final). Ran the review gate script,
+# which read the PR's changed files and reviews and failed only when the diff touches gates/CI, resource-ownership/sync, or merge/cleanup machinery
+# AND no APPROVED review from the reviewer account stands at the current head - narrowing an
+# earlier blanket review cancellation per the owner decision recorded in that script's own header.
+# Promoted to a required status-check context in the same PR that added this job (unlike the
+# other "prove it live first" jobs above): its acceptance criteria required the missing-review finding
+# to be a blocking condition from the start, not a recommendation, and that PR's own diff
+# necessarily exercises the RED path of this exact gate (it touches this very workflow file),
+# giving it a live, on-PR proof before promotion in a way the other "wait and see" jobs above
+# did not have available at their own launch.
+#
+# Historical (cancelling since replaced by queueing per head SHA - see the paragraph above
+# `on:`): `concurrency:` below cancels a run left queued/in-progress for a PR head a later
+# event has already superseded (same reasoning as .github/workflows/verify.yml's own header -
+# not repeated in full here). One group for the whole workflow, not per-job: all six jobs of
+# a given run share one PR-numbered group, so a superseding event (another push, or a
+# labeled/unlabeled toggle) cancels the WHOLE stale run together rather than leaving some of
+# its six jobs finished and others orphaned mid-flight. `linked-issue`, `roadmap-link`,
+# `rule-answer-check`, `review-required`, and `pr-overlap` are
+# required status-check contexts (branch protection, confirmed via `gh api
+# .../branches/main/protection`); `gate-removal-notice` is not (see its own "not promoted" note
+# above) - the group applies to all six uniformly since the staleness problem (a superseded run's
+# slot on the one shared runner) is the same regardless of which jobs are required.
+#
+# Historical (the `labeled`/`unlabeled` triggers were removed later, so the
+# label-toggle wording below no longer describes live runs):
+# `labeled`/`unlabeled` and cancellation: a label toggle event does
+# not, by itself, produce a permanently-stuck `pending` verdict. Cancellation only ever fires
+# because a NEW run for this group already started - so every triggering event is guaranteed
+# its own run attempt, and the run that actually finishes (the last one before the burst of
+# events quiesces) is the one that publishes the verdict for the PR's then-current head. A
+# rapid label/push burst can still cancel an in-between run before its own "publish verdict"
+# step - same as it always could between two quick pushes before this change - but the final
+# run in the sequence is not itself cancelled by anything (nothing later exists to cancel it),
+# so it runs to completion and publishes. Confirmed live, not assumed.
+#
+# Same-SHA race, found in review: `edited`/`labeled`/`unlabeled` can
+# fire a second run for the SAME head SHA as an already-running one (no new push, so no SHA
+# change) - the cancelled run and its replacement are both "for" the current head in that case,
+# unlike the superseded-SHA case the rest of this comment covers. Each job's "publish verdict"
+# step used to run `if: always()`, which still fires when GitHub cancels the job mid-flight;
+# `steps.gate.outcome` on a cancelled step is not `success`, so that step published `state:
+# failure` onto the CURRENT head's required context (`linked-issue`/`roadmap-link`/
+# `rule-answer-check`) even though nothing about the gate itself failed - observed live on this
+# PR: editing the PR body mid-review reset those contexts to failure/
+# pending until the surviving run finished and republished. Self-healing (the survivor always
+# republishes), so never a permanent block, but a needless false-red window a reviewer or
+# auto-merge could catch mid-flight. Fixed by changing "publish verdict" to `if: ${{
+# !cancelled() }}` on all five jobs: a cancelled job now skips publishing entirely and leaves
+# whatever verdict is already there for the surviving run to overwrite, instead of overwriting
+# it with a false failure first.
+#
+# `continue-on-error: true` removed from every job's gate step. That flag was
+# what made a job green "by construction" - the job's own conclusion was always `success`
+# regardless of what the gate script returned, and only the separately published commit
+# status carried the real verdict. Branch protection reads the commit status, so merges were
+# blocked correctly either way, but the PR checks list showed six green checkmarks next to a
+# BLOCKED PR (the dispatcher re-diagnosed the same "green PR that won't merge"
+# confusion twice in two shifts because a check-run's conclusion and a commit status of the
+# same name are two different entities and only one of them was telling the truth). Removing
+# the flag does not change what gets published - "publish verdict" already runs on
+# `if: ${{ !cancelled() }}` (see the same-SHA race note above), which still fires when the
+# gate step fails outright (a failed, non-cancelled step is not skipped by a step below it
+# that opts in with `!cancelled()`), so the status is published exactly as before. What
+# changes is the job's own conclusion: it now fails together with the gate script instead of
+# masking that failure, so a red gate is visible in the PR checks list itself, not only in
+# the separate commit-status list. Confirmed live on a real red gate, not by inspection alone.
+# Branch protection's required contexts are commit-status names
+# (`linked-issue`/`roadmap-link`/`rule-answer-check`/`review-required`), unaffected by a
+# job's own conclusion - merge path unchanged. `review-required` landed
+# concurrently with this change still carrying the flag - removed from it too, in the same PR, so
+# no job in this file masks its own conclusion (see that job's own comment below).
+#
+# This file is guarded by three tests inside the scripts/tests tier -
+# pr-gates-invariants-check.tests.ps1, pr-gates-review-skip.tests.ps1, and
+# gate-removal-notice-check.tests.ps1, the last of which covers deleting a job from this file
+# without a `gate-removed:` line in the PR body (scripts/gate-removal-notice-check.ps1 derives
+# the gate identities it compares straight from this file's own job names). Until that issue
+# verify.ps1's incremental narrowing dropped the whole tier on a PR whose diff touched only
+# .github/workflows/*.yml, so a change here drove straight past all three. The narrowing now
+# keeps a tier whenever any test in it can be connected to a changed path; this very comment is
+# the one-file diff of the PR that proved that live on CI (AC-3).
+
+# Every job below runs on `gates`, NOT on `verify`. The two labels resolve to disjoint runner
+# processes (the fleet is a live query, `gh api repos/<owner>/<repo>/actions/runners`, not a
+# list to keep in sync by hand here): `verify`-labelled runners take verify.yml, and
+# `gates`-labelled runners take this workflow and the other light `gates` jobs, and only those.
+#
+# Lane isolation: a `gates` runner is registered with `--no-default-labels --labels gates` and
+# a `verify` runner with `--no-default-labels --labels verify` - neither carries the other's
+# label, and neither carries the GitHub-default `self-hosted`/`Linux`/`X64` labels at all. That
+# asymmetry is the whole mechanism and is deliberate: a heavy job written as `runs-on: [verify]`
+# cannot match a gates runner even by accident, so `verify` can never be scheduled onto the gate
+# lane and starve it. A runner that carries both a heavy label and `gates` couples the lanes:
+# a heavy run on it takes it off the gate lane for its length. The reverse containment is by
+# this file alone (a `gates` job could be written into any workflow), which is why the rule is
+# stated here rather than left to be inferred from the label names.
+#
+# **Every job in THIS file belongs on `gates` - including any job added later.** That is not a
+# style preference, it is a defect that already happened: `review-required` was authored
+# before the lane split, landed with `runs-on: [self-hosted, linux]` while the other five
+# were moving to `gates`, and was promoted straight to a required status-check context in the
+# same PR. The result would have been a mandatory seconds-long verdict queued behind a full
+# `verify` - the exact cost the lane split existed to remove, reintroduced by a single line in a
+# file whose other five lines said otherwise. Adding a job here with the heavy label is a
+# regression, not a neutral default.
+#
+# Why: the text gates are required contexts, so the merge waits on them as well as on
+# `verify`. A gate verdict takes seconds to compute; queued on the same runner as full `verify`
+# runs it would wait for every build ahead of it, and a cheap verdict would arrive only after
+# somebody else's build finished. A separate lane lets the gates finish while `verify` is still
+# queued or running, without slowing `verify` down.
+#
+# Why a second self-hosted runner and not `ubuntu-latest`: hosted minutes are billed beyond the
+# included quota on a private repo, and how much quota this plan includes is an owner decision
+# about money, not an implementation choice (per-minute billing is a
+# disqualifier). The gate jobs are network-bound - they shell out to `gh` and wait - so they do
+# not contend for the box's 2 vCPU the way two `verify` runs would. If that box ever proves too
+# small for even this, that is a question of how much machine the CI needs, not a reason to
+# widen this lane.
+#
+# Every job's `runs-on` is the public-CI switch. It takes
+# `ubuntu-latest` only in `usov-andrey/anwisa` while that repository is public, where standard
+# hosted runners are free and allowed; every other repository gets
+# the `gates` label above. scripts/lib/hosted-runners.ps1 holds the one accepted spelling and
+# judges the fallback branch, so a job that could reach a hosted runner here stays red.
+#
+# Workflow files come from the PR's HEAD branch, not from base (verified live: a PR re-triggered
+# after `review-required` merged to main produced five jobs, no `review-required`). So a required
+# context introduced here reaches an already-open PR only after that PR merges `main` into its
+# own branch - adding a required job to this file strands every open PR until each is refreshed.
+
+# Review events: `review-required` is the only gate here whose verdict can change while the
+# PR's head stands still - a review published after the last `pull_request` event flips it -
+# so review events need their own path to recompute it. This file once listened to
+# `pull_request_review` itself; the sections below record why that design was replaced. Today
+# this file triggers on `pull_request` only (`on:` below) and
+# .github/workflows/pr-gates-review.yml owns review events (see "Phantom twins"). The sections
+# below are the reasoning behind that split; read "review-required" in them as "whichever job
+# handles the review-event lane", not literally the job of that name.
+#
+# Only `submitted` and `dismissed`, not `edited`: a review's state (APPROVED /
+# CHANGES_REQUESTED / COMMENTED) is fixed at submission and can only be taken back by
+# dismissal, while `edited` changes a review's body text - which
+# the review gate script never read. The other direction (a new commit staling an
+# approval) needs nothing new here: a push is already a `synchronize` event, and that script
+# compares the approval's `commit_id` against the PR's current head.
+#
+# Only `review-required` ran on a review event (the two-suite race fix moved this role to the
+# separate review recompute job further down; `review-required` itself is back to
+# `pull_request`-only, same as the five below) - the other five jobs carry
+# `if: ${{ github.event_name == 'pull_request' }}`. Their inputs (PR body, labels, changed
+# files, the open-PR queue) are untouched by somebody publishing a review, so re-running them
+# would spend five more slots on the shared `gates` lane to republish five identical
+# verdicts. The statuses they already published stand: a review does not move the head SHA, so
+# they remain attached to exactly the commit branch protection reads. Nothing heavy is added
+# either: every job in this file still runs on `gates` per the lane rule above, and
+# .github/workflows/verify.yml does not listen to review events at all, so `verify` is not
+# re-run by an approval.
+#
+# `concurrency` is keyed by `github.event_name` as well as the PR number, so the two lanes
+# cannot cancel each other. That is load-bearing, not tidiness: with one shared group, a review
+# submitted while a `pull_request` run was still in flight would cancel that run, and its
+# replacement - having skipped those five jobs by the `if` above - would never publish their
+# verdicts. The cancelled run's own "publish verdict" steps are `if: ${{ !cancelled() }}` (see
+# the same-SHA race note above), so they skip too, leaving `linked-issue`, `roadmap-link` and
+# `rule-answer-check` stuck on the `pending` their first step wrote - three required contexts
+# blocking the PR with nothing left in flight to overwrite them. Split groups preserve what the
+# same-SHA note relies on: within each lane, the last run still wins.
+#
+# The workflow file for a `pull_request_review` run comes from the PR's own merge ref
+# (`refs/pull/N/merge`, per GitHub's events-that-trigger-workflows table), the same place a
+# `pull_request` run reads it from - so this trigger reaches a PR as soon as that PR carries
+# it, and the note above ("workflow files come from the PR's HEAD branch, not from base")
+# applies to it unchanged.
+#
+# Skipped check-runs: the job-level `if: ${{ github.event_name == 'pull_request' }}` the
+# paragraph above describes is itself the defect. A job whose job-level `if` evaluates false is not
+# merely "not run" - GitHub Actions still creates a completed check-run for it, under the
+# job's own name, with conclusion `skipped`. That check-run is a SEPARATE object from the
+# commit status `publish-ci-status.ps1` writes via the Statuses API, but both are published by
+# the same identity (`github-actions[bot]`, `app_id 15368` - confirmed live, `gh api
+# repos/.../branches/main/protection` shows all five required contexts, including
+# `linked-issue`/`roadmap-link`/`rule-answer-check`, pinned to that exact app_id) and both
+# render under the identical context/job name. Required-status-check evaluation reads the
+# LATEST entry for a context across both objects, not just the Statuses one - so a `skipped`
+# check-run newer than the last `success` status becomes the context's current verdict, and a
+# PR stays blocked until something republishes a non-skipped entry.
+#
+# The observed shape: a PR's `pull_request_review` runs each left `skipped` check-runs for the
+# job-level-`if` gates on the head, while `verify` and `review-required` were green on it; the
+# PR stayed BLOCKED with auto-merge armed until a full rerun republished the gates as real
+# check-runs. Only the required, still-`skipped` check-runs explain the block.
+#
+# Fix: the `if` guard moves from the job level down to each job's real-work steps (checkout,
+# `pending`, the gate script, `publish verdict`); a new first step, gated on the opposite
+# condition, is a one-line no-op. The job itself therefore always completes with conclusion
+# `success` - no event ever produces a `skipped` check-run under one of these names again - while
+# the actual gate script still only runs on `pull_request` (same "five more slots on `gates`"
+# cost argument above, unchanged: a review event still does zero real gate work, it just no
+# longer masquerades as `skipped` while doing it).
+#
+# YAML trap for the no-op step: its `run:` value must be quoted. YAML treats a `#` preceded by
+# whitespace as a comment start even inside a plain scalar, so an unquoted value containing
+# ` #<number>)"` is silently truncated and the job fails with a bash "unexpected EOF" -
+# `failure`, not `skipped`, but still not `success` under a required-context name. Hence the
+# single-quoted scalar (`run: 'echo "..."'`). No gate here parses `run:` values for
+# YAML-comment-swallowed content, so this stays a stated invariant.
+#
+# A backlog proposal (not touched by this fix) asked for a machine check asserting
+# the OLD invariant this fix removes - "every job but `review-required` must carry a job-level
+# `if: pull_request`". That proposal is now wrong on its own terms.
+# scripts/tests/pr-gates-review-skip.tests.ps1 asserts the NEW invariant
+# instead: no job in this file may carry a job-level `if` that can evaluate false, full stop -
+# a job-level `if` is exactly the mechanism that produced a `skipped` check-run here, regardless
+# of which event or which job it guards.
+#
+# Two-suite race: a DIFFERENT mechanism than the skipped check-runs above, found the same day,
+# once that fix (job-level `if` -> step-level `if`) was already live. `review-required` (unlike
+# the other five jobs) always runs its real steps on BOTH `pull_request` and
+# `pull_request_review` - that is deliberate (this gate's inputs, unlike the other five, DO
+# change when a review is submitted). But `pull_request` and `pull_request_review` each start a
+# SEPARATE workflow run, hence a SEPARATE check suite, and both suites contain a job named
+# `review-required` whose own conclusion (no `continue-on-error` here either)
+# mirrors the review gate script's real exit code. Confirmed on two independent PRs
+# through `gh api .../check-suites` and `.../check-runs`: GitHub's merge-eligibility computation
+# (`mergeStateStatus`) reads the `pull_request`-triggered suite's OWN `review-required`
+# check-run for that name - not "whichever entry is newest". The `pull_request_review`-
+# triggered suite's own `review-required` check-run, even though it is a real, later,
+# genuinely `success` entry, does not un-block the PR: on both PRs that suite finished
+# `success` for `review-required` well before the block cleared, and the block only cleared
+# once the OLDER, `pull_request`-triggered suite's own check-run was rewritten (via a
+# dispatcher's manual full re-run of that older run, which reuses its existing check suite
+# rather than minting a new one). The classic combined-status endpoint
+# (`/commits/{sha}/status`) already resolves correctly in this scenario (observed on the same PRs:
+# "success" there while `mergeStateStatus` stayed BLOCKED) because
+# scripts/publish-ci-status.ps1 writes the classic Statuses API, a flat commit-scoped list with
+# no per-suite grouping - but this repo's branch protection pins `review-required` via the
+# `checks: [{app_id, context}]` format (`gh api repos/.../branches/main/protection` - confirmed
+# live), which requires BOTH a check and a status of the same name to pass when either exists,
+# so a correct classic status does not save the PR from a stale Checks-API entry.
+#
+# Fix: `review-required`'s own steps go back to being `pull_request`-only (step-level `if`,
+# same shape as the other five jobs - it no longer runs its real gate logic on a review event
+# at all). A NEW review recompute job runs on `pull_request_review` instead, and
+# does not re-run the review gate script itself - it calls
+# a recompute script, which finds the latest COMPLETED `pull_request`-
+# triggered pr-gates.yml run for the PR's current head and asks GitHub to re-run that run's
+# `review-required` job specifically (`POST .../actions/jobs/{job_id}/rerun`). A job re-run
+# executes inside its EXISTING check suite (the same mechanism the dispatcher's manual full
+# re-run already relied on for those two PRs) rather than creating a new one, so the fresh
+# conclusion - computed by the same review gate script, now seeing the just-submitted
+# review - lands in the suite GitHub actually reads for this name, instead of a third, equally
+# non-canonical one. Cost: still exactly one `gates`-lane job per review event (same "five more
+# slots" argument the header above already makes for why the other five jobs skip their real
+# work on a review event) - the review recompute job does no gate work of its own, it only
+# asks GitHub to re-run a job that already ran.
+#
+# What this deliberately does not do: revert the removal of `continue-on-error` from
+# `review-required` (that would make its own conclusion always `success`, side-stepping this
+# whole class of bug by never letting the check-run carry real signal - but that masking was
+# removed on purpose after it cost two dispatcher misdiagnoses, so
+# undoing it for one job without a fresh owner decision is out of scope here). It also does not
+# change the review gate script's own pass/fail logic - only which
+# check suite ends up carrying the post-review verdict changes.
+#
+# Phantom twins: partially supersedes the skipped check-run and two-suite race sections above.
+# The first fixed the job-level `if` -> step-level `if` `skipped` problem; the second fixed
+# `review-required`'s own two-suite race.
+# Neither fix removed the underlying cause both were built around: every job in this file except
+# the review recompute job ran a real "no-op on review event" STEP whenever the trigger was
+# `pull_request_review`, and a job whose steps are all step-level skipped still completes with
+# conclusion `success` (the exact behaviour the skipped check-run fix relies on) - so
+# each of those jobs minted a SECOND, always-green CheckRun under its own gate's name on every
+# review event, sitting alongside the real `pull_request`-triggered CheckRun of the same name.
+# `gh pr checks`/the rollup view show both with no way to tell which is which - confirmed live in
+# investigation of this issue, and flagged as a near-miss: a red `pull_request`-triggered
+# `pr-overlap` run was almost read as green off the phantom `pull_request_review` twin sitting
+# next to it in the same list.
+#
+# Fix: `pull_request_review` is no longer a trigger of THIS file at all. The one job that had
+# real work to do on that event, the review recompute job (two-suite race above), moved to its own
+# file, .github/workflows/pr-gates-review.yml, which triggers on `pull_request_review` alone and
+# publishes nothing under any of this file's gate names. Every other job in this file no longer
+# needs a "no-op on review event" step - the event that step guarded against can no longer reach
+# this file - so those steps (and the now-impossible-to-take branch of each real step's own
+# `if: ${{ github.event_name == 'pull_request' }}`) were removed; the real steps keep that
+# condition anyway, as a harmless, always-true guard, rather than rewriting every job's step list
+# for a purely cosmetic simplification. AC-3 (StatusContext, not the Checks API rollup, is the
+# source of truth at merge time) is documented once, in docs/local-ci.md, rather than repeated in
+# every job's own comments - the same "cite it, do not copy it" convention this section itself
+# follows for the two sections above.
+#
+# Same-head re-triggers: an `edited` event (and, while they were triggers, `labeled` and
+# `unlabeled`) re-runs this workflow on an unchanged head. Each such run holds seven runner
+# slots, and a same-head run that is cancelled leaves a required context reading `cancelled`
+# beside a sibling run that already computed the real verdict (see the concurrency section
+# below), so the PR sits BLOCKED with the verdict hidden. Two narrower fixes were tried and
+# reverted. Variant A, narrowing the shared `types:` list, was later taken only in part (label
+# events dropped, see the next paragraph): six of seven jobs need `edited` and three needed
+# `labeled`/`unlabeled` for correctness, and `edited` also fires on a base-branch change, which
+# changes the merge ref `light-gates` checks out, so no job here is edit-independent. Variant B,
+# skipping four jobs' real steps on `github.event.action`, regressed: `opened`/`labeled` firing
+# in the same second raced the then cancel-in-progress `concurrency:` group, letting the
+# surviving run skip real work yet still mint a `success` CheckRun under a required context's
+# name with no StatusContext ever published for that head - the always-green-twin defect this
+# file already documents removing once (phantom twins above). The directions review considered
+# safe: a separate concurrency lane, or a skip keyed on "this SHA's StatusContext already
+# published" rather than on `event.action`.
+
+# Current triggers: `opened`, `edited`, `reopened`, `synchronize`; `labeled` and `unlabeled`
+# are not triggers, because label churn only produced same-head re-runs. `edited` stays
+# because a PR body edit must invalidate an earlier approval: the reviewer approved the body
+# it read, so an APPROVED review stops standing once the body is edited after it
+# (scripts/lib/review-verdict.ps1 Test-ApprovalStandsAtHead), and only an `edited` run
+# re-evaluates `review-required` - without it a body edit after approval would leave the green
+# status in place. Accepted residual: ADDING a label (a gate red
+# because `no-issue`/`overlap-ok` is missing) is not re-evaluated by the label event - run
+# `gh run rerun <run-id> --failed` (the gate scripts read labels live through `gh`) or push;
+# REMOVING a label (e.g. `overlap-ok`) does not turn `pr-overlap` red until the next run. Open
+# the PR with `gh pr create --label` so labels exist at `opened`. After a base-branch change a
+# rerun reuses the old merge SHA: push. Reviews are unaffected: pr-gates-review.yml owns them.
+# Merging the seven jobs into one or two is a separate tranche (required contexts, the sync check
+# and the unstick tooling are keyed to these job names).
+
+# The group is keyed on the head SHA and runs queue instead of cancelling. Two `pull_request`
+# runs of one head can be created in the same second (for example `synchronize` and `edited`
+# from a push plus a body edit, which carry the same new head). Under a cancel-in-progress
+# group the one admitted first can be the newer run, and the older one then cancels it. Branch
+# protection reads each required context from the newest check suite, so required checks read
+# `cancelled` beside identical green runs and the PR sits BLOCKED. Run ids do not fix the
+# admission order inside one second, so no cancel-in-progress rule keyed on the PR can tell
+# which run to keep. Now two runs of one head never cancel each other: the second
+# waits and both finish, so the newest suite always holds a real verdict, and the one that
+# finishes last publishes last ("last run wins", without a cancelled step in between).
+# `queue: max` is what makes "waits" true for every run: with the default `queue: single`
+# GitHub keeps ONE pending run per group and cancels it when the next one arrives, so a
+# same-second pair that lands while an earlier run of the head is still running competes for
+# that slot, and the pair member admitted first (it can be the newer suite) is cancelled
+# (found in review). With `max` up to 100 runs wait and start in admission (FIFO) order;
+# GitHub rejects `queue: max` together with `cancel-in-progress: true`. Cost: every same-head
+# event runs to completion, one after another (~2-3 min each, mostly `light-gates`), instead of
+# the burst collapsing to its first and last run.
+# A run for a superseded head is in its own group and finishes too (~20 s of `gates` time)
+# instead of being cancelled: its statuses land on the old SHA, which branch protection
+# no longer reads. `github.event_name` stays in the group, so AC-3 of
+# scripts/pr-gates-invariants-check.ps1 still holds if cancelling ever comes back; its AC-5
+# keeps the head SHA, the explicit `cancel-in-progress: false` and `queue: max` in place.
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+concurrency:
+  group: pr-gates-${{ github.event_name }}-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+  cancel-in-progress: false
+  queue: max
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+  statuses: write
+
+# Sparse Git config and index flags must stay out of the full-tree runner checkout.
+jobs:
+  pr-body:
+    # Read the current body through the API, including on edited at the same SHA.
+    runs-on: ${{ github.repository == 'usov-andrey/anwisa' && github.event.repository.visibility == 'public' && 'ubuntu-latest' || 'gates' }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: .pr-gates-pr-body
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          path: .pr-gates-pr-body
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/pr-body-check.ps1
+            /scripts/linked-issue-check.ps1
+            /scripts/publish-ci-status.ps1
+            /scripts/lib/gh.ps1
+            /scripts/lib/gh-encoding.ps1
+            /scripts/lib/git-output.ps1
+            /scripts/lib/github-revisions.ps1
+            /scripts/lib/issue-references.ps1
+            /scripts/lib/issue-body-requirements.ps1
+            /scripts/lib/consumer-pr-body.ps1
+            /scripts/lib/new-tests-rule.ps1
+      - name: pr-body
+        run: pwsh -NoProfile -File ./scripts/pr-body-check.ps1 -PRNumber "${{ github.event.pull_request.number }}" -Repo "${{ github.repository }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: remove checker checkout
+        if: ${{ always() }}
+        working-directory: ${{ github.workspace }}
+        run: rm -rf -- ".pr-gates-pr-body"
+
+  linked-issue:
+    # Job-level `if` removed - see this file's header ("Skipped check-runs" section) for
+    # why a job-level `if` produced a `skipped` check-run under this required context's own
+    # name and could stall a PR after review. Every real-work step below still carries
+    # `if: ${{ github.event_name == 'pull_request' }}`, an always-true guard now that this file
+    # triggers on `pull_request` only (header, "Phantom twins"); this gate's inputs do not change
+    # when a review is published, and review events reach pr-gates-review.yml instead.
+    runs-on: ${{ github.repository == 'usov-andrey/anwisa' && github.event.repository.visibility == 'public' && 'ubuntu-latest' || 'gates' }}
+
+    # Without `timeout-minutes` each job would inherit GitHub's ~6h default, and a stuck job
+    # on the shared `gates` lane blocks every other PR's gate jobs queued there.
+    # 10 minutes, shorter than verify.yml's limit: these jobs are network-bound `gh` calls that
+    # finish in seconds, so the headroom verify.yml needs for CPU contention does not apply
+    # here - the only realistic slow case is `gh` itself stalling or backing off on a rate
+    # limit, which resolves in seconds to low minutes, not tens of minutes. The limit stays far
+    # above a normal run while cutting a stuck job's exposure on the shared lane to 10 minutes.
+    timeout-minutes: 10
+
+    defaults:
+      run:
+        working-directory: .pr-gates-linked-issue
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        if: ${{ github.event_name == 'pull_request' }}
+        with:
+          path: .pr-gates-linked-issue
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/linked-issue-check.ps1
+            /scripts/publish-ci-status.ps1
+            /scripts/lib/gh.ps1
+            /scripts/lib/gh-encoding.ps1
+            /scripts/lib/issue-references.ps1
+
+      - name: pending
+        if: ${{ github.event_name == 'pull_request' }}
+        run: |
+          pwsh -NoProfile -File ./scripts/publish-ci-status.ps1 \
+            -Sha "${{ github.event.pull_request.head.sha }}" \
+            -Context linked-issue \
+            -State pending \
+            -Description "running scripts/linked-issue-check.ps1"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: linked-issue
+        id: gate
+        if: ${{ github.event_name == 'pull_request' }}
+        # GH_TOKEN (same reasoning as verify.yml's own step): linked-issue-check.ps1 shells out
+        # to `gh pr view` to read the PR's body/labels.
+        #
+        # The "publish verdict" step below used to read only `steps.gate.outcome`
+        # ("success"/"failure"), which cannot distinguish the script's own exit 1 (semantic
+        # refusal - no valid closing reference) from its exit 2 (usage/config error - `gh` itself
+        # failed for a reason unrelated to any issue number). Both surfaced as the identical
+        # "PR does not close a tracked issue" text, which is exactly what sent one PR's
+        # diagnosis in the wrong direction first. `set +e` here so a non-zero exit does not abort
+        # the step before its own exit code can be captured; `exit "$code"` at the end still
+        # fails the step (and the job) exactly as before for either exit 1 or 2 - only the
+        # captured code, not the step's pass/fail behavior, is new.
+        run: |
+          set +e
+          pwsh ./scripts/linked-issue-check.ps1 -PRNumber "${{ github.event.pull_request.number }}" -Repo "${{ github.repository }}"
+          code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          exit "$code"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: publish verdict
+        if: ${{ github.event_name == 'pull_request' && !cancelled() }}
+        run: |
+          code="${{ steps.gate.outputs.exit_code }}"
+          if [ "$code" = "0" ]; then
+            state=success
+            desc="scripts/linked-issue-check.ps1 passed"
+          elif [ "$code" = "1" ]; then
+            state=failure
+            desc="scripts/linked-issue-check.ps1 failed - PR does not close a tracked issue and is not labeled no-issue"
+          else
+            # Any code outside the documented 0/1/2 contract (missing exit_code,
+            # 127 from a missing pwsh, a step killed before its own echo, ...) must land here,
+            # not in the exit-1 branch above - "could not determine the answer" is the honest
+            # verdict for "we don't know what happened", while the exit-1 text is a specific
+            # semantic claim (no valid closing reference) this step never actually evaluated
+            # for any code but 1. Only 2 is the documented usage/config error; every other
+            # value is equally undetermined and gets the same text.
+            state=failure
+            desc="scripts/linked-issue-check.ps1 could not determine the answer (exit code '$code', expected 2 for a usage/config error - gh call failed) - see the run log; not the same as 'PR does not close a tracked issue'"
+          fi
+          pwsh -NoProfile -File ./scripts/publish-ci-status.ps1 \
+            -Sha "${{ github.event.pull_request.head.sha }}" \
+            -Context linked-issue \
+            -State "$state" \
+            -Description "$desc"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: remove checker checkout
+        if: ${{ always() }}
+        working-directory: ${{ github.workspace }}
+        run: rm -rf -- ".pr-gates-linked-issue"
+
+  pr-overlap:
+    # Job-level `if` removed - see this file's header ("Skipped check-runs" section).
+    # Every real-work step below still carries `if: ${{ github.event_name == 'pull_request'
+    # }}`, an always-true guard now that this file triggers on `pull_request` only (header,
+    # "Phantom twins"); review events reach pr-gates-review.yml instead.
+    runs-on: ${{ github.repository == 'usov-andrey/anwisa' && github.event.repository.visibility == 'public' && 'ubuntu-latest' || 'gates' }}
+
+    # See the `linked-issue` job above for the reasoning behind
+    # this 10-minute limit - same lane, same reasoning, not repeated per job.
+    timeout-minutes: 10
+
+    # The workflow-level scopes plus `actions: read` - for a main-fix PR the gate reads
+    # the main check's runs (`gh run list`) to know whether the red-main merge hold keeps a lower PR,
+    # and a job-level block replaces the workflow-level one, so every scope is listed again here.
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+      statuses: write
+
+    defaults:
+      run:
+        working-directory: .pr-gates-pr-overlap
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        if: ${{ github.event_name == 'pull_request' }}
+        with:
+          path: .pr-gates-pr-overlap
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*.md
+            /docs/
+            /.claude/skills/
+            /scripts/pr-overlap-gate.ps1
+            /scripts/publish-ci-status.ps1
+            /scripts/context-size.ps1
+            /scripts/gates.json
+            /.anwisa/factory.json
+            /scripts/lib/gh.ps1
+            /scripts/lib/gh-encoding.ps1
+            /scripts/lib/pr-overlap-exclusions.ps1
+            /scripts/lib/pr-overlap-ok.ps1
+            /scripts/lib/required-reading.ps1
+            /scripts/lib/main-fix.ps1
+            /scripts/lib/issue-intake.ps1
+            /scripts/lib/issue-references.ps1
+            /scripts/lib/supplier-repo.ps1
+
+      - name: pending
+        if: ${{ github.event_name == 'pull_request' }}
+        run: |
+          pwsh -NoProfile -File ./scripts/publish-ci-status.ps1 \
+            -Sha "${{ github.event.pull_request.head.sha }}" \
+            -Context pr-overlap \
+            -State pending \
+            -Description "running scripts/pr-overlap-gate.ps1"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: pr-overlap
+        id: gate
+        if: ${{ github.event_name == 'pull_request' }}
+        # GH_TOKEN: pr-overlap-gate.ps1 shells out to `gh pr list` (files/labels/body of every
+        # currently open PR) to compare against this PR's own changed files.
+        run: pwsh ./scripts/pr-overlap-gate.ps1 -FetchPairHistory -PRNumber "${{ github.event.pull_request.number }}" -Repo "${{ github.repository }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: publish verdict
+        if: ${{ github.event_name == 'pull_request' && !cancelled() }}
+        run: |
+          if [ "${{ steps.gate.outcome }}" = "success" ]; then
+            state=success
+            desc="scripts/pr-overlap-gate.ps1 passed"
+          else
+            state=failure
+            desc="scripts/pr-overlap-gate.ps1 failed - see run log (target link) for which PR blocks, or other cause"
+          fi
+          # Snapshot of the OPEN-PR queue at run time, not a pure function of this PR's own
+          # head - see this file's header comment on pr-overlap staleness.
+          # target_url points at this run so a red verdict is diagnosable from the run log
+          # (which PR(s) this one is waiting for) instead of an unexplained red, same class of
+          # problem an earlier incident caused on a different gate.
+          pwsh -NoProfile -File ./scripts/publish-ci-status.ps1 \
+            -Sha "${{ github.event.pull_request.head.sha }}" \
+            -Context pr-overlap \
+            -State "$state" \
+            -Description "$desc" \
+            -TargetUrl "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: remove checker checkout
+        if: ${{ always() }}
+        working-directory: ${{ github.workspace }}
+        run: rm -rf -- ".pr-gates-pr-overlap"
+
+  rule-answer-check:
+    # Job-level `if` removed - see this file's header ("Skipped check-runs" section).
+    # Every real-work step below still carries `if: ${{ github.event_name == 'pull_request'
+    # }}`, an always-true guard now that this file triggers on `pull_request` only (header,
+    # "Phantom twins"); review events reach pr-gates-review.yml instead.
+    #
+    # This gate's own script (scripts/rule-answer-check.ps1) has no label
+    # dependency, but a `labeled`/`unlabeled` skip on the real steps below was tried and
+    # reverted after review found it unsafe on this file's shared concurrency group - see this
+    # file's header "Same-head re-triggers" section for the full account. No skip is applied here.
+    runs-on: ${{ github.repository == 'usov-andrey/anwisa' && github.event.repository.visibility == 'public' && 'ubuntu-latest' || 'gates' }}
+
+    # See the `linked-issue` job above for the reasoning behind
+    # this 10-minute limit - same lane, same reasoning, not repeated per job.
+    timeout-minutes: 10
+
+    defaults:
+      run:
+        working-directory: .pr-gates-rule-answer-check
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        if: ${{ github.event_name == 'pull_request' }}
+        with:
+          path: .pr-gates-rule-answer-check
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/rule-answer-check.ps1
+            /scripts/new-tests-check.ps1
+            /scripts/publish-ci-status.ps1
+            /scripts/lib/gh.ps1
+            /scripts/lib/gh-encoding.ps1
+            /scripts/lib/new-tests-rule.ps1
+            /scripts/lib/issue-body-requirements.ps1
+
+      - name: pending
+        if: ${{ github.event_name == 'pull_request' }}
+        run: |
+          pwsh -NoProfile -File ./scripts/publish-ci-status.ps1 \
+            -Sha "${{ github.event.pull_request.head.sha }}" \
+            -Context rule-answer-check \
+            -State pending \
+            -Description "running scripts/rule-answer-check.ps1"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: rule-answer-check
+        id: gate
+        if: ${{ github.event_name == 'pull_request' }}
+        # GH_TOKEN: rule-answer-check.ps1 shells out to `gh pr view` (PR body) and `gh api
+        # repos/.../pulls/{n}/files --paginate` (changed files/patches) to decide whether a
+        # rule-file addition also answers the deterministic-check question.
+        run: pwsh ./scripts/rule-answer-check.ps1 -PRNumber "${{ github.event.pull_request.number }}" -Repo "${{ github.repository }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      # The test-authoring gate shares this job's `rule-answer-check` context
+      # (same PR-body/files inputs) instead of adding a new required context.
+      - name: new-tests-check
+        id: newtests
+        if: ${{ github.event_name == 'pull_request' && !cancelled() }}
+        run: pwsh ./scripts/new-tests-check.ps1 -PRNumber "${{ github.event.pull_request.number }}" -Repo "${{ github.repository }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: publish verdict
+        if: ${{ github.event_name == 'pull_request' && !cancelled() }}
+        run: |
+          if [ "${{ steps.gate.outcome }}" = "success" ] && [ "${{ steps.newtests.outcome }}" = "success" ]; then
+            state=success
+            desc="scripts/rule-answer-check.ps1 and new-tests-check.ps1 passed"
+          else
+            state=failure
+            desc="scripts/rule-answer-check.ps1 or new-tests-check.ps1 failed - rule-file addition without a deterministic-check answer or test file without a filled 'New tests' section"
+          fi
+          pwsh -NoProfile -File ./scripts/publish-ci-status.ps1 \
+            -Sha "${{ github.event.pull_request.head.sha }}" \
+            -Context rule-answer-check \
+            -State "$state" \
+            -Description "$desc"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: remove checker checkout
+        if: ${{ always() }}
+        working-directory: ${{ github.workspace }}
+        run: rm -rf -- ".pr-gates-rule-answer-check"
+
+  gate-removal-notice:
+    # Job-level `if` removed - see this file's header ("Skipped check-runs" section).
+    # Every real-work step below still carries `if: ${{ github.event_name == 'pull_request'
+    # }}`, an always-true guard now that this file triggers on `pull_request` only (header,
+    # "Phantom twins"); review events reach pr-gates-review.yml instead.
+    #
+    # This gate's own script (scripts/gate-removal-notice-check.ps1) has no label
+    # dependency, but a `labeled`/`unlabeled` skip on the real steps below was tried and
+    # reverted after review found it unsafe on this file's shared concurrency group - see this
+    # file's header "Same-head re-triggers" section for the full account. No skip is applied here.
+    runs-on: ${{ github.repository == 'usov-andrey/anwisa' && github.event.repository.visibility == 'public' && 'ubuntu-latest' || 'gates' }}
+
+    # See the `linked-issue` job above for the reasoning behind
+    # this 10-minute limit - same lane, same reasoning, not repeated per job.
+    timeout-minutes: 10
+
+    defaults:
+      run:
+        working-directory: .pr-gates-gate-removal-notice
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        if: ${{ github.event_name == 'pull_request' }}
+        with:
+          path: .pr-gates-gate-removal-notice
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/gate-removal-notice-check.ps1
+            /scripts/publish-ci-status.ps1
+            /scripts/lib/gh.ps1
+            /scripts/lib/gh-encoding.ps1
+            /scripts/lib/github-revisions.ps1
+
+      - name: pending
+        if: ${{ github.event_name == 'pull_request' }}
+        run: |
+          pwsh -NoProfile -File ./scripts/publish-ci-status.ps1 \
+            -Sha "${{ github.event.pull_request.head.sha }}" \
+            -Context gate-removal-notice \
+            -State pending \
+            -Description "running scripts/gate-removal-notice-check.ps1"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: gate-removal-notice
+        id: gate
+        if: ${{ github.event_name == 'pull_request' }}
+        # GH_TOKEN: gate-removal-notice-check.ps1 shells out to `gh pr view` (base/head SHA and
+        # body) to compute the diff and read the acknowledgment line.
+        run: pwsh ./scripts/gate-removal-notice-check.ps1 -ApiRefs -PRNumber "${{ github.event.pull_request.number }}" -Repo "${{ github.repository }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: publish verdict
+        if: ${{ github.event_name == 'pull_request' && !cancelled() }}
+        run: |
+          if [ "${{ steps.gate.outcome }}" = "success" ]; then
+            state=success
+            desc="scripts/gate-removal-notice-check.ps1 passed"
+          else
+            state=failure
+            desc="scripts/gate-removal-notice-check.ps1 failed - PR removes a gate identifier with no 'gate-removed:' line in its body"
+          fi
+          pwsh -NoProfile -File ./scripts/publish-ci-status.ps1 \
+            -Sha "${{ github.event.pull_request.head.sha }}" \
+            -Context gate-removal-notice \
+            -State "$state" \
+            -Description "$desc"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: remove checker checkout
+        if: ${{ always() }}
+        working-directory: ${{ github.workspace }}
+        run: rm -rf -- ".pr-gates-gate-removal-notice"
+
+  # The `review-required` job and its review recompute companion
+  # (pr-gates-review.yml) were removed with their scripts (tag anwisa-2.x-final).
+  # The reviewer App reads review-policy.json and publishes anwisa/review-required.
+
+  light-gates:
+    # The movable, non-infra `verify-stage` gates from verify.ps1 - see
+    # scripts/gates.json's "pr-gates-job" tier for the current id list (exec-bit-check through
+    # context-size) - run here instead of inside the `verify` job on the `verify` lane.
+    # AC-1: same gates, same verdict, different lane - this job calls the exact same
+    # scripts/verify.ps1 codebase as verify.yml, with -OnlyLightGates selecting only the
+    # movable block (and forcing -SkipInfraTests, since infra-tests stays on the `verify`
+    # lane). Harness-canon gates (required-reading, links and platform neutrality) and infra-tests are
+    # deliberately excluded here - they are not part of what this issue moves.
+    #
+    # No job-level `if` (header, "Skipped check-runs"): this file triggers on `pull_request`
+    # only, and these gates' inputs (repo files at the PR head) do not change when a review is
+    # published, so a review event has nothing new to check.
+    #
+    # None of the movable gates in scripts/gates.json's `pr-gates-job` tier
+    # read a PR's body or labels (grepped every one for `gh pr view|gh pr list|PRNumber|
+    # pull_request` - zero hits), but this job's checkout is still the merge ref, which DOES
+    # change on an `edited` event that changes the PR's base branch (round 1 review finding 2) -
+    # so `edited` is not label-independent for this job either. A `labeled`/`unlabeled`/`edited`
+    # skip on the real steps below was tried and reverted after a separate, unrelated defect in
+    # the same change was found by review - see this file's header "Same-head re-triggers" section. No
+    # skip is applied here.
+    runs-on: ${{ github.repository == 'usov-andrey/anwisa' && github.event.repository.visibility == 'public' && 'ubuntu-latest' || 'gates' }}
+
+    # Unlike the pure `gh`-call gates on this lane (see the `linked-issue` job above), this
+    # job runs file-scanning checks over the repo tree, so on a loaded host it can approach
+    # 10 minutes; a limit hit after `publish verdict` already succeeded cancels the job and
+    # leaves a false `fail` in the check list. 20 minutes keeps a slow host from cancelling a
+    # finished run; a stuck job is still killed.
+    timeout-minutes: 20
+
+    steps:
+      - name: discard a previously sparse workspace
+        shell: bash
+        run: |
+          # A reused runner may still have a sparse index from an earlier gate job.
+          # With no .git directory checkout recreates the workspace at the requested depth.
+          if [[ -d .git ]] && { [[ $(git config --bool --get core.sparseCheckout) == true ]] ||
+              [[ $(git config --local --bool --get core.sparseCheckout) == true ]]; }; then
+            echo "Recreate runner workspace left sparse by an earlier job"
+            rm -rf -- .git
+          fi
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        if: ${{ github.event_name == 'pull_request' }}
+        with:
+          fetch-depth: 2
+
+      - name: pending
+        if: ${{ github.event_name == 'pull_request' }}
+        run: |
+          pwsh -NoProfile -File ./scripts/publish-ci-status.ps1 \
+            -Sha "${{ github.event.pull_request.head.sha }}" \
+            -Context light-gates \
+            -State pending \
+            -Description "running scripts/verify.ps1 -OnlyLightGates"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: light-gates
+        id: gate
+        if: ${{ github.event_name == 'pull_request' }}
+        # GH_TOKEN: several of the movable gates (e.g. pin-reachability-check) shell out
+        # to `gh` themselves, same reasoning as
+        # verify.yml's own `verify` step.
+        #
+        # The step has its own limit (18) below the job's 20, so a kill by it is a red
+        # step the trace step below names, not a job `cancelled` that reads as a manual cancel.
+        timeout-minutes: 18
+        shell: bash
+        run: |
+          rm -f "$RUNNER_TEMP/verify.exit"
+          date +%s > "$RUNNER_TEMP/verify.start"
+          RC=0
+          python3 ./scripts/run-light-gates.py pwsh -NoProfile -File ./scripts/verify.ps1 -OnlyLightGates || RC=$?
+          echo "$RC" > "$RUNNER_TEMP/verify.exit"
+          exit "$RC"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: name a step-limit kill
+        if: ${{ github.event_name == 'pull_request' && failure() && steps.gate.outcome == 'failure' }}
+        shell: bash
+        run: |
+          pwsh ./scripts/step-timeout-trace.ps1 -Name light-gates -ExitFile "$RUNNER_TEMP/verify.exit" -StartEpoch "$(cat "$RUNNER_TEMP/verify.start")" -LimitMinutes 18
+
+      - name: publish verdict
+        if: ${{ github.event_name == 'pull_request' && !cancelled() }}
+        run: |
+          if [ "${{ steps.gate.outcome }}" = "success" ]; then
+            state=success
+            desc="scripts/verify.ps1 -OnlyLightGates passed"
+          else
+            state=failure
+            desc="scripts/verify.ps1 -OnlyLightGates failed - see the light-gates job log for the failing gates"
+          fi
+          pwsh -NoProfile -File ./scripts/publish-ci-status.ps1 \
+            -Sha "${{ github.event.pull_request.head.sha }}" \
+            -Context light-gates \
+            -State "$state" \
+            -Description "$desc"
+        env:
+          GH_TOKEN: ${{ github.token }}

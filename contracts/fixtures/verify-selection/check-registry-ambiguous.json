@@ -1,0 +1,7 @@
+{
+  "_comment": "Test-only input fixture, same role as check-registry.json, paired with contracts/fixtures/module-contract/ambiguous-ownership.json ('billing'/'payments' modules) for the AMBIGUOUS_OWNERSHIP fail-closed scenario.",
+  "checks": {
+    "billing-tests": ["billing"],
+    "payments-tests": ["payments"]
+  }
+}

@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/usov-andrey/anwisa/contracts/verify-selection-v1.schema.json",
+  "title": "Anwisa Verify Selection v1",
+  "description": "Minimal provider-neutral coverage-evidence envelope for one modular-verify selection decision over one diff. Part of the v1.8 Modular Verify. This is the ONLY canonical verify-selection schema in this repository (AC-1) - it consumes module ids from a consumer's own module-contract-v1 instance, it does not define a second module registry. This schema answers only 'for this diff, which checks were required, which were safely omitted, and on what basis' (AC-7 coverage evidence) - it is not a build system, not a scheduler, not a CI orchestrator, and it never encodes any consumer's own check semantics, tool names, or product/runtime domain vocabulary as field names. A full merge-required verification run stays mandatory regardless of what this envelope reports (AC-4) - this contract records a feedback-loop selection decision, it is never itself the merge-eligibility verdict.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "mode", "impacted_modules", "selected_checks", "skipped_checks", "fallback_reason"],
+  "properties": {
+    "schema": {
+      "const": "verify-selection-v1",
+      "description": "Envelope version discriminator (AC-10: provider-neutral evolution, mirroring module-contract-v1/task-scope-v1). A future breaking change ships as verify-selection-v2, never a silent field-shape change under v1."
+    },
+    "mode": {
+      "type": "string",
+      "enum": ["narrowed", "full"],
+      "description": "AC-3/AC-4: 'narrowed' means the selection below was computed from a proven-safe dependency/impact closure over module-contract-v1; 'full' means the diff, contract, or environment could not prove a safe narrowing and every check was selected (fail-closed, AC-3's own 'unknown -> full run' rule) - never an optimistic skip. 'full' here is a fast-loop fallback report, not the separate, always-required merge-eligibility run (AC-4) - a 'narrowed' selection never substitutes for that run either."
+    },
+    "impacted_modules": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" },
+      "description": "AC-2: module ids (module-contract-v1) in the deterministic dependency/impact closure of the diff - every module a changed resource directly resolves to, plus every module that (transitively) depends on one of those, since a change to a dependency can affect a dependent. Empty only when mode='narrowed' and the diff resolved to zero modules (e.g. a doc-only change entirely outside every module-contract-v1 root)."
+    },
+    "selected_checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["check", "modules", "reason"],
+        "properties": {
+          "check": { "type": "string", "minLength": 1, "description": "Consumer-defined check/evaluator id (opaque to Anwisa core - no reserved or implied value, AC-9)." },
+          "modules": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" },
+            "description": "Which impacted module id(s) justify running this check - the provable link AC-3 asks for on the inclusion side."
+          },
+          "reason": { "type": "string", "minLength": 1, "description": "Stable, machine-readable justification (e.g. a reason code plus the module list above), not free-form prose only." }
+        }
+      },
+      "description": "AC-7: every check/evaluator this selection decision required, each tied to the impacted module(s) that caused its inclusion. When mode='full', this lists every check the consumer's own check registry knows about, tagged with the fail-closed reason - selection never silently narrows once mode is 'full'."
+    },
+    "skipped_checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["check", "reason", "evidence"],
+        "properties": {
+          "check": { "type": "string", "minLength": 1 },
+          "reason": {
+            "type": "string",
+            "const": "SAFE_NO_IMPACT",
+            "description": "AC-3: the only reason code a check may be omitted for - deterministically, none of its declared module ids are in impacted_modules. There is no 'probably safe' or judgment-based omission reason; anything less certain is not a valid skip and belongs in mode='full' instead."
+          },
+          "evidence": {
+            "type": "string",
+            "minLength": 1,
+            "description": "AC-3: names the check's own declared module id(s) and states none intersect impacted_modules - machine-checkable, not merely asserted."
+          }
+        }
+      },
+      "description": "AC-3/AC-7: every check the consumer's registry knows about that this selection decision proved safe to omit, plus why. MUST be empty when mode='full' - a fail-closed run omits nothing (AC-3's own 'unknown -> full run' rule leaves no partial-credit skip)."
+    },
+    "fallback_reason": {
+      "type": ["string", "null"],
+      "enum": ["UNOWNED_PATH", "AMBIGUOUS_OWNERSHIP", "SHARED_RESOURCE_CHANGED", "NO_MODULE_CONTRACT", null],
+      "description": "AC-3: required even when null, so a consumer can never omit stating why mode='full' fired (or that it did not). Non-null only when mode='full': a changed resource resolved to UNOWNED or AMBIGUOUS module-contract-v1 ownership, touched a SHARED resource, or no module-contract-v1 instance could be resolved at all for this diff. Must be null when mode='narrowed'."
+    }
+  }
+}

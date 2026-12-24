@@ -1,0 +1,241 @@
+diff --git a/internal/scm/github/priority_labels.go b/internal/scm/github/priority_labels.go
+new file mode 100644
+index 0000000..aa19e23
+--- /dev/null
++++ b/internal/scm/github/priority_labels.go
+@@ -0,0 +1,68 @@
++package github
++
++// Mac build (mac3, 23.10.2026): GitHub issues carry no priority field, so
++// Issue.Priority stayed nil and dispatch ordered every candidate by age.
++// The optional "priority_labels" key (a top-level "github:" section in
++// WORKFLOW.md, merged into the adapter config) maps a label to a priority;
++// an issue takes the lowest value among its labels, and an issue with none
++// of them keeps a nil priority and sorts after every prioritised issue.
++
++import (
++	"fmt"
++	"strings"
++
++	"github.com/sortie-ai/sortie/internal/domain"
++	"github.com/sortie-ai/sortie/internal/issuekit"
++)
++
++// parsePriorityLabels reads config["priority_labels"]. An absent key yields
++// nil; a non-mapping value or a non-integer priority is a payload error.
++func parsePriorityLabels(config map[string]any) (map[string]int, error) {
++	raw, ok := config["priority_labels"]
++	if !ok || raw == nil {
++		return nil, nil
++	}
++	m, ok := raw.(map[string]any)
++	if !ok {
++		return nil, &domain.TrackerError{Kind: domain.ErrTrackerPayload, Message: "priority_labels must be a mapping of label to integer"}
++	}
++	out := make(map[string]int, len(m))
++	for label, v := range m {
++		var n int
++		switch x := v.(type) {
++		case int:
++			n = x
++		case float64:
++			if x != float64(int(x)) {
++				return nil, &domain.TrackerError{Kind: domain.ErrTrackerPayload, Message: fmt.Sprintf("priority_labels.%s must be an integer", label)}
++			}
++			n = int(x)
++		default:
++			return nil, &domain.TrackerError{Kind: domain.ErrTrackerPayload, Message: fmt.Sprintf("priority_labels.%s must be an integer", label)}
++		}
++		out[strings.ToLower(label)] = n
++	}
++	return out, nil
++}
++
++// labelPriority returns the lowest priority among labels found in table,
++// or nil when none of the labels is in it.
++func labelPriority(labels []string, table map[string]int) *int {
++	var best *int
++	for _, l := range labels {
++		if p, ok := table[strings.ToLower(l)]; ok && (best == nil || p < *best) {
++			v := p
++			best = &v
++		}
++	}
++	return best
++}
++
++// normalize converts a GitHub issue and applies the label priority table.
++func (a *GitHubAdapter) normalize(gi githubIssue, states issuekit.LabelStates) domain.Issue {
++	issue := normalizeIssue(gi, a.model, states)
++	if len(a.priorityLabels) > 0 {
++		issue.Priority = labelPriority(issue.Labels, a.priorityLabels)
++	}
++	return issue
++}
+diff --git a/internal/scm/github/tracker.go b/internal/scm/github/tracker.go
+index 412fe24..a8ec6bc 100644
+--- a/internal/scm/github/tracker.go
++++ b/internal/scm/github/tracker.go
+@@ -60,6 +60,8 @@ type GitHubAdapter struct {
+ 	metrics     domain.Metrics
+ 	etagCache   *etagCache
+ 	model       *issuekit.LabelStateModel
++	// priorityLabels maps a lowercased label to a dispatch priority (mac3).
++	priorityLabels map[string]int
+ }
+ 
+ // NewGitHubAdapter creates a [GitHubAdapter] from adapter configuration.
+@@ -149,14 +151,20 @@ func NewGitHubAdapter(config map[string]any) (domain.TrackerAdapter, error) {
+ 		}
+ 	}
+ 
++	priorityLabels, err := parsePriorityLabels(config)
++	if err != nil {
++		return nil, err
++	}
++
+ 	return &GitHubAdapter{
+-		StateSource: source,
+-		client:      newGitHubClient(endpoint, apiKey, userAgent),
+-		owner:       owner,
+-		repo:        repo,
+-		queryFilter: queryFilter,
+-		etagCache:   newETagCache(etagCacheSize),
+-		model:       issuekit.NewLabelStateModel(source, slog.Default()),
++		StateSource:    source,
++		client:         newGitHubClient(endpoint, apiKey, userAgent),
++		owner:          owner,
++		repo:           repo,
++		queryFilter:    queryFilter,
++		etagCache:      newETagCache(etagCacheSize),
++		model:          issuekit.NewLabelStateModel(source, slog.Default()),
++		priorityLabels: priorityLabels,
+ 	}, nil
+ }
+ 
+@@ -213,7 +221,7 @@ func (a *GitHubAdapter) fetchCandidatesViaIssues(ctx context.Context, states iss
+ 			if isPullRequest(gi) {
+ 				continue
+ 			}
+-			issue := normalizeIssue(gi, a.model, states)
++			issue := a.normalize(gi, states)
+ 			a.qualifyDisplayID(&issue)
+ 			issue.Comments = nil
+ 			issues = append(issues, issue)
+@@ -263,7 +271,7 @@ func (a *GitHubAdapter) fetchCandidatesViaSearch(ctx context.Context, states iss
+ 			if isPullRequest(gi) {
+ 				continue
+ 			}
+-			issue := normalizeIssue(gi, a.model, states)
++			issue := a.normalize(gi, states)
+ 			a.qualifyDisplayID(&issue)
+ 			issue.Comments = nil
+ 			issues = append(issues, issue)
+@@ -320,7 +328,7 @@ func (a *GitHubAdapter) FetchIssueByID(ctx context.Context, issueID string) (dom
+ 			}
+ 		}
+ 
+-		fetchedIssue := normalizeIssue(gi, a.model, states)
++		fetchedIssue := a.normalize(gi, states)
+ 		a.qualifyDisplayID(&fetchedIssue)
+ 
+ 		fetchedIssue.BlockedBy, err = a.fetchBlockers(ctx, issueID, states)
+@@ -502,7 +510,7 @@ func (a *GitHubAdapter) fetchOpenIssuesByStates(ctx context.Context, stateSet ma
+ 			if isPullRequest(gi) {
+ 				continue
+ 			}
+-			issue := normalizeIssue(gi, a.model, states)
++			issue := a.normalize(gi, states)
+ 			a.qualifyDisplayID(&issue)
+ 			if _, ok := stateSet[issue.State]; !ok {
+ 				continue
+@@ -556,7 +564,7 @@ func (a *GitHubAdapter) fetchClosedIssuesByLabel(ctx context.Context, label stri
+ 			if isPullRequest(gi) {
+ 				continue
+ 			}
+-			issue := normalizeIssue(gi, a.model, states)
++			issue := a.normalize(gi, states)
+ 			a.qualifyDisplayID(&issue)
+ 			if _, dup := seen[issue.Identifier]; dup {
+ 				continue
+diff --git a/internal/scm/github/priority_labels_test.go b/internal/scm/github/priority_labels_test.go
+new file mode 100644
+index 0000000..e543a08
+--- /dev/null
++++ b/internal/scm/github/priority_labels_test.go
+@@ -0,0 +1,75 @@
++package github
++
++import (
++	"fmt"
++	"testing"
++
++	"github.com/sortie-ai/sortie/internal/domain"
++	"github.com/sortie-ai/sortie/internal/orchestrator"
++)
++
++func TestPriorityLabelsOrderDispatch(t *testing.T) {
++	a, err := NewGitHubAdapter(map[string]any{
++		"api_key":       "x",
++		"project":       "o/r",
++		"active_states": []string{"anwisa:sortie"},
++		"priority_labels": map[string]any{
++			"anwisa:main-red":      0,
++			"anwisa:stage-review":  1,
++			"anwisa:Decide":        1.0,
++			"anwisa:cross-cutting": 2,
++		},
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	ga := a.(*GitHubAdapter)
++	states := ga.model.Snapshot()
++	issue := func(n int, labels ...string) githubIssue {
++		gi := githubIssue{Number: n, State: "open", CreatedAt: fmt.Sprintf("2026-10-23T00:00:%02dZ", n)}
++		for _, l := range labels {
++			gi.Labels = append(gi.Labels, githubLabel{Name: l})
++		}
++		return gi
++	}
++	got := orchestrator.SortForDispatch([]domain.Issue{
++		ga.normalize(issue(1, "anwisa:sortie"), states),
++		ga.normalize(issue(2, "anwisa:sortie", "anwisa:cross-cutting"), states),
++		ga.normalize(issue(3, "anwisa:sortie", "anwisa:stage-review", "anwisa:cross-cutting"), states),
++		ga.normalize(issue(4, "anwisa:sortie", "anwisa:main-red"), states),
++		ga.normalize(issue(5, "anwisa:decide"), states),
++	})
++	want := []string{"4", "3", "5", "2", "1"}
++	for i, w := range want {
++		if got[i].Identifier != w {
++			ids := make([]string, len(got))
++			for k, g := range got {
++				ids[k] = g.Identifier
++			}
++			t.Fatalf("order = %v, want %v", ids, want)
++		}
++	}
++	if got[4].Priority != nil {
++		t.Fatalf("unlabelled issue priority = %v, want nil", *got[4].Priority)
++	}
++}
++
++func TestPriorityLabelsAbsentKeepsNil(t *testing.T) {
++	a, err := NewGitHubAdapter(map[string]any{"api_key": "x", "project": "o/r"})
++	if err != nil {
++		t.Fatal(err)
++	}
++	ga := a.(*GitHubAdapter)
++	got := ga.normalize(githubIssue{Number: 7, State: "open", Labels: []githubLabel{{Name: "anwisa:stage-review"}}}, ga.model.Snapshot())
++	if got.Priority != nil {
++		t.Fatalf("priority = %v, want nil without priority_labels", *got.Priority)
++	}
++}
++
++func TestPriorityLabelsRejectsBadValues(t *testing.T) {
++	for _, v := range []any{"x", map[string]any{"a": "1"}, map[string]any{"a": 1.5}} {
++		if _, err := NewGitHubAdapter(map[string]any{"api_key": "x", "project": "o/r", "priority_labels": v}); err == nil {
++			t.Fatalf("priority_labels %v accepted", v)
++		}
++	}
++}

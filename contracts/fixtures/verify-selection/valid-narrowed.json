@@ -1,0 +1,13 @@
+{
+  "schema": "verify-selection-v1",
+  "mode": "narrowed",
+  "impacted_modules": ["billing"],
+  "selected_checks": [
+    { "check": "billing-unit-tests", "modules": ["billing"], "reason": "impacted module 'billing'" },
+    { "check": "billing-integration-tests", "modules": ["billing"], "reason": "impacted module 'billing'" }
+  ],
+  "skipped_checks": [
+    { "check": "core-unit-tests", "reason": "SAFE_NO_IMPACT", "evidence": "check declares module(s) [core]; none intersect impacted_modules [billing]" }
+  ],
+  "fallback_reason": null
+}

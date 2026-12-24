@@ -1,0 +1,2 @@
+# Synthetic obsolete entry point: removed or replaced by the migration.
+exit 0

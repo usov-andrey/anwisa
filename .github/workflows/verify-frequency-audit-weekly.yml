@@ -1,0 +1,28 @@
+name: verify-frequency-audit-weekly
+
+on:
+  schedule:
+    # Runs after the verify profile job on their shared `verify-main` lane.
+    - cron: "0 4 * * 1"
+  workflow_dispatch: {}
+
+permissions:
+  actions: read
+  contents: read
+  issues: write
+  pull-requests: read
+
+jobs:
+  audit:
+    # `verify-main`, not the PR `verify` lane: a scheduled job never holds a PR check's runner.
+    runs-on: ${{ github.repository == 'usov-andrey/anwisa' && github.event.repository.visibility == 'public' && 'ubuntu-latest' || 'verify-main' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: audit verify checks and comment on the audit issue
+        run: >-
+          pwsh ./scripts/verify-frequency-audit.ps1
+          -Repo ${{ github.repository }}
+          -PostComment
+        env:
+          GH_TOKEN: ${{ github.token }}

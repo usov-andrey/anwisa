@@ -1,0 +1,268 @@
+{
+  "description": "Lists of scripts/standalone-docs-check.ps1. archive: paths excluded from scanning; empty in the tree prepared for publication. allowlist: files whose tracker references are data (verbatim copies, recorded bodies, parser test input), each with the reason; an entry with data (regular expressions) allows only the references inside their matches, and the rest of the file follows the rule. Each path is an exact file or a directory prefix ending in /.",
+  "archive": [],
+  "allowlist": [
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/test_send_to_work.py",
+      "why": "Made-up issue numbers, closing lines and API routes are input and expected output for the rendered hand-over command.",
+      "data": [
+        "Closes #\\d+",
+        "issues/\\d+"
+      ]
+    },
+    {
+      "path": "scripts/tests/fixtures/trusted-comments/test_evidence.py",
+      "why": "Synthetic API paths and comment URLs are transport fixtures for the rendered trusted discussion and acceptance evidence route.",
+      "data": [
+        "(?:issues|pull)/7"
+      ]
+    },
+    {
+      "path": "tests/fixtures/pr-body-consumers/",
+      "why": "Synthetic consumer repositories kept byte for byte; the pr-body consumer tests parse their text as it is."
+    },
+    {
+      "path": "scripts/migrations/3636-pr-body-copies.json",
+      "why": "Old and new text of consumer documents; the migration matches them byte for byte."
+    },
+    {
+      "path": "scripts/anwisa/mac/sortie-blocker-resume.patch",
+      "why": "Synthetic native dependency routes and blocker mentions are input/output data for the real poll fixture.",
+      "data": [
+        "/repos/owner/repo/issues/\\d+",
+        "\"#\\d+\""
+      ]
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/test_autonomy.py",
+      "why": "The installed child creation fixture returns a synthetic GitHub issue URL as API response data.",
+      "data": [
+        "https://github\\.com/owner/repo/issues/\\d+"
+      ]
+    },
+    {
+      "path": "scripts/anwisa/mac/sortie-merge-terminal.patch",
+      "why": "Synthetic tracker paths in the closed-merge Go HTTP fixture are request data, not private tracker references.",
+      "data": [
+        "/repos/owner/repo/issues/\\d+"
+      ]
+    },
+    {
+      "path": "scripts/anwisa/mac/sortie-admission.patch",
+      "why": "Synthetic issue numbers in the WIP report, remainder matcher and blocker API fixture are input/output data, not private tracker references.",
+      "data": [
+        "wip: \\d+ of \\d+(?: #\\d+)+",
+        "Remainder #\\d+",
+        "Found while proving #\\d+",
+        "issues/\\d+/dependencies/blocked_by"
+      ]
+    },
+    {
+      "path": "scripts/anwisa/mac/sortie-trusted-authors.patch",
+      "why": "Upstream Sortie source patch applied at build time; its Go tests route mocked API paths such as /issues/N and assert owner/repo#N log lines.",
+      "data": [
+        "/repos/owner/repo/issues/\\d+",
+        "ref=owner/repo#\\d+"
+      ]
+    },
+    {
+      "path": "scripts/tests/claim-holder.tests.ps1",
+      "why": "Issue comment URLs that the claim-comment id parser reads."
+    },
+    {
+      "path": "scripts/tests/commit-message-guard.tests.ps1",
+      "why": "Commit subjects such as fix(#N) and closing keywords are the input of the part-of-closing parser."
+    },
+    {
+      "path": "scripts/tests/daily-red-to-issue.tests.ps1",
+      "why": "A mocked gh issue URL returned to the red-run filer."
+    },
+    {
+      "path": "scripts/tests/deny-part-of-closing-commit.tests.ps1",
+      "why": "Commit messages with fix(#N) and closing keywords are the input of the hook."
+    },
+    {
+      "path": "scripts/tests/deny-pr-body-gates.tests.ps1",
+      "why": "A gh command line with a closing keyword is the input of the hook."
+    },
+    {
+      "path": "scripts/tests/evidence-disclosure.tests.ps1",
+      "why": "PR bodies with references are the input of the disclosure parser."
+    },
+    {
+      "path": "scripts/tests/expedite.tests.ps1",
+      "why": "Expected gh API calls on repos/o/r/issues/N and PR bodies with part-of and Refs lines that expedite parses."
+    },
+    {
+      "path": "scripts/tests/factory-version-chain-sync-check.tests.ps1",
+      "why": "Version-chain fixture text with issue numbers that the sync check compares between two documents."
+    },
+    {
+      "path": "scripts/tests/fixtures/blind-read/test_read.py",
+      "why": "A PR body with a closing keyword that blind-read must keep out of the reader packet."
+    },
+    {
+      "path": "scripts/tests/fixtures/interactive-submit/test_submit.py",
+      "why": "Mocked gh output URLs and the Closes line that interactive-submit writes."
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/test_install_update.py",
+      "why": "Digest keys of the form game#N and the held-session lines that name them."
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/test_pin_channel.py",
+      "why": "Mocked API routes and PR bodies with closing keywords of the pin channel."
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/test_process_costs.py",
+      "why": "Mocked API routes for issue parents and the repo#N rows that process_costs.py prints."
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/test_template.py",
+      "why": "Mocked GitHub API routes (issues/N/comments) and printed owner/game#N lines of the Sortie hooks."
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/test_transcripts.py",
+      "why": "Digest keys of the form game#N and the held-session lines that name them."
+    },
+    {
+      "path": "scripts/tests/fixtures/trust-report/",
+      "why": "Recorded gh answers and the pull/N and issues/N links that trust-report.py prints."
+    },
+    {
+      "path": "scripts/tests/gate-removal-notice-check.tests.ps1",
+      "why": "A PR body with a closing keyword is the input of gate-removal-notice-check."
+    },
+    {
+      "path": "scripts/tests/gh-call-accounting.tests.ps1",
+      "why": "Recorded gh API arguments and GraphQL replies with issue URLs and numbers."
+    },
+    {
+      "path": "scripts/tests/gh-comment.tests.ps1",
+      "why": "A comment body with a reference that must round-trip unchanged."
+    },
+    {
+      "path": "scripts/tests/gh-reviewer-bodyfile.tests.ps1",
+      "why": "Mocked gh review URLs (pull/N#pullrequestreview-N)."
+    },
+    {
+      "path": "scripts/tests/gh-reviewer-self-approval.tests.ps1",
+      "why": "Mocked gh output, PR bodies with closing keywords and printed issue numbers of the self-approval guard."
+    },
+    {
+      "path": "scripts/tests/gh-reviewer.tests.ps1",
+      "why": "Mocked gh review URLs (pull/N#pullrequestreview-N)."
+    },
+    {
+      "path": "scripts/tests/gh-run-cancel-successor.tests.ps1",
+      "why": "The cancel helper prints PR#N; the tests assert it."
+    },
+    {
+      "path": "scripts/tests/issue-body-requirements.tests.ps1",
+      "why": "Issue bodies, including a guillemet-quoted example, are the input of the requirement parser."
+    },
+    {
+      "path": "scripts/tests/issue-create-milestone.tests.ps1",
+      "why": "A mocked gh issue URL returned to the intake helper."
+    },
+    {
+      "path": "scripts/tests/issue-intake.tests.ps1",
+      "why": "Issue bodies and mocked search results with issue numbers are the input of issue intake and the triage packet."
+    },
+    {
+      "path": "scripts/tests/issue-precheck.tests.ps1",
+      "why": "issue-precheck prints ISSUE #N lines; the tests assert them."
+    },
+    {
+      "path": "scripts/tests/issue-search.tests.ps1",
+      "why": "issue-search prints #N lines; the tests assert them."
+    },
+    {
+      "path": "scripts/tests/linked-issue-check.tests.ps1",
+      "why": "PR bodies, titles, commit messages and mocked issue states are the input of linked-issue-check; it prints the numbers back."
+    },
+    {
+      "path": "scripts/tests/main-fix.tests.ps1",
+      "why": "PR bodies with closing keywords are the input of the main-fix selection."
+    },
+    {
+      "path": "scripts/tests/main-race-guard.tests.ps1",
+      "why": "A mocked gh issue URL returned to the red-main filer."
+    },
+    {
+      "path": "scripts/tests/merged-pr-issue-close.tests.ps1",
+      "why": "Merged PR bodies with closing keywords are the input; the posted comment names the PR and issue numbers."
+    },
+    {
+      "path": "scripts/tests/mojibake-check.tests.ps1",
+      "why": "Guillemets inside intact Cyrillic text that mojibake-check must not flag."
+    },
+    {
+      "path": "scripts/tests/new-tests-check.tests.ps1",
+      "why": "PR bodies with closing keywords are the input of new-tests-check."
+    },
+    {
+      "path": "scripts/tests/non-code-findings-to-issue.tests.ps1",
+      "why": "Mocked gh issue URLs returned to the intake helper."
+    },
+    {
+      "path": "scripts/tests/pr-body-check.tests.ps1",
+      "why": "PR bodies with closing keywords and issue numbers are the input of pr-body-check."
+    },
+    {
+      "path": "scripts/tests/pr-overlap-gate.tests.ps1",
+      "why": "Mocked open PRs, their numbers and overlap-ok lines are the input of pr-overlap-gate; it prints the PR numbers back."
+    },
+    {
+      "path": "scripts/tests/pr-overlap-ok.tests.ps1",
+      "why": "overlap-ok lines naming PR numbers are the input of the explanation parser."
+    },
+    {
+      "path": "scripts/tests/pr-size-check.tests.ps1",
+      "why": "A PR body with a closing keyword is the input of pr-size-check."
+    },
+    {
+      "path": "scripts/tests/queue-removal-guard.tests.ps1",
+      "why": "Task-card bodies with duplicate-of references, a mocked events URL and the triage comments that name issue numbers."
+    },
+    {
+      "path": "scripts/tests/review-remediation.tests.ps1",
+      "why": "An rfg-remediation-evidence value naming an issue is the input of the escalation parser."
+    },
+    {
+      "path": "scripts/tests/review-verdict-question.tests.ps1",
+      "why": "A review body naming an issue is the input of the question-verdict parser."
+    },
+    {
+      "path": "scripts/tests/rule-answer-check.tests.ps1",
+      "why": "PR bodies with closing keywords are the input of rule-answer-check."
+    },
+    {
+      "path": "scripts/tests/stop-guard.tests.ps1",
+      "why": "Assistant messages and background task descriptions with PR and issue numbers are the input of the stop hook."
+    },
+    {
+      "path": "scripts/tests/target-labels.tests.ps1",
+      "why": "triage-apply prints repo#N finding lines; the tests assert them."
+    },
+    {
+      "path": "scripts/tests/task-card.tests.ps1",
+      "why": "Issue bodies with references are the input of the stale-reference reader; the comment it writes names them."
+    },
+    {
+      "path": "scripts/tests/temp-copy-check.tests.ps1",
+      "why": "Temp-copy headers carry an issue field that temp-copy-check parses."
+    },
+    {
+      "path": "scripts/tests/verify-evidence-check.tests.ps1",
+      "why": "PR bodies with closing keywords are the input of verify-evidence-check."
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/test_reviewer_app.py",
+      "why": "The fake PR closes a numeric issue to prove the reviewer App never queries issue comments without Issues permission.",
+      "data": [
+        "'Closes #\\d+'"
+      ]
+    }
+  ]
+}

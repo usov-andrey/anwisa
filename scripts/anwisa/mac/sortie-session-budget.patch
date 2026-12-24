@@ -1,0 +1,290 @@
+diff --git a/internal/orchestrator/workspace_budget_mac_test.go b/internal/orchestrator/workspace_budget_mac_test.go
+new file mode 100644
+index 0000000..5f0507e
+--- /dev/null
++++ b/internal/orchestrator/workspace_budget_mac_test.go
+@@ -0,0 +1,241 @@
++package orchestrator
++
++import (
++	"bytes"
++	"context"
++	"errors"
++	"log/slog"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/sortie-ai/sortie/internal/config"
++	"github.com/sortie-ai/sortie/internal/domain"
++	"github.com/sortie-ai/sortie/internal/persistence"
++	"github.com/sortie-ai/sortie/internal/prompt"
++	"github.com/sortie-ai/sortie/internal/workspace"
++)
++
++func TestSetupDeferralInvalidHostPin(t *testing.T) {
++	hook := os.Getenv("SORTIE_TEMPLATE_BEFORE_RUN")
++	if hook == "" {
++		t.Skip("rendered before_run supplied by template runner")
++	}
++	// The rendered hook's git boundary reports a different installed clone HEAD.
++	// All setup, exit handling, persistence and retry code is production code.
++	t.Setenv("SORTIE_FIXTURE_PIN", strings.Repeat("0", 40))
++	ctx := context.Background()
++	store, err := persistence.Open(ctx, filepath.Join(t.TempDir(), "sortie.db"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer store.Close()
++	if err := store.Migrate(ctx); err != nil {
++		t.Fatal(err)
++	}
++	cfg := defaultWorkerConfig(os.Getenv("SORTIE_TEMPLATE_WORKSPACE_ROOT"))
++	cfg.Hooks.BeforeRun = hook
++	capture := newExitCapture()
++	RunWorkerAttempt(ctx, workerTestIssue(), nil, WorkerDeps{
++		TrackerAdapter: &mockTrackerAdapter{}, AgentAdapter: &mockAgentAdapter{},
++		ConfigFunc: func() config.ServiceConfig { return cfg }, OnExit: capture.onExit,
++		Logger:                 discardLogger(),
++		PromptTemplateByIDFunc: func(string) *prompt.Template { return mustParseTemplate(t, "host setup") },
++		OnEvent:                func(string, domain.AgentEvent) {},
++	})
++	result := capture.waitResult(t)
++	if !errors.Is(result.Error, workspace.ErrSetupDeferred) || result.SessionID != "" || result.TurnsStarted != 0 {
++		t.Fatalf("host pin did not defer before agent: %+v", result)
++	}
++	state := exitState(t, result.IssueID, nil)
++	var logs bytes.Buffer
++	params := defaultExitParams(t, &mockExitStore{})
++	params.Store = store
++	params.Logger = slog.New(slog.NewTextHandler(&logs, nil))
++	HandleWorkerExit(state, result, params)
++	defer CancelRetry(state, result.IssueID)
++	rows, err := store.QueryRunHistoryByIssue(ctx, result.IssueID)
++	if err != nil || len(rows) != 0 || state.RetryAttempts[result.IssueID] == nil ||
++		!strings.Contains(logs.String(), "setup deferred without consuming a session") {
++		t.Fatalf("host fault charged or lost retry: rows=%v err=%v log=%s", rows, err, logs.String())
++	}
++}
++
++func TestWorkspacePreparationBudget(t *testing.T) {
++	prep := "workspace preparation: hook run: exit_code=1"
++	assertStartFailureBudget(t, persistence.RunHistory{Status: "failed", Error: &prep, RuleName: "review"})
++	t.Run("conservative-neighbors", func(t *testing.T) {
++		ctx := context.Background()
++		store, err := persistence.Open(ctx, filepath.Join(t.TempDir(), "sortie.db"))
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer store.Close()
++		if err := store.Migrate(ctx); err != nil {
++			t.Fatal(err)
++		}
++		agentError := "agent: workspace preparation: hook run: exit_code=1"
++		for _, run := range []persistence.RunHistory{
++			{Status: "failed"}, {Status: "failed", Error: &agentError},
++			{Status: "succeeded", Error: &prep}, {Status: "failed", Error: &prep, TurnsCompleted: 1},
++			{Status: "failed", Error: &prep, UnaccountedTurns: 1},
++			{Status: "failed", Error: &prep, InputTokens: 1}, {Status: "failed", Error: &prep, OutputTokens: 1},
++			{Status: "failed", Error: &prep, TotalTokens: 1}, {Status: "failed", Error: &prep, CacheReadTokens: 1},
++			{Status: "failed", Error: &prep, CacheWriteTokens: 1},
++		} {
++			run.IssueID, run.Identifier = "real", "real"
++			if _, err := store.AppendRunHistory(ctx, run); err != nil {
++				t.Fatal(err)
++			}
++		}
++		count, err := store.CountRunHistoryByIssue(ctx, "real")
++		held, queryErr := store.QueryBudgetExhaustedIssues(ctx, []string{"real", "other"}, 10)
++		if err != nil || queryErr != nil || count != 10 || held["real"] != 10 || len(held) != 1 {
++			t.Fatalf("agent/unknown rows discounted: count=%d held=%v err=%v %v", count, held, err, queryErr)
++		}
++	})
++}
++
++// assertStartFailureBudget fills budgets with copies of failure next to real
++// agent sessions and checks the count, the per-tick hold and retry admission.
++func assertStartFailureBudget(t *testing.T, failure persistence.RunHistory) {
++	t.Helper()
++	for _, tc := range []struct {
++		name               string
++		real, failed, want int
++	}{
++		{"only-start-failures", 0, 28, 0},
++		{"example-42", 8, 20, 8},
++		{"last-real-slot", 27, 20, 27},
++		{"real-ceiling", 28, 20, 28},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			ctx := context.Background()
++			store, err := persistence.Open(ctx, filepath.Join(t.TempDir(), "sortie.db"))
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer store.Close()
++			if err := store.Migrate(ctx); err != nil {
++				t.Fatal(err)
++			}
++			issue := candidateIssue("1150", "1150", "To Do")
++			appendRun := func(run persistence.RunHistory) {
++				t.Helper()
++				run.IssueID, run.Identifier = issue.ID, issue.Identifier
++				run.StartedAt, run.CompletedAt = time.Now().UTC().Format(time.RFC3339), time.Now().UTC().Format(time.RFC3339)
++				if _, err := store.AppendRunHistory(ctx, run); err != nil {
++					t.Fatal(err)
++				}
++			}
++			for i := 0; i < tc.failed; i++ {
++				appendRun(failure)
++			}
++			// Ordinary failed agent sessions count even without measured spend.
++			for i := 0; i < tc.real; i++ {
++				appendRun(persistence.RunHistory{Status: "failed", TurnsCompleted: 1})
++			}
++			count, err := store.CountRunHistoryByIssue(ctx, issue.ID)
++			if err != nil || count != tc.want {
++				t.Fatalf("retry count=%d want=%d err=%v", count, tc.want, err)
++			}
++			held, err := store.QueryBudgetExhaustedIssues(ctx, []string{issue.ID}, 28)
++			if err != nil {
++				t.Fatal(err)
++			}
++			if _, ok := held[issue.ID]; ok != (tc.want >= 28) {
++				t.Fatalf("tick budget=%v want count=%d", held, tc.want)
++			}
++			state := retryState(t, issue.ID, issue.Identifier, 1)
++			params := defaultRetryParams(t, &mockRetryStore{}, &mockRetryTracker{fetchedIssue: issue})
++			params.Store, params.MaxSessions = store, 28
++			started := make(chan struct{}, 1)
++			params.MakeWorkerFn = func(_, _, _, _, _ string, _ domain.AgentAdapter, _ AttemptSettings) WorkerFunc {
++				return func(context.Context, domain.Issue, *int) { started <- struct{}{} }
++			}
++			HandleRetryTimer(state, issue.ID, params)
++			defer CancelRetry(state, issue.ID)
++			if tc.want >= 28 {
++				if state.BudgetExhausted[issue.ID] == nil || state.Running[issue.ID] != nil {
++					t.Fatal("real ceiling dispatched")
++				}
++			} else {
++				select {
++				case <-started:
++				case <-time.After(5 * time.Second):
++					t.Fatal("start failures blocked dispatch")
++				}
++			}
++			rows, err := store.QueryRunHistoryByIssue(ctx, issue.ID)
++			if err != nil || len(rows) != tc.failed+tc.real {
++				t.Fatal("admission edited history")
++			}
++		})
++	}
++}
++
++// The failed credential row is the one the real worker and exit handler write
++// when the provider answers the probe with a usage limit.
++func TestCredentialStartBudget(t *testing.T) {
++	ctx := context.Background()
++	store, err := persistence.Open(ctx, filepath.Join(t.TempDir(), "sortie.db"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer store.Close()
++	if err := store.Migrate(ctx); err != nil {
++		t.Fatal(err)
++	}
++	adapter := &credentialPropertyAdapter{verifyRunFn: func(context.Context, domain.RunTurnParams) (domain.TurnResult, error) {
++		return domain.TurnResult{}, &domain.AgentError{Kind: domain.ErrTurnFailed, Message: "You've hit your 5-hour limit · resets 3am (UTC)"}
++	}}
++	result := runCredentialWorker(t, ctx, defaultWorkerConfig(t.TempDir()), adapter, nil)
++	if adapter.workingStartCalls != 0 || result.TurnsStarted != 0 || result.SessionID != "" {
++		t.Fatalf("usage limit reached a working session: %+v", result)
++	}
++	state := NewState(5000, 1, 0, nil, AgentTotals{})
++	issue := workerTestIssue()
++	state.Claimed[issue.ID] = struct{}{}
++	state.Running[issue.ID] = &RunningEntry{Issue: issue, Identifier: issue.Identifier, RuleName: "implement", AgentKind: "claude-code", StartedAt: time.Now()}
++	HandleWorkerExit(state, result, HandleWorkerExitParams{Store: store, Logger: discardLogger(), OnRetryFire: noopRetryFire, TrackerAdapter: &mockTrackerAdapter{}})
++	CancelRetry(state, issue.ID)
++	rows, err := store.QueryRunHistoryByIssue(ctx, issue.ID)
++	if err != nil || len(rows) != 1 || rows[0].Status != "failed" || rows[0].Error == nil ||
++		!strings.Contains(*rows[0].Error, "credential_unverified") || !strings.Contains(*rows[0].Error, "5-hour limit") {
++		t.Fatalf("usage-limit start failure was not recorded as a failed run: %+v err=%v", rows, err)
++	}
++	failure := rows[0]
++	failure.ID = 0
++	assertStartFailureBudget(t, failure)
++
++	t.Run("conservative-neighbors", func(t *testing.T) {
++		ctx := context.Background()
++		store, err := persistence.Open(ctx, filepath.Join(t.TempDir(), "sortie.db"))
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer store.Close()
++		if err := store.Migrate(ctx); err != nil {
++			t.Fatal(err)
++		}
++		turnFailed := "agent session start: agent: turn_failed: the model rejected the request"
++		unanchored := "agent: credential_unverified: the agent runtime refused its credential"
++		later := "agent turn: agent: credential_unverified: the agent runtime refused its credential"
++		for _, run := range []persistence.RunHistory{
++			{Status: "failed", Error: &turnFailed}, {Status: "failed", Error: &unanchored}, {Status: "failed", Error: &later},
++			{Status: "succeeded", Error: failure.Error}, {Status: "failed", Error: failure.Error, TurnsCompleted: 1},
++		} {
++			run.IssueID, run.Identifier = "real", "real"
++			if _, err := store.AppendRunHistory(ctx, run); err != nil {
++				t.Fatal(err)
++			}
++		}
++		count, err := store.CountRunHistoryByIssue(ctx, "real")
++		held, queryErr := store.QueryBudgetExhaustedIssues(ctx, []string{"real", "other"}, 5)
++		if err != nil || queryErr != nil || count != 5 || held["real"] != 5 || len(held) != 1 {
++			t.Fatalf("agent/unknown rows discounted: count=%d held=%v err=%v %v", count, held, err, queryErr)
++		}
++	})
++}
+diff --git a/internal/persistence/run_history.go b/internal/persistence/run_history.go
+index 36a661b..ab5fdc2 100644
+--- a/internal/persistence/run_history.go
++++ b/internal/persistence/run_history.go
+@@ -333,12 +333,26 @@ func (s *Store) RecordRunStageResult(ctx context.Context, runID int64, targetRul
+ 	return nil
+ }
+ 
+-// CountRunHistoryByIssue returns the number of entries for the issue, or
+-// (0, nil) when none exist.
++// sessionBudgetRow excludes only failures produced before StartSession, including
++// historical rows. The worker owns these anchored error prefixes; unknown failures
++// and any evidence of agent work remain chargeable. Keep diagnostic rows intact.
++// A credential probe that did not verify (for example a provider usage limit)
++// started no agent session; its own request spend stays in the token ceiling.
++const sessionBudgetRow = `NOT (
++    status = 'failed' AND turns_completed = 0 AND ((
++        COALESCE(error, '') GLOB 'workspace preparation: *'
++        AND unaccounted_turns = 0
++        AND input_tokens = 0 AND output_tokens = 0 AND total_tokens = 0
++        AND cache_read_tokens = 0 AND cache_write_tokens = 0
++    ) OR COALESCE(error, '') GLOB 'agent session start: agent: credential_unverified: *')
++)`
++
++// CountRunHistoryByIssue returns the chargeable session count for the issue,
++// or (0, nil) when none exist.
+ func (s *Store) CountRunHistoryByIssue(ctx context.Context, issueID string) (int, error) {
+ 	var count int
+ 	err := s.db.QueryRowContext(ctx,
+-		`SELECT COUNT(*) FROM run_history WHERE issue_id = ?`, issueID,
++		`SELECT COUNT(*) FROM run_history WHERE issue_id = ? AND `+sessionBudgetRow, issueID,
+ 	).Scan(&count)
+ 	if err != nil {
+ 		return 0, fmt.Errorf("count run history by issue %q: %w", issueID, err)
+@@ -466,7 +480,7 @@ func (s *Store) QueryBudgetExhaustedIssues(ctx context.Context, candidateIDs []s
+ 	args = append(args, maxSessions)
+ 
+ 	query := fmt.Sprintf( //nolint:gosec // placeholders is "?,?,..." built from len(candidateIDs); no user data in format string
+-		`SELECT issue_id, COUNT(*) FROM run_history WHERE issue_id IN (%s) GROUP BY issue_id HAVING COUNT(*) >= ?`,
++		`SELECT issue_id, COUNT(*) FROM run_history WHERE issue_id IN (%s) AND `+sessionBudgetRow+` GROUP BY issue_id HAVING COUNT(*) >= ?`,
+ 		placeholders,
+ 	)
+ 

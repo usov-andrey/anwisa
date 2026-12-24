@@ -1,0 +1,5 @@
+# Synthetic external predicate: these tests cover the supplier gate and migration.
+function Test-ReadabilityEvidence {
+    param($Pr, $Comments)
+    return $null
+}

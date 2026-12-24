@@ -1,0 +1,404 @@
+diff --git a/internal/orchestrator/blocker_resume_test.go b/internal/orchestrator/blocker_resume_test.go
+new file mode 100644
+index 0000000..dc97570
+--- /dev/null
++++ b/internal/orchestrator/blocker_resume_test.go
+@@ -0,0 +1,245 @@
++package orchestrator
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"slices"
++	"strings"
++	"sync/atomic"
++	"testing"
++
++	"github.com/sortie-ai/sortie/internal/blockers"
++	"github.com/sortie-ai/sortie/internal/config"
++	"github.com/sortie-ai/sortie/internal/domain"
++	"github.com/sortie-ai/sortie/internal/persistence"
++	"github.com/sortie-ai/sortie/internal/registry"
++	githubscm "github.com/sortie-ai/sortie/internal/scm/github"
++	"github.com/sortie-ai/sortie/internal/workflow"
++)
++
++// Full poll + real GitHub adapter + recovered SQLite park. Search hides stuck
++// issues just as the installed query does; success must re-enter admission and
++// dispatch in that very poll, without an owner/controller label swap.
++func TestNativeBlockerResume(t *testing.T) {
++	active, stuck, alt := "active", "stuck", "stuck-alt"
++	if path := os.Getenv("SORTIE_TEMPLATE_WORKFLOW"); path != "" {
++		t.Setenv("SORTIE_GH_TOKEN", "fixture")
++		wf, err := workflow.Load(path)
++		if err != nil {
++			t.Fatal(err)
++		}
++		cfg, err := config.NewServiceConfig(wf.Config)
++		if err != nil {
++			t.Fatal(err)
++		}
++		active = cfg.Tracker.ActiveStates[0]
++		if active == "anwisa:sortie" {
++			stuck, alt = "anwisa:sortie-stuck", "anwisa:stuck"
++		} else {
++			stuck, alt = "anwisa:stuck", "anwisa:sortie-stuck"
++		}
++	}
++	for _, scenario := range []string{"closed", "closed-before-park", "closed-at-park", "unknown-closed-at", "last-closes", "owner", "backlog", "decision", "no-relations", "unknown-blocker", "dependency-error", "absence", "pending-write", "failed-write", "partial-restart"} {
++		t.Run(scenario, func(t *testing.T) {
++			ctx := context.Background()
++			labels := []string{"keep", stuck, alt}
++			if scenario == "backlog" {
++				labels = append(labels, "status:backlog")
++			}
++			if scenario == "decision" {
++				labels = append(labels, "anwisa:decide")
++			}
++			closedAt := "2026-11-03T01:00:00Z"
++			if scenario == "closed-before-park" {
++				closedAt = "2026-11-02T17:47:32Z"
++			}
++			if scenario == "closed-at-park" {
++				closedAt = "2026-11-03T00:00:00Z"
++			}
++			if scenario == "unknown-closed-at" {
++				closedAt = ""
++			}
++			comments := []map[string]string{}
++			lastClosed := scenario != "last-closes"
++			failRemove := scenario == "partial-restart"
++			writes := 0
++			base := "/repos/owner/repo/issues/7"
++			labelRows := func() []map[string]string {
++				rows := []map[string]string{}
++				for _, l := range labels {
++					rows = append(rows, map[string]string{"name": l})
++				}
++				return rows
++			}
++			issue := func() map[string]any {
++				assignees := []map[string]string{}
++				if scenario == "owner" {
++					assignees = append(assignees, map[string]string{"login": "other"}, map[string]string{"login": "OwNeR-LoGiN"})
++				}
++				return map[string]any{"number": 7, "title": "parked work", "state": "open", "labels": labelRows(), "assignees": assignees, "created_at": "2026-10-01T00:00:00Z", "issue_dependencies_summary": map[string]int{"blocked_by": 0, "total_blocked_by": 2}}
++			}
++			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				encode := func(v any) { json.NewEncoder(w).Encode(v) }
++				switch {
++				case r.URL.Path == base+"/dependencies/blocked_by":
++					if scenario == "dependency-error" {
++						http.Error(w, "unavailable", http.StatusBadRequest)
++						return
++					}
++					if scenario == "no-relations" {
++						fmt.Fprint(w, `[]`)
++						return
++					}
++					state := "open"
++					if lastClosed {
++						state = "closed"
++					}
++					if scenario == "unknown-blocker" {
++						state = ""
++					}
++					// A second page guards against releasing after only the first closed blocker.
++					if r.URL.Query().Get("page") != "2" {
++						w.Header().Set("Link", "<http://"+r.Host+base+"/dependencies/blocked_by?page=2>; rel=\"next\"")
++						fmt.Fprint(w, `[{"number":41,"state":"closed","closed_at":"2026-11-02T16:00:00Z"}]`)
++					} else {
++						row := map[string]any{"number": 42, "state": state}
++						if state == "closed" && closedAt != "" {
++							row["closed_at"] = closedAt
++						}
++						encode([]map[string]any{row})
++					}
++				case r.URL.Path == base+"/comments":
++					if r.Method == "POST" {
++						var row map[string]string
++						json.NewDecoder(r.Body).Decode(&row)
++						comments = append(comments, row)
++						writes++
++					}
++					encode(comments)
++				case r.URL.Path == base+"/labels" && r.Method == "POST":
++					var payload struct {
++						Labels []string `json:"labels"`
++					}
++					json.NewDecoder(r.Body).Decode(&payload)
++					for _, l := range payload.Labels {
++						if !slices.Contains(labels, l) {
++							labels = append(labels, l)
++						}
++					}
++					writes++
++					encode(labelRows())
++				case strings.HasPrefix(r.URL.Path, base+"/labels/") && r.Method == "DELETE":
++					if failRemove {
++						http.Error(w, "write rejected", http.StatusBadRequest)
++						return
++					}
++					label := strings.TrimPrefix(r.URL.Path, base+"/labels/")
++					labels = slices.DeleteFunc(labels, func(l string) bool { return l == label })
++					writes++
++					encode(labelRows())
++				case r.URL.Path == base+"/labels":
++					encode(labelRows())
++				case r.URL.Path == base:
++					encode(issue())
++				case r.URL.Path == "/search/issues":
++					rows := []map[string]any{}
++					if slices.Contains(labels, active) && !slices.Contains(labels, stuck) && !slices.Contains(labels, alt) {
++						rows = append(rows, issue())
++					}
++					encode(map[string]any{"items": rows, "total_count": len(rows)})
++				case r.URL.Path == "/repos/owner/repo/labels":
++					encode([]map[string]string{{"name": active}, {"name": "done"}})
++				case r.URL.Path == "/repos/owner/repo/issues":
++					encode([]map[string]any{issue()})
++				default:
++					fmt.Fprint(w, `[]`)
++				}
++			}))
++			defer srv.Close()
++			tracker, err := githubscm.NewGitHubAdapter(map[string]any{"api_key": "fixture", "project": "owner/repo", "endpoint": srv.URL, "active_states": []string{active}, "terminal_states": []string{"done"}, "query_filter": "label:" + active + " -label:" + stuck,
++				"admission": map[string]any{"wip_limit": 4, "owner_login": "owner-login", "active_label": active, "decision_label": "anwisa:decide", "cross_cutting_label": "cross", "parking_labels": []string{stuck, alt}, "excluded_labels": []string{stuck, alt}}})
++			if err != nil {
++				t.Fatal(err)
++			}
++			store, err := persistence.Open(ctx, ":memory:")
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer store.Close()
++			if err := store.Migrate(ctx); err != nil {
++				t.Fatal(err)
++			}
++			reason := parkReasonAgentBlocked
++			if scenario == "absence" {
++				reason = parkReasonHandoffAbsence
++			}
++			if err := store.UpsertParkedIssue(ctx, persistence.ParkedIssue{IssueID: "7", Identifier: "7", Reason: reason, Label: stuck, ParkedAt: "2026-11-03T00:00:00Z"}); err != nil {
++				t.Fatal(err)
++			}
++			state := NewState(60000, 1, 0, nil, AgentTotals{})
++			recoverPark := func() {
++				rows, err := store.ListParkedIssues(ctx)
++				if err != nil {
++					t.Fatal(err)
++				}
++				PopulateParked(state, rows, discardLogger())
++			}
++			recoverPark()
++			if scenario == "pending-write" || scenario == "failed-write" {
++				status := &atomic.Int32{}
++				if scenario == "failed-write" {
++					status.Store(2)
++				}
++				state.Parked["7"].LabelWriteStatus = status
++			}
++			cfg := config.ServiceConfig{Tracker: config.TrackerConfig{Kind: "mock", ActiveStates: []string{active}, TerminalStates: []string{"done"}}, Polling: config.PollingConfig{IntervalMS: 60000}, Workspace: config.WorkspaceConfig{Root: t.TempDir()}, Hooks: config.HooksConfig{TimeoutMS: 5000}, Agent: config.AgentConfig{Kind: "mock", Command: "/usr/bin/agent", MaxConcurrentAgents: 1, MaxTurns: 1, ReadTimeoutMS: 1000}}
++			pf := passingPreflightRegistries()
++			pf.ReloadWorkflow = func() error { return nil }
++			pf.ConfigFunc = func() config.ServiceConfig { return cfg }
++			var started atomic.Int32
++			agent := &mockAgentAdapter{startSessionFn: func(_ context.Context, _ domain.StartSessionParams) (domain.Session, error) {
++				started.Add(1)
++				return domain.Session{ID: "sess-1"}, nil
++			}}
++			o := NewOrchestrator(OrchestratorParams{State: state, TrackerAdapter: tracker, Store: store, BlockerResolver: blockers.NewResolver(tracker, registry.BlockersPerIssue, discardLogger()), AgentAdapter: agent, WorkflowManager: &stubWorkflowManager{config: cfg, template: mustParseTemplate(t, "work")}, PreflightParams: pf})
++			defer o.cancelRetryTimers()
++			poll := func() {
++				o.handleTick(ctx)
++				state.WorkerWg.Wait()
++				// Exercise exit cleanup too; dispatch evidence must outlive Running.
++				o.drainCompletedWorkers(ctx)
++			}
++			if scenario == "last-closes" || scenario == "partial-restart" {
++				poll()
++				if state.Parked["7"] == nil || started.Load() != 0 {
++					t.Fatal("released before last blocker closed / all labels were written")
++				}
++				lastClosed = true
++				failRemove = false
++				recoverPark()
++			}
++			poll()
++			wantResume := scenario == "closed" || scenario == "closed-at-park" || scenario == "last-closes" || scenario == "partial-restart" || scenario == "failed-write"
++			rows, err := store.ListParkedIssues(ctx)
++			if err != nil {
++				t.Fatal(err)
++			}
++			if wantResume {
++				if state.Parked["7"] != nil || len(rows) != 0 || started.Load() != 1 || !slices.Equal(labels, []string{"keep", active}) {
++					t.Fatalf("resume not complete: parked=%v rows=%v started=%d labels=%v", state.Parked, rows, started.Load(), labels)
++				}
++				// Another poll/recovery must never re-post the same episode's comment.
++				o.resumeNativeBlockedIssues(ctx)
++				if len(comments) != 1 || !strings.Contains(comments[0]["body"], "#42") {
++					t.Fatalf("resume comments=%v", comments)
++				}
++			} else if state.Parked["7"] == nil || len(rows) != 1 || writes != 0 || started.Load() != 0 {
++				t.Fatalf("excluded park changed: parked=%v rows=%v writes=%d started=%d", state.Parked, rows, writes, started.Load())
++			}
++		})
++	}
++}
+diff --git a/internal/orchestrator/orchestrator.go b/internal/orchestrator/orchestrator.go
+index 4be8d95..8ce469c 100644
+--- a/internal/orchestrator/orchestrator.go
++++ b/internal/orchestrator/orchestrator.go
+@@ -813,6 +813,8 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
+ 		return
+ 	}
+ 
++	o.resumeNativeBlockedIssues(ctx)
++
+ 	issues, err := o.trackerAdapter.FetchCandidateIssues(ctx)
+ 	if err != nil {
+ 		pollResult = outcomeError
+diff --git a/internal/orchestrator/park.go b/internal/orchestrator/park.go
+index 0127c9f..ae84a04 100644
+--- a/internal/orchestrator/park.go
++++ b/internal/orchestrator/park.go
+@@ -257,3 +257,33 @@ func parkedIssueRow(issueID string, entry *ParkedEntry) persistence.ParkedIssue
+ 		ParkedAt:     entry.ParkedAt.Format(time.RFC3339),
+ 	}
+ }
++
++// Resume native-blocker parks before candidate fetch, since the search excludes
++// stuck labels. All other park reasons and in-flight parking writes stay held.
++func (o *Orchestrator) resumeNativeBlockedIssues(ctx context.Context) {
++	tracker, ok := o.trackerAdapter.(interface {
++		ResumeBlockedIssue(context.Context, string, string) (bool, error)
++	})
++	if !ok {
++		return
++	}
++	ids := make([]string, 0, len(o.state.Parked))
++	for id := range o.state.Parked {
++		ids = append(ids, id)
++	}
++	slices.Sort(ids)
++	for _, id := range ids {
++		entry := o.state.Parked[id]
++		if entry.Reason != parkReasonAgentBlocked || (entry.LabelWriteStatus != nil && entry.LabelWriteStatus.Load() == 0) {
++			continue
++		}
++		resumed, err := tracker.ResumeBlockedIssue(ctx, id, entry.ParkedAt.UTC().Format(time.RFC3339))
++		if err != nil {
++			o.logger.Warn("native blocker resume failed, retaining park", "issue", id, "error", err)
++			continue
++		}
++		if resumed {
++			unparkIssue(ctx, o.state, id, "native_blockers_closed", o.store, o.logger)
++		}
++	}
++}
+diff --git a/internal/scm/github/blocker_resume.go b/internal/scm/github/blocker_resume.go
+new file mode 100644
+index 0000000..f149943
+--- /dev/null
++++ b/internal/scm/github/blocker_resume.go
+@@ -0,0 +1,96 @@
++package github
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"sort"
++	"strings"
++	"time"
++)
++
++type nativeBlockerIssue struct {
++	githubIssue
++	ClosedAt *time.Time `json:"closed_at"`
++}
++
++// ResumeBlockedIssue is called only for agent_blocked parks, before candidate
++// admission. Native dependencies are read even when the open-count summary is
++// zero: zero open blockers alone does not prove a dependency ever existed.
++func (a *GitHubAdapter) ResumeBlockedIssue(ctx context.Context, id, episode string) (bool, error) {
++	if a.admission == nil {
++		return false, nil
++	}
++	parkedAt, err := time.Parse(time.RFC3339, episode)
++	if err != nil {
++		return false, err
++	}
++	path := fmt.Sprintf("/repos/%s/%s/issues/%s", a.owner, a.repo, id)
++	data, _, err := a.client.Get(ctx, path, nil)
++	if err != nil {
++		return false, err
++	}
++	var issue githubIssue
++	if err := json.Unmarshal(data, &issue); err != nil {
++		return false, err
++	}
++	cfg := a.admission.config
++	if issue.State != "open" || isPullRequest(issue) || cfg.ownerAssigned(issue) || admissionHas(issue, "status:backlog", cfg.DecisionLabel) {
++		return false, nil
++	}
++	refs, err := admissionList[nativeBlockerIssue](ctx, a, path+"/dependencies/blocked_by")
++	if err != nil {
++		return false, err
++	}
++	if len(refs) == 0 {
++		return false, nil
++	}
++	closed := make([]string, 0, len(refs))
++	var latestClosed time.Time
++	for _, ref := range refs {
++		if ref.State != "closed" || ref.ClosedAt == nil {
++			return false, nil
++		}
++		if ref.ClosedAt.After(latestClosed) {
++			latestClosed = *ref.ClosedAt
++		}
++		if ref.HTMLURL != "" {
++			closed = append(closed, ref.HTMLURL)
++		} else {
++			closed = append(closed, fmt.Sprintf("#%d", ref.Number))
++		}
++	}
++	// Old closed relations do not explain a new park (for example an owner
++	// question). Only a closure in this parking episode can release it.
++	if latestClosed.Before(parkedAt) {
++		return false, nil
++	}
++	sort.Strings(closed)
++	// The episode marker survives restarts and partial label writes. Never send
++	// comment text to a session; only compare this machine marker for idempotency.
++	marker := "<!-- sortie:blockers-closed:" + episode + " -->"
++	comments, err := admissionList[githubComment](ctx, a, path+"/comments")
++	if err != nil {
++		return false, err
++	}
++	posted := false
++	for _, comment := range comments {
++		posted = posted || strings.Contains(comment.Body, marker)
++	}
++	if !posted {
++		if err := a.CommentIssue(ctx, id, "Resuming automatically: native blocker(s) closed: "+strings.Join(closed, ", ")+".\n\n"+marker); err != nil {
++			return false, err
++		}
++	}
++	// Active first: any failed removal leaves the issue held by admission's
++	// parking exclusion. Never replace the entire label set.
++	if err := a.AddLabel(ctx, id, cfg.ActiveLabel); err != nil {
++		return false, err
++	}
++	for _, label := range cfg.ParkingLabels {
++		if err := a.RemoveLabel(ctx, id, label); err != nil {
++			return false, err
++		}
++	}
++	return true, nil
++}

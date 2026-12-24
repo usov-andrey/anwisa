@@ -1,0 +1,4 @@
+# Synthetic migration tokens from the supplier plan
+
+- **Gate:** `pwsh scripts/\u0073tudio-live-check.ps1 -PRNumber <N>` (0 ok / out of class, 1 missing),
+  published as the `\u0073tudio-live-check` context; scripts/docs/tests/domain PRs are exempt.

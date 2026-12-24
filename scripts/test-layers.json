@@ -1,0 +1,1420 @@
+{
+  "_comment": [
+    "Test run layer manifest.",
+    "The single source of truth for which layer runs each scripts/tests/*.tests.ps1 file.",
+    "",
+    "Schema (AC-1): tests[] - an array of entries of the form",
+    "  file            - file name in scripts/tests (no path). Exactly one entry per file.",
+    "  layer           - 'pr'    : runs on every PR (required verify check),",
+    "                    'daily' : deferred to the daily run .github/workflows/verify-daily.yml.",
+    "  damageClass     - D1..D4 per the verify-duration audit damage table (D4 - irreversible/needs the owner, D3 -",
+    "                    lost work, D2 - false gate signal, D1 - format and cosmetics).",
+    "                    REQUIRED for layer=daily, null allowed for layer=pr.",
+    "  durationSeconds - measured file duration that justifies the move.",
+    "                    REQUIRED (> 0) for layer=daily, null allowed for layer=pr.",
+    "  reason          - why exactly this decision was made. Always required.",
+    "",
+    "Why the required fields are asymmetric: keeping a file on PR costs nothing and needs no defence;",
+    "deferring means agreeing to find a breakage a day later, and such a decision must name",
+    "its cost (damage class) and its benefit (seconds). The asymmetry also prevents filling 145",
+    "unmeasured files with plausible made-up numbers.",
+    "",
+    "Completeness is checked mechanically (AC-2): a scripts/tests/*.tests.ps1 file with no entry here fails",
+    "any scripts/verify.ps1 run, naming the file; so does an entry with no file. Read and checked by",
+    "scripts/lib/test-layers.ps1 (Get-TestLayerProblems / Get-TestLayerSelection), regressions -",
+    "scripts/tests/test-layers.tests.ps1.",
+    "",
+    "",
+    "LAYOUT (2026-09-08). Layers follow the \"under 10 minutes\" plan of the verify-duration audit and were not recomputed:",
+    "60 files in daily = 17 named individually (18 from the plan minus the exception below) + 43 from the \"under 24 s",
+    "each\" group (the audit lists 42 files at 600 s; the 2026-09-08 measurement found 43 at 624,1 s). Durations come from",
+    "verify run 34139208624; no number here is estimated, all are measured.",
+    "",
+    "What is NOT moved:",
+    "  - 14 untouchable files of class D4/D3 (audit section 2). The list is checked mechanically, not by a comment:",
+    "    scripts/tests/test-layers.tests.ps1 fails if any of the thirteen ends up in daily.",
+    "  - run-tests-missing-pester-report.tests.ps1 - exception per layout AC-2: a test of the \"no check count is not green\" mechanism, whose breakage",
+    "    shows up silently as a green file with no checks, not as a red PR. Pinned to PR by the same test.",
+    "  - two wide files ($script:WideFileNames in scripts/tests/run-tests.ps1): they run in a separate",
+    "    sequential pre-pass; moving them would remove the check while barely moving the wall time.",
+    "",
+    "What is lost, stated plainly (\"under 10 minutes\" plan): PR keeps roughly what protects merges and",
+    "access, and almost nothing of what protects tool behaviour. Regressions in dispatcher logic, in the cleanup of",
+    "worktrees and in process gates will be found a day later. This works under exactly one condition -",
+    "the daily run turns main red and it is triaged the same day; the condition is recorded in",
+    "docs/process/verify-duration-audit-728.md.",
+    "",
+    "The mechanism probe test-layer-daily-probe.tests.ps1 was removed together with its entry: its removal condition",
+    "- \"when the layout moves real files to daily\" - is met, and production entries now serve as the demonstration.",
+    "",
+    "Reversibility (AC-7): moving a file from daily back to pr is an edit of the layer field in one entry. No code",
+    "is affected at all."
+  ],
+  "tests": [
+    {
+      "file": "sortie-setup-slots.tests.ps1",
+      "layer": "pr",
+      "damageClass": "D3",
+      "durationSeconds": null,
+      "reason": "Real worker setup, admission and tick dispatch regression; template CI supplies pinned upstream and Go, ordinary verify skips the source-dependent case."
+    },
+    {
+      "file": "sortie-autonomy.tests.ps1",
+      "layer": "pr",
+      "damageClass": "D3",
+      "durationSeconds": null,
+      "reason": "Native blocker parks must resume without a controller; child work must enter the dependency queue."
+    },
+    {
+      "file": "sortie-merge-terminal.tests.ps1",
+      "layer": "pr",
+      "damageClass": "D1",
+      "durationSeconds": null,
+      "reason": "Closed merged handoffs must reach the configured terminal labels; comment-free backfill preserves unrelated labels."
+    },
+    {
+      "file": "sortie-admission.tests.ps1",
+      "layer": "pr",
+      "damageClass": "D3",
+      "durationSeconds": null,
+      "reason": "Autonomous admission changes live queue labels; exercise patched Sortie and install configuration."
+    },
+    {
+      "file": "gate-catch-report.tests.ps1",
+      "layer": "pr",
+      "damageClass": "D2",
+      "durationSeconds": null,
+      "reason": "Read-only report must attribute CI failures and preserve unknown source coverage."
+    },
+    {
+      "file": "repo-protection-audit-check.tests.ps1",
+      "layer": "pr",
+      "damageClass": "D4",
+      "durationSeconds": null,
+      "reason": "The open repository's settings audit (secret scanning, fork PR approval, token, protection publishers, tag ruleset) against its canon; offline Pester with the gh transport replaced."
+    },
+    {
+      "file": "pr-body-check.tests.ps1",
+      "layer": "pr",
+      "damageClass": "D2",
+      "durationSeconds": null,
+      "reason": "Body refusal, historical reviewer parity, file/API entry points and CI wiring; offline Pester checks on each PR."
+    },
+    {
+      "file": "blind-read.tests.ps1",
+      "layer": "pr",
+      "damageClass": "D2",
+      "durationSeconds": null,
+      "reason": "A contaminated or unattributed blind read is false acceptance evidence."
+    },
+    {
+      "file": "interactive-submit.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Production document intake CLI, exact git head, publication-before-queue and interrupted PR creation."
+    },
+    {
+      "file": "harness-host-slots.tests.ps1",
+      "layer": "pr",
+      "damageClass": "D2",
+      "durationSeconds": null,
+      "reason": "Nested test verifies must not deadlock on the outer production host slots."
+    },
+    {
+      "file": "anwisa-onboard.tests.ps1",
+      "layer": "pr",
+      "damageClass": "D2",
+      "durationSeconds": null,
+      "reason": "Public receipt render, reviewer permission refusal and fresh pinned installation; macOS README build rehearsal in dedicated CI."
+    },
+    {
+      "file": "pr-draft-workflow.tests.ps1",
+      "layer": "pr",
+      "damageClass": "D2",
+      "durationSeconds": null,
+      "reason": "Rendered game and non-game worker rules require draft-first PR-dependent evidence without weakening readiness gates."
+    },
+    {
+      "file": "anwisa-template.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Run installed transcript, process receipt, drift, FPS, App token and session temp fixtures."
+    },
+    {
+      "file": "anwisa-install-update.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Run the rendered install update and rollback scenarios in their own runner process."
+    },
+    {
+      "file": "fixture-process-guard.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Guard that fails a fixture run leaving a process in its temp directory; anwisa-template.tests.ps1 depends on it."
+    },
+    {
+      "file": "anwisa-pin-channel.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Consumer pin channel fixture split from anwisa-template.tests.ps1 so neither file reaches the parallel 1800 s per-file cap."
+    },
+    {
+      "file": "anwisa-game-main-red.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Game main-red case of the pin channel fixture in its own file: with four game profiles it pushed anwisa-pin-channel.tests.ps1 past the parallel 1800 s per-file cap."
+    },
+    {
+      "file": "trust-report.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Run trust-report.py on fixture GitHub responses and profile events; offline, about 5 s."
+    },
+    {
+      "file": "test-changed.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: worker-session refusal of verify/verify-incremental, test-changed.ps1 mapping and tests-head evidence, all against fixtures - cheap, stays on the default pr layer."
+    },
+    {
+      "file": "github-app-jwt.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: App-level JWT shape/signature checks against an ephemeral RSA key generated per run, no real GitHub App key, no network call - cheap, stays on the default pr layer."
+    },
+    {
+      "file": "publish-app-check-run.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: installation-token exchange and check-run publish request-shape checks against an injected fake -Invoke scriptblock and an ephemeral fake key, no network call - cheap, stays on the default pr layer."
+    },
+    {
+      "file": "issue-precheck.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: regression for scripts/issue-precheck.ps1 on Mock Invoke-Gh, no external calls - cheap, stays on the default pr layer like its retired neighbor closed-linked-issue-check.tests.ps1 (tag anwisa-2.x-final; schema AC-1 allows null for layer=pr)."
+    },
+    {
+      "file": "operational-project-name-check.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Offline Pester proof of the explicit operational-file list, the red refusal on a restored foreign project name, and fail-closed behavior for a missing listed file."
+    },
+    {
+      "file": "factory-version-chain-sync-check.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: offline Pester proof over fixture files that docs/factory.md and docs/factory-version-chain.md's shared version-chain payload reddens on either copy drifting alone and stays green when synced - cheap, text-only, stays on the default pr layer."
+    },
+    {
+      "file": "agent-shell-orphan-sweep.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: regression for Stop-AgentShellOrphanProcesses (dead-parent CPU/age thresholds, PID-reuse identity guard, own-PID exclusion, -WhatIf) - cheap real-child-process test, stays on pr without a daily-layer decision."
+    },
+    {
+      "file": "branch-pin-check.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D2",
+      "durationSeconds": 23.1,
+      "reason": "Checks the Test-BranchIsMentioned verdict regardless of other worktrees on disk. Class D2 (false gate signal): a breakage turns only its own PR red and costs agent time, not lost work or granted permissions - a one-day delay is acceptable. Measured 23.1 s (run 34139208624). From the \"files under 24 s each\" group of the \"under 10 minutes\" plan of the verify-duration audit (the audit lists 42 files at 600 s; the 2026-09-08 measurement found 43 at 624 s)."
+    },
+    {
+      "file": "brief-background-ban-check.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New gate: checks only the brief template text, a cheap single-file check - layer pr, like the neighbouring gate tests of this file."
+    },
+    {
+      "file": "canon-gates.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D2",
+      "durationSeconds": 139.1,
+      "reason": "Checks three canon gates: required-reading, links and the platform-free scan. Class D2 (false gate signal): a breakage turns only its own PR red and costs agent time, not lost work or granted permissions - a one-day delay is acceptable. Measured 139.1 s (run 34139208624). Named individually in the \"under 10 minutes\" plan of the verify-duration audit."
+    },
+    {
+      "file": "canon-probe-sweep.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D2",
+      "durationSeconds": 27.9,
+      "reason": "Checks cleanup of an orphaned canon-probe-* detached worktree. Class D2 (false gate signal): a breakage turns only its own PR red and costs agent time, not lost work or granted permissions - a one-day delay is acceptable. Measured 27.9 s (run 34139208624). From the \"files under 24 s each\" group of the \"under 10 minutes\" plan of the verify-duration audit (the audit lists 42 files at 600 s; the 2026-09-08 measurement found 43 at 624 s)."
+    },
+    {
+      "file": "issue-create-milestone.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: the gh issue create arguments assembled in New-IntakeIssue inherit only open source/process milestones and never add no-roadmap, about 2 s. Stays on PR like the other new tests until the first daily-layer measurement."
+    },
+    {
+      "file": "expedite.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: choosing the expedite runner, choosing a victim when the reserve runner is busy, adding and removing the label by script against a mocked gh, about 3 s."
+    },
+    {
+      "file": "check-frequency.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: the frequency class ladder, shared implementation; pure functions, fractions of a second. Stays on PR."
+    },
+    {
+      "file": "check-queue.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file (part G): the check queue as a resource - pure congestion decisions and a replay of the 02.10 window, about 2 s. Stays on PR like the other loop tests until the first daily-layer measurement."
+    },
+    {
+      "file": "gh-call-accounting.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: a gh call counter, pausing the loop on the GitHub secondary rate limit with one finding per pause, and batch reading of open PRs instead of one at a time. Everything is mocked, no network, about 5 s. A breakage stops the whole pipeline (as on 30.09), so it stays on PR."
+    },
+    {
+      "file": "main-fix.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: a single marker for repairing a red main (the main-red label or the urgent intake marker) for holding merges and pr-overlap; pure functions, no network, about 1 s. A breakage would again lock out the main repair PR, so it stays on PR."
+    },
+    {
+      "file": "task-card.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: requirements for a task card in status:next (one list for the old task claim, tag anwisa-2.x-final, and the PM pass), repair via labels, backlog with a reason, an umbrella without a status, the holder is left untouched. Pure functions, no network, about 2 s. On PR: a breakage starts the loop on unfit cards."
+    },
+    {
+      "file": "queue-removal-guard.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: a shared check for removing a task from status:next (conveyor-blocker, freeze after two status changes within an hour, a queue no smaller than the number of slots, 24 h observation), a false stale-ref and a replay of the night of 03\u219204.10. Pure functions, no network. On PR: a breakage would empty the queue again."
+    },
+    {
+      "file": "issue-body-requirements.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: a single list of what the gates read from the task body (the adjacent cases section, the milestone), the PM pass over status:next, and a test for divergence between the gates and the list. Pure functions, no network, about 2 s. On PR: a divergence would again turn PRs red over the task body."
+    },
+    {
+      "file": "external-blocker.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: failure class; external-blocker requires class infrastructure or credentials, the loop files a conveyor-blocker and does not restart the task while the incident is open; downtime by class in the shift summary; local, about 10 s. Stays on PR until the first daily-layer measurement."
+    },
+    {
+      "file": "gh-utf8-push-outcome.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: Invoke-Gh reads Cyrillic gh output as UTF-8 under code pages 866/437/1252; a turn's outcome is not pushed if publishing was refused on push; local, about 3 s. Stays on PR until the first daily-layer measurement."
+    },
+    {
+      "file": "target-labels.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: harness labels are created in the target repository, a gh error in triage-apply becomes a finding on the task; local, about 5 s. Stays on PR until the first daily-layer measurement."
+    },
+    {
+      "file": "label-names.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: the 3.1 label rename map, renamed probe labels held from the queue and the repository-aware writer; local, about 2 s. Stays on PR until the first daily-layer measurement."
+    },
+    {
+      "file": "culture-invariant-dates.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: the pass log name and its line under the th-TH culture carry the Gregorian year; rule in scripts/ - a date pattern with yyyy without InvariantCulture is forbidden. About 3 s, no network. Stays on PR: a breakage corrupts logs and the loop runId."
+    },
+    {
+      "file": "checkout-freshness.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 4.3 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "ci-load-report.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Regression for the pure CI report aggregator: fixed data for reruns, an invalid start time and days with no runs; no network calls."
+    },
+    {
+      "file": "claim-holder.tests.ps1",
+      "layer": "pr",
+      "damageClass": "D3",
+      "durationSeconds": null,
+      "reason": "Untouchable file of the 2026-09-08 layout (AC-1). The verify-duration audit assigned it class D3: the cost of a day is a double claim: two agents spending a day on one task. Such a breakage affects more than its own PR and is resolved manually by the owner or by reverting merges already made, so the file stays on PR under any layout. This is not a comment but a gate: scripts/tests/test-layers.tests.ps1 fails if any of the thirteen ends up in daily."
+    },
+    {
+      "file": "codex-hook-gates-check.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Fixture regression checks that extra Codex hook commands fail and pass after registry repair, and that a deleted live adapter fails and passes after hooks.json repair. Small, offline gate-parity test; keep it on PR verification."
+    },
+    {
+      "file": "commit-message-guard.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Pure function of the deny-part-of-closing-commit hook on top of scripts/lib/issue-references.ps1 \u2014 the same regexes as linked-issue-check; no external calls, fractions of a second, stays on the pr layer together with the hook."
+    },
+    {
+      "file": "comment-language-check.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D1",
+      "durationSeconds": 23.6,
+      "reason": "Checks the language of code comments. Class D1 (format and cosmetics): a breakage grants no permissions, loses no work and does not turn other PRs red - a one-day delay costs nothing here. Measured 23.6 s (run 34139208624). From the \"files under 24 s each\" group of the \"under 10 minutes\" plan of the verify-duration audit (the audit lists 42 files at 600 s; the 2026-09-08 measurement found 43 at 624 s)."
+    },
+    {
+      "file": "context-size.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D1",
+      "durationSeconds": 32.4,
+      "reason": "Checks the per-role required-reading ceiling. Class D1 (format and cosmetics): a breakage grants no permissions, loses no work and does not turn other PRs red - a one-day delay costs nothing here. Measured 32.4 s (run 34139208624). Named individually in the \"under 10 minutes\" plan of the verify-duration audit."
+    },
+    {
+      "file": "model-resolve.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: checks model class -> exact identifier (gates.json models), the ban on --model without a version, model-mismatch; an error here sends runs back to model aliases, so it stays on every PR; not measured."
+    },
+    {
+      "file": "secret-redact.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: checks token masking (multi-line Bearer, sk-ant, gh*_) in run logs and end-to-end in-place scrubbing of files; local, no network, fractions of a second - stays on PR."
+    },
+    {
+      "file": "merged-pr-issue-close.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: selecting and closing tasks with a merged 'part of #N' PR on Mock Invoke-Gh and in-memory fixtures - cheap, stays on every PR."
+    },
+    {
+      "file": "declared-paths-check.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D2",
+      "durationSeconds": 13.2,
+      "reason": "Checks reconciliation of three path declarations against the set of tracked files. Class D2 (false gate signal): a breakage turns only its own PR red and costs agent time, not lost work or granted permissions - a one-day delay is acceptable. Measured 13.2 s (run 34139208624). From the \"files under 24 s each\" group of the \"under 10 minutes\" plan of the verify-duration audit (the audit lists 42 files at 600 s; the 2026-09-08 measurement found 43 at 624 s)."
+    },
+    {
+      "file": "main-race-guard.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: regression for scripts/main-race-guard.ps1 and the shape of verify-main.yml on Mock Invoke-Gh, no external calls - about two seconds; the post-merge main check replaces strict, so its frequency, cancellation and issue filing must not break unnoticed."
+    },
+    {
+      "file": "non-code-findings-to-issue.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: regression for scripts/non-code-findings-to-issue.ps1 and the verify.ps1/verify-main.yml wiring - a date, a budget and a flaky test do not turn main red; about a second, no external calls."
+    },
+    {
+      "file": "daily-red-to-issue.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: regression for scripts/daily-red-to-issue.ps1 on Mock Invoke-Gh, no external calls - about a second; a red daily files an issue on its own, so this path must not break unnoticed."
+    },
+    {
+      "file": "deny-ci-wait.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "The deny-ci-wait hook \u2014 bans waiting for CI inside subagents and Monitor in the main session; its regression runs on every PR, like deny-main-checkout-writes: a broken hook silently brings back token burning."
+    },
+    {
+      "file": "deny-main-checkout-writes.tests.ps1",
+      "layer": "pr",
+      "damageClass": "D4",
+      "durationSeconds": null,
+      "reason": "Untouchable file of the 2026-09-08 layout (AC-1). The verify-duration audit assigned it class D4: the cost of a day is a corrupted shared main-checkout tree for all parallel sessions, cleaned up manually. Such a breakage affects more than its own PR and is resolved manually by the owner or by reverting merges already made, so the file stays on PR under any layout. This is not a comment but a gate: scripts/tests/test-layers.tests.ps1 fails if any of the thirteen ends up in daily."
+    },
+    {
+      "file": "deny-part-of-closing-commit.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "The deny-part-of-closing-commit hook \u2014 bans a commit whose message names the same #N both with 'part of' and with a closing word; it turned linked-issue red twice. Regression on every PR, like deny-ci-wait/deny-main-checkout-writes: a broken hook silently brings back a red linked-issue and the closing of an unfinished task."
+    },
+    {
+      "file": "deny-pr-body-gates.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "The deny-pr-body-gates hook \u2014 bans gh pr create/edit with a body that has not passed new-tests-check, linked-issue and adjacent cases; the worker opens the PR itself. Regression on every PR, like deny-part-of-closing-commit: a broken hook silently brings back an extra worker round and two reviews of a red PR."
+    },
+    {
+      "file": "detached-launch.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 2.3 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "detached-push.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 1.1 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "evaluator-result-contract.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 1.2 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "exec-bit-check.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 7.0 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "temp-copy-check.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Moved from the games kit (ADR-012): the temporary-copy header check reaches the games via anwisa@pin, so the test stays on PR together with the script."
+    },
+    {
+      "file": "function-duplication-check.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D1",
+      "durationSeconds": 24.3,
+      "reason": "Checks the duplicate-function scan. Class D1 (format and cosmetics): a breakage grants no permissions, loses no work and does not turn other PRs red - a one-day delay costs nothing here. Measured 24.3 s (run 34139208624). From the \"files under 24 s each\" group of the \"under 10 minutes\" plan of the verify-duration audit (the audit lists 42 files at 600 s; the 2026-09-08 measurement found 43 at 624 s)."
+    },
+    {
+      "file": "gate-removal-notice-check.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D2",
+      "durationSeconds": 95.8,
+      "reason": "Checks the gate-removal notice based on two git refs and the PR body. Class D2 (false gate signal): a breakage turns only its own PR red and costs agent time, not lost work or granted permissions - a one-day delay is acceptable. Measured 95.8 s (run 34139208624). Named individually in the \"under 10 minutes\" plan of the verify-duration audit."
+    },
+    {
+      "file": "gate-scan-usage-check.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D2",
+      "durationSeconds": 11.1,
+      "reason": "Checks the required [gate-scan] line of a scanning gate. Class D2 (false gate signal): a breakage turns only its own PR red and costs agent time, not lost work or granted permissions - a one-day delay is acceptable. Measured 11.1 s (run 34139208624). From the \"files under 24 s each\" group of the \"under 10 minutes\" plan of the verify-duration audit (the audit lists 42 files at 600 s; the 2026-09-08 measurement found 43 at 624 s)."
+    },
+    {
+      "file": "gate-scan.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D2",
+      "durationSeconds": 9.5,
+      "reason": "Checks the gate-scan library: a gate that scanned zero files is distinguishable from one that passed. Class D2 (false gate signal): a breakage turns only its own PR red and costs agent time, not lost work or granted permissions - a one-day delay is acceptable. Measured 9.5 s (run 34139208624). From the \"files under 24 s each\" group of the \"under 10 minutes\" plan of the verify-duration audit (the audit lists 42 files at 600 s; the 2026-09-08 measurement found 43 at 624 s)."
+    },
+    {
+      "file": "gh-comment.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 5.6 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "gh-lib.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D2",
+      "durationSeconds": 10.1,
+      "reason": "Checks the contract of the shared definitions in scripts/lib/gh.ps1. Class D2 (false gate signal): a breakage turns only its own PR red and costs agent time, not lost work or granted permissions - a one-day delay is acceptable. Measured 10.1 s (run 34139208624). From the \"files under 24 s each\" group of the \"under 10 minutes\" plan of the verify-duration audit (the audit lists 42 files at 600 s; the 2026-09-08 measurement found 43 at 624 s)."
+    },
+    {
+      "file": "gh-output-encoding-single-source.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 1.7 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "gh-reviewer-bodyfile.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D2",
+      "durationSeconds": 9.4,
+      "reason": "Checks -Body/-BodyFile handling in scripts/gh-reviewer.ps1. Class D2 (false gate signal): a breakage turns only its own PR red and costs agent time, not lost work or granted permissions - a one-day delay is acceptable. Measured 9.4 s (run 34139208624). From the \"files under 24 s each\" group of the \"under 10 minutes\" plan of the verify-duration audit (the audit lists 42 files at 600 s; the 2026-09-08 measurement found 43 at 624 s)."
+    },
+    {
+      "file": "gh-reviewer-ancestry.tests.ps1",
+      "layer": "pr",
+      "damageClass": "D4",
+      "durationSeconds": null,
+      "reason": "Checks, without mocks, session detection via the process chain that the self-approval ban in scripts/gh-reviewer.ps1 relies on. A breakage affects review independence, so the file stays on PR next to gh-reviewer-self-approval.tests.ps1."
+    },
+    {
+      "file": "gh-reviewer-self-approval.tests.ps1",
+      "layer": "pr",
+      "damageClass": "D4",
+      "durationSeconds": null,
+      "reason": "Untouchable file of the 2026-09-08 layout (AC-1). The verify-duration audit assigned it class D4: the cost of a day is a day of merges without independent review. Such a breakage affects more than its own PR and is resolved manually by the owner or by reverting merges already made, so the file stays on PR under any layout. This is not a comment but a gate: scripts/tests/test-layers.tests.ps1 fails if any of the thirteen ends up in daily."
+    },
+    {
+      "file": "gh-reviewer.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D2",
+      "durationSeconds": 76.3,
+      "reason": "Checks publishing of the reviewer verdict via scripts/gh-reviewer.ps1. Class D2 (false gate signal): a breakage turns only its own PR red and costs agent time, not lost work or granted permissions - a one-day delay is acceptable. Measured 76.3 s (run 34139208624). Named individually in the \"under 10 minutes\" plan of the verify-duration audit."
+    },
+    {
+      "file": "review-verdict-question.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file (the review question marker in scripts/lib/review-verdict.ps1). Stays on the default `pr` layer - pure functions, ~1s locally; no evidence yet to justify a daily-layer move."
+    },
+    {
+      "file": "gh-run-cancel-successor.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file (the cancelled-no-successor seam and its Test-RunHasNewerSuccessor helper). Stays on the default `pr` layer - same as its callers' own test files, ~1s measured locally (9 tests, 883ms total); no evidence yet to justify a daily-layer move."
+    },
+    {
+      "file": "git-diff-paths.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 1.9 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "pr-files.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: six checks over mocked gh and git and one temporary repository, about 2 s. Stays on PR by default."
+    },
+    {
+      "file": "goals-check.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Real CLI regressions for suspended goals/KR and their removed gate inventory; offline, retained in the PR layer."
+    },
+    {
+      "file": "harness-codepage.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 3.6 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "harness-directory-retry.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 1.6 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "harness-inprocess.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: checks Invoke-ScriptInProcess from the shared harness, moved from the golden copy; runs only temporary scripts in-process, takes seconds, so it stays on PR."
+    },
+    {
+      "file": "hook-gates-check.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Guards the manifest/hook invariant: an agent-prohibition hook wired in .claude/settings.json without a matching scripts/gates.json entry, and the reverse. ~1-2s locally (Pester fixtures only, no external calls) - stays on PR without a daily-layer move."
+    },
+    {
+      "file": "hook-repo-root.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file. Measured ~2-3 s - below the \"under 24 s\" group threshold of the verify-duration audit plan, stays on PR without moving to the daily layer. It also directly covers the byte/time bond that stop-guard.tests.ps1 depends on (D3, untouchable on PR per the 2026-09-08 layout) - a regression in this bond has the same damage class, so even without formally being on the list of thirteen it stays on PR."
+    },
+    {
+      "file": "host-load.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 2.4 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "host-test-semaphore.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D2",
+      "durationSeconds": 8.7,
+      "reason": "Checks the host-wide parallel test semaphore. Class D2 (false gate signal): a breakage turns only its own PR red and costs agent time, not lost work or granted permissions - a one-day delay is acceptable. Measured 8.7 s (run 34139208624). From the \"files under 24 s each\" group of the \"under 10 minutes\" plan of the verify-duration audit (the audit lists 42 files at 600 s; the 2026-09-08 measurement found 43 at 624 s)."
+    },
+    {
+      "file": "incremental-selection.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 2.9 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "infra-test-timeout-policy.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 0.9 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "infra-tests-watchdog.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D2",
+      "durationSeconds": 15.5,
+      "reason": "Checks the watchdog over a child run-tests.ps1 (timeout and a vanished process). Class D2 (false gate signal): a breakage turns only its own PR red and costs agent time, not lost work or granted permissions - a one-day delay is acceptable. Measured 15.5 s (run 34139208624). From the \"files under 24 s each\" group of the \"under 10 minutes\" plan of the verify-duration audit (the audit lists 42 files at 600 s; the 2026-09-08 measurement found 43 at 624 s)."
+    },
+    {
+      "file": "invoke-gh-launch-failure.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D2",
+      "durationSeconds": 8.3,
+      "reason": "Checks reading the exit code when gh fails to start. Class D2 (false gate signal): a breakage turns only its own PR red and costs agent time, not lost work or granted permissions - a one-day delay is acceptable. Measured 8.3 s (run 34139208624). From the \"files under 24 s each\" group of the \"under 10 minutes\" plan of the verify-duration audit (the audit lists 42 files at 600 s; the 2026-09-08 measurement found 43 at 624 s)."
+    },
+    {
+      "file": "label-dictionary-check.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D1",
+      "durationSeconds": 29.6,
+      "reason": "Checks the tracker label vocabulary. Class D1 (format and cosmetics): a breakage grants no permissions, loses no work and does not turn other PRs red - a one-day delay costs nothing here. Measured 29.6 s (run 34139208624). Named individually in the \"under 10 minutes\" plan of the verify-duration audit."
+    },
+    {
+      "file": "legacy-env.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: the both-names transition of the renamed environment variables, including run-tests.ps1 reading its selection under the pre-3.1 name; about 3 s. Stays on PR by default."
+    },
+    {
+      "file": "link-check.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D1",
+      "durationSeconds": 40.1,
+      "reason": "Checks broken links in markdown. Class D1 (format and cosmetics): a breakage grants no permissions, loses no work and does not turn other PRs red - a one-day delay costs nothing here. Measured 40.1 s (run 34139208624). Named individually in the \"under 10 minutes\" plan of the verify-duration audit."
+    },
+    {
+      "file": "linked-issue-check.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 6.3 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "local-ci-run.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D2",
+      "durationSeconds": 28.7,
+      "reason": "Checks the local run of the gate table and status publishing. Class D2 (false gate signal): a breakage turns only its own PR red and costs agent time, not lost work or granted permissions - a one-day delay is acceptable. Measured 28.7 s (run 34139208624). Named individually in the \"under 10 minutes\" plan of the verify-duration audit."
+    },
+    {
+      "file": "model-stamp.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 5.8 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "module-contract-contract.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 1.4 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "mojibake-check.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D1",
+      "durationSeconds": 11.8,
+      "reason": "Checks the mojibake scan. Class D1 (format and cosmetics): a breakage grants no permissions, loses no work and does not turn other PRs red - a one-day delay costs nothing here. Measured 11.8 s (run 34139208624). From the \"files under 24 s each\" group of the \"under 10 minutes\" plan of the verify-duration audit (the audit lists 42 files at 600 s; the 2026-09-08 measurement found 43 at 624 s)."
+    },
+    {
+      "file": "issue-intake.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: the \"agent tasks are born without status:*\" gate, fingerprint dedup, batching and applying the PM decision - pure logic, no network, pr layer until the first measurement."
+    },
+    {
+      "file": "issue-search.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: issue search tool for the PM pass - pure logic, no network, pr layer until the first measurement."
+    },
+    {
+      "file": "no-window-launch.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "The \"background loop launches without a window\" gate (Start-Process / ProcessStartInfo / Task Scheduler tasks), a cheap static scan, stays on PR."
+    },
+    {
+      "file": "ci-history-check.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Checks committed CI definitions, shipped templates and generated consumer enforcement."
+    },
+    {
+      "file": "offboard.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D2",
+      "durationSeconds": 10.6,
+      "reason": "Checks the repository offboarding operation, the inverse of onboard. Class D2 (false gate signal): a breakage turns only its own PR red and costs agent time, not lost work or granted permissions - a one-day delay is acceptable. Measured 10.6 s (run 34139208624). From the \"files under 24 s each\" group of the \"under 10 minutes\" plan of the verify-duration audit (the audit lists 42 files at 600 s; the 2026-09-08 measurement found 43 at 624 s)."
+    },
+    {
+      "file": "onboard.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D2",
+      "durationSeconds": 21.6,
+      "reason": "Checks onboarding a consumer repository to zero-copy gate execution. Class D2 (false gate signal): a breakage turns only its own PR red and costs agent time, not lost work or granted permissions - a one-day delay is acceptable. Measured 21.6 s (run 34139208624). From the \"files under 24 s each\" group of the \"under 10 minutes\" plan of the verify-duration audit (the audit lists 42 files at 600 s; the 2026-09-08 measurement found 43 at 624 s)."
+    },
+    {
+      "file": "owned-process.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: direct regression for Register-OwnedProcess/Get-OwnedProcessRecords/Remove-OwnedProcessRecord (multi-record registry, one-record removal, legacy single-record read) - cheap (~0.6 s solo, two real throwaway child processes) - stays on pr without a daily-layer decision."
+    },
+    {
+      "file": "pester-selfrun-failed-container.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: a test of the mechanism \"a file with a failed Pester container is not counted as green\". A breakage shows up silently as a green file missing some checks, not as a red PR, so it stays on PR."
+    },
+    {
+      "file": "pin-reachability-check.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D2",
+      "durationSeconds": 23.3,
+      "reason": "Checks that the commit pin is reachable from main. Class D2 (false gate signal): a breakage turns only its own PR red and costs agent time, not lost work or granted permissions - a one-day delay is acceptable. Measured 23.3 s (run 34139208624). From the \"files under 24 s each\" group of the \"under 10 minutes\" plan of the verify-duration audit (the audit lists 42 files at 600 s; the 2026-09-08 measurement found 43 at 624 s)."
+    },
+    {
+      "file": "platform-detection-single-source.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 1.9 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "pm-route.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 5.4 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "pr-annotation.tests.ps1",
+      "layer": "pr",
+      "damageClass": "D1",
+      "durationSeconds": null,
+      "reason": "New file, not measured. Reads the \"Marker: justification\" annotation line from the PR body, comments and reviews; while no anwisa gate calls it, a breakage turns nothing red and grants no permissions. Fast: pure functions, no git and no network."
+    },
+    {
+      "file": "pr-gates-invariants-check.tests.ps1",
+      "layer": "pr",
+      "damageClass": "D4",
+      "durationSeconds": null,
+      "reason": "Untouchable file of the 2026-09-08 layout (AC-1). The verify-duration audit assigned it class D4: the cost of a day is a merge gate bypass: a skipped context under a required gate's name. Such a breakage affects more than its own PR and is resolved manually by the owner or by reverting merges already made, so the file stays on PR under any layout. This is not a comment but a gate: scripts/tests/test-layers.tests.ps1 fails if any of the thirteen ends up in daily."
+    },
+    {
+      "file": "pr-gates-no-action-skip.tests.ps1",
+      "layer": "pr",
+      "damageClass": "D4",
+      "durationSeconds": null,
+      "reason": "New file. Same damage class as its sibling pr-gates-invariants-check.tests.ps1 just above: the defect it guards against - a step-level `if:` keyed on `github.event.action` alone in a job whose name is a required context - lets a same-second opened+labeled race mint an always-green CheckRun with no underlying StatusContext for that head, a merge-gate bypass under a required context's name (D4: costs a day, handled by hand or by rolling back an already-landed merge, not scoped to one PR). Stays on `pr`, not `daily`, for the same reason its sibling does."
+    },
+    {
+      "file": "pr-mergeable.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "The review stage's conflict check (scripts/pr-mergeable.ps1) runs in every review, so a regression must turn its own PR red. Mocked gh, under a second."
+    },
+    {
+      "file": "pr-overlap-exclusions.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 6.3 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "pr-overlap-gate.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D2",
+      "durationSeconds": 95.4,
+      "reason": "Checks the console check for file overlap between one PR and other open PRs. Class D2 (false gate signal): a breakage turns only its own PR red and costs agent time, not lost work or granted permissions - a one-day delay is acceptable. Measured 95.4 s (run 34139208624). Named individually in the \"under 10 minutes\" plan of the verify-duration audit."
+    },
+    {
+      "file": "pr-overlap-ok.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: pure functions Test-OverlapOkExplanation/Test-OverlapOkExplanationCandidate against text fixtures, without calling gh and without a fake PATH shim - the same profile as pr-overlap-exclusions.tests.ps1 (the same manifest line, layer=pr), which already stayed on PR per the 2026-09-08 layout. Runs in < 1 s locally."
+    },
+    {
+      "file": "pr-size-check.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D1",
+      "durationSeconds": 13.5,
+      "reason": "Checks the PR size threshold and the required \"PR size:\" line. Class D1 (format and cosmetics): a breakage grants no permissions, loses no work and does not turn other PRs red - a one-day delay costs nothing here. Measured 13.5 s (run 34139208624). From the \"files under 24 s each\" group of the \"under 10 minutes\" plan of the verify-duration audit (the audit lists 42 files at 600 s; the 2026-09-08 measurement found 43 at 624 s)."
+    },
+    {
+      "file": "proc-cleanup.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 4.4 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "proc.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 2.4 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "protocol-drift.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 1.0 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "ps1-bom-check.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D1",
+      "durationSeconds": 14.6,
+      "reason": "Checks BOM in *.ps1. Class D1 (format and cosmetics): a breakage grants no permissions, loses no work and does not turn other PRs red - a one-day delay costs nothing here. Measured 14.6 s (run 34139208624). From the \"files under 24 s each\" group of the \"under 10 minutes\" plan of the verify-duration audit (the audit lists 42 files at 600 s; the 2026-09-08 measurement found 43 at 624 s)."
+    },
+    {
+      "file": "publish-ci-status.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D2",
+      "durationSeconds": 20.1,
+      "reason": "Checks publishing CI statuses via the Statuses API. Class D2 (false gate signal): a breakage turns only its own PR red and costs agent time, not lost work or granted permissions - a one-day delay is acceptable. Measured 20.1 s (run 34139208624). From the \"files under 24 s each\" group of the \"under 10 minutes\" plan of the verify-duration audit (the audit lists 42 files at 600 s; the 2026-09-08 measurement found 43 at 624 s)."
+    },
+    {
+      "file": "publish-scan.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: regression tests for open-source mirror scanner (scripts/publish-scan.ps1) - IP leak detection, secret marker detection, email detection, and domain checks. Fast hermetic tests, stays on pr layer."
+    },
+    {
+      "file": "standalone-docs-check.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: the standalone docs gate (scripts/standalone-docs-check.ps1) - tracker references, quote marks outside docs/decisions/, the archive and allowlist of scripts/standalone-docs.json and stale entries, on hermetic fixtures plus one full-tree run. Stays on the pr layer next to its gate."
+    },
+    {
+      "file": "pwsh7-requires-check.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D1",
+      "durationSeconds": 8.7,
+      "reason": "Checks the pwsh 7 requirement for new and migrated gates. Class D1 (format and cosmetics): a breakage grants no permissions, loses no work and does not turn other PRs red - a one-day delay costs nothing here. Measured 8.7 s (run 34139208624). From the \"files under 24 s each\" group of the \"under 10 minutes\" plan of the verify-duration audit (the audit lists 42 files at 600 s; the 2026-09-08 measurement found 43 at 624 s)."
+    },
+    {
+      "file": "redirect-temp-cleanup.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 6.0 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "public-ci-workflows.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: reads the real .github/workflows files (public-CI switch, SHA pins, outside-PR closer); local, hermetic, about a second - stays on the pr layer."
+    },
+    {
+      "file": "review-remediation.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 5.0 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "review-staleness.tests.ps1",
+      "layer": "pr",
+      "damageClass": "D4",
+      "durationSeconds": null,
+      "reason": "New file. Classifies whether an approval survives a main merge - the same damage class as the review-required gate test: a breakage here means a false 'Stands' and bypassing required review at the merge gate. Stays on PR for the same reason rather than being measured for a move."
+    },
+    {
+      "file": "scratch-sweep.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D2",
+      "durationSeconds": 14.1,
+      "reason": "Checks cleanup of orphaned scratch directories after a failed test. Class D2 (false gate signal): a breakage turns only its own PR red and costs agent time, not lost work or granted permissions - a one-day delay is acceptable. Measured 14.1 s (run 34139208624). From the \"files under 24 s each\" group of the \"under 10 minutes\" plan of the verify-duration audit (the audit lists 42 files at 600 s; the 2026-09-08 measurement found 43 at 624 s)."
+    },
+    {
+      "file": "new-tests-check.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "The test authorship gate lives in pr-gates, its fixtures stay on PR (about 1 s)."
+    },
+    {
+      "file": "rule-answer-check.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 6.4 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "run-tests-gh-call-log-isolation.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: a behavioural check (about 3 s): runs a child run-tests.ps1 with a probe and checks that the test sees none of the inherited worker session variables; stays on PR."
+    },
+    {
+      "file": "run-tests-arg-quoting.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 1.1 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "run-tests-crash-cleanup-sweep-isolation.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR. Wide file: scripts/tests/run-tests.ps1 runs it in a separate sequential pre-pass ($script:WideFileNames), not in the shared parallel batch, so moving it would remove the check while barely moving the run wall time. Measured 160.3 s (run 34139208624); not among the 60 files moved by the 2026-09-08 layout."
+    },
+    {
+      "file": "run-tests-crash-cleanup.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 250.9 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "run-tests-missing-pester-report.tests.ps1",
+      "layer": "pr",
+      "damageClass": "D2",
+      "durationSeconds": null,
+      "reason": "Exception AC-2 of the 2026-09-08 layout. The verify-duration audit named this file among the 18 to move and in the same place recommended making it an exception: it is a test of the mechanism \"a file that did not print a check count is not counted as green\". A breakage of this mechanism shows up not as a red PR but as a silently green file with no checks, so the cost of a day here is not D2 but the loss of the completeness signal itself. Stays on PR (measured 21.2 s, run 34139208624; 53 s in the audit); the 10-minute target still holds. Checked by the same test as the thirteen untouchables."
+    },
+    {
+      "file": "run-tests-live-progress.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: live start/finish lines and the output tail of a failed file in the parallel branch of run-tests.ps1; three tiny fixtures, seconds."
+    },
+    {
+      "file": "run-tests-slow-first.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: a static check of the launch order of the longest files in run-tests.ps1; reads the source, seconds."
+    },
+    {
+      "file": "run-tests-wide-file-sequencing.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 7.0 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "stop-guard.tests.ps1",
+      "layer": "pr",
+      "damageClass": "D3",
+      "durationSeconds": null,
+      "reason": "Untouchable file of the 2026-09-08 layout (AC-1). The verify-duration audit assigned it class D3: the cost of a day is hung sessions and timers \"waking up into nowhere\". Such a breakage affects more than its own PR and is resolved manually by the owner or by reverting merges already made, so the file stays on PR under any layout. This is not a comment but a gate: scripts/tests/test-layers.tests.ps1 fails if any of the thirteen ends up in daily."
+    },
+    {
+      "file": "target-required-contexts.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Mocked cross-repo branch-protection and missing-context regression. It protects the live merge lane, costs about one second, and belongs on every PR run."
+    },
+    {
+      "file": "task-scope-contract.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 2.4 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "test-layers.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 2.9 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "test-lanes.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Issue 4058: the daily lane split must cover every file once, and the verify steps must keep printing host load samples; hermetic, a few seconds."
+    },
+    {
+      "file": "test-throttle.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 1.6 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "tracked-scan.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: regression for scripts/lib/tracked-scan.ps1's Get-TrackedFiles on synthetic git fixtures (index vs untracked), no external calls - cheap to keep on every PR (schema AC-1 allows null for layer=pr). Each of the nine caller files converted by this issue now depends on this function - its own regression stays on PR rather than moving to the daily layer."
+    },
+    {
+      "file": "transient-fixture-single-source.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D2",
+      "durationSeconds": 7.1,
+      "reason": "Checks the single source of the temporary fixture name pattern. Class D2 (false gate signal): a breakage turns only its own PR red and costs agent time, not lost work or granted permissions - a one-day delay is acceptable. Measured 7.1 s (run 34139208624). From the \"files under 24 s each\" group of the \"under 10 minutes\" plan of the verify-duration audit (the audit lists 42 files at 600 s; the 2026-09-08 measurement found 43 at 624 s)."
+    },
+    {
+      "file": "verify-budget.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 1.4 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "verify-concurrency.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: a static check of the concurrency group in verify.yml - a new push cancels the running check of the previous head; reads one yml with no external calls, fractions of a second, stays on PR by default."
+    },
+    {
+      "file": "verify-coverage.tests.ps1",
+      "layer": "pr",
+      "damageClass": "D4",
+      "durationSeconds": null,
+      "reason": "Untouchable file of the 2026-09-08 layout (AC-1). The verify-duration audit assigned it class D4: the cost of a day is the gate lies about coverage completeness - self-sabotage of the whole evidence system. Such a breakage affects more than its own PR and is resolved manually by the owner or by reverting merges already made, so the file stays on PR under any layout. This is not a comment but a gate: scripts/tests/test-layers.tests.ps1 fails if any of the thirteen ends up in daily."
+    },
+    {
+      "file": "verify-evidence-check.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: drives the real scripts/verify-evidence-check.ps1 as a child process through its own -HeadSha/-Body test seams (no `gh` call, no network) and asserts each of its five exit codes (0 fresh, 1 missing, 2 stale, 3 dirty, 4 usage error) - seconds to run, stays on the default pr layer."
+    },
+    {
+      "file": "verify-head-evidence.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: pure unit tests of scripts/lib/verify-head-evidence.ps1's stamp formatting/parsing plus a real two-commit git fixture proving AC-4's staleness scenario - no network, seconds to run, stays on the default pr layer."
+    },
+    {
+      "file": "verify-incremental.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 3.5 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "verify-scope.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D2",
+      "durationSeconds": 15.3,
+      "reason": "Checks Get-VerifyAutoScope - verify.ps1's own auto-narrowing. Class D2 (false gate signal): a breakage turns only its own PR red and costs agent time, not lost work or granted permissions - a one-day delay is acceptable. Measured 15.3 s (run 34139208624). From the \"files under 24 s each\" group of the \"under 10 minutes\" plan of the verify-duration audit (the audit lists 42 files at 600 s; the 2026-09-08 measurement found 43 at 624 s)."
+    },
+    {
+      "file": "verify-profile.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Checks of the pure functions of the weekly verify profile: arithmetic, parsing of [timing] lines, AC-3 thresholds and report rendering. They do not touch the network, so they cost next to nothing and stay on every PR. The damage class and duration are assigned by the layout task; here they are honestly left blank rather than made up."
+    },
+    {
+      "file": "verify-frequency-audit.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Test of the verify-frequency audit parser, renderer and issue lookup; GitHub replies are replaced in the test, so no network and no GitHub Actions API calls."
+    },
+    {
+      "file": "verify-selection-contract.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 1.9 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "verify-speed.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 1.2 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "verify-stage-id-map-check.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D2",
+      "durationSeconds": 23.0,
+      "reason": "Checks that verify stage ids match scripts/gates.json entries. Class D2 (false gate signal): a breakage turns only its own PR red and costs agent time, not lost work or granted permissions - a one-day delay is acceptable. Measured 23.0 s (run 34139208624). From the \"files under 24 s each\" group of the \"under 10 minutes\" plan of the verify-duration audit (the audit lists 42 files at 600 s; the 2026-09-08 measurement found 43 at 624 s)."
+    },
+    {
+      "file": "verify-staged-batch-coverage-isolation.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR. Wide file: scripts/tests/run-tests.ps1 runs it in a separate sequential pre-pass ($script:WideFileNames), not in the shared parallel batch, so moving it would remove the check while barely moving the run wall time. Measured 93.8 s (run 34139208624); not among the 60 files moved by the 2026-09-08 layout."
+    },
+    {
+      "file": "verify-staged.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 2.3 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "wait-child-bounded.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stays on PR per the 2026-09-08 layout: the \"under 10 minutes\" plan of the verify-duration audit moves 60 files to the daily layer - 17 named individually plus the \"under 24 s each\" group. This file was not part of the move (measured 5.9 s, run 34139208624). Any further move is a separate decision (recommendation 5), not part of this layout."
+    },
+    {
+      "file": "windows-only-calls-check.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D2",
+      "durationSeconds": 24.6,
+      "reason": "Checks the windows-only call scan. Class D2 (false gate signal): a breakage turns only its own PR red and costs agent time, not lost work or granted permissions - a one-day delay is acceptable. Measured 24.6 s (run 34139208624). From the \"files under 24 s each\" group of the \"under 10 minutes\" plan of the verify-duration audit (the audit lists 42 files at 600 s; the 2026-09-08 measurement found 43 at 624 s)."
+    },
+    {
+      "file": "step-timeout-trace.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Pure logic for distinguishing a step timeout from an ordinary failure, no external calls - cheap to keep on every PR."
+    },
+    {
+      "file": "workflow-timeout-check.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D1",
+      "durationSeconds": 34.0,
+      "reason": "Checks that timeout-minutes is set at job level, not only at step level. Class D1 (format and cosmetics): a breakage grants no permissions, loses no work and does not turn other PRs red - a one-day delay costs nothing here. Measured 34.0 s (run 34139208624). Named individually in the \"under 10 minutes\" plan of the verify-duration audit."
+    },
+    {
+      "file": "worklog-format.tests.ps1",
+      "layer": "daily",
+      "damageClass": "D1",
+      "durationSeconds": 56.0,
+      "reason": "Checks the session-log format under reviews/ and proposals/. Class D1 (format and cosmetics): a breakage grants no permissions, loses no work and does not turn other PRs red - a one-day delay costs nothing here. Measured 56.0 s (run 34139208624). Named individually in the \"under 10 minutes\" plan of the verify-duration audit."
+    },
+    {
+      "file": "factory-config-check.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: validator and schema of the consumer config v2; local, hermetic, fast - stays on the pr layer."
+    },
+    {
+      "file": "factory-config-dryrun.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: glob translation and a read-only run on a throwaway repository; local and fast - stays on the pr layer."
+    },
+    {
+      "file": "anwisa-checkout.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file (ADR-012): directory choice and cache of the local anwisa@pin checkout on a local throwaway git repository; hermetic, about a second - stays on the pr layer."
+    },
+    {
+      "file": "evidence-disclosure.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file (ADR-012): evidence-disclosure verdict and runners shared implementation, with a fake gh; local, hermetic, about a second - stays on the pr layer."
+    },
+    {
+      "file": "hosted-runner-check.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: the hosted-runner gate on fixtures moved from the consumer repository; local, hermetic, a few seconds - stays on the pr layer."
+    },
+    {
+      "file": "gate-coverage-check.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: the violator-per-rule meta-gate on fixtures moved from the golden self-check; local, hermetic, a few seconds - stays on the pr layer."
+    },
+    {
+      "file": "working-tree-root.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: Confirm-WorkingTreeRoot moved up from the game repository; two throwaway git trees, hermetic, a few seconds - stays on the pr layer."
+    },
+    {
+      "file": "yaml-lite.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: yaml-lite plain-scalar check moved up from the game repository; pure string parsing, under a second - stays on the pr layer."
+    },
+    {
+      "file": "gh-list.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: Invoke-GhListComplete moved up from the game repository; fake gh scriptblock, no network, under a second - stays on the pr layer."
+    },
+    {
+      "file": "git-commit-tree.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: Test-CommitTreesEqual moved up from the game repository; one throwaway git repo, hermetic, a few seconds - stays on the pr layer."
+    },
+    {
+      "file": "gate-callers.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Every remaining gate has an active caller; CI runs deterministic self-checks against the actual repository."
+    },
+    {
+      "file": "pwsh-startup.tests.ps1",
+      "layer": "pr",
+      "damageClass": "D3",
+      "durationSeconds": null,
+      "reason": "A startup abort can discard a finished verdict or hold pin delivery."
+    },
+    {
+      "file": "ci-recovery.tests.ps1",
+      "layer": "pr",
+      "damageClass": "D2",
+      "durationSeconds": null,
+      "reason": "Approved blocked PR recovery must rerun only the newest cancelled required self-hosted suite once and report persistent blocking."
+    },
+    {
+      "file": "repository-paths.tests.ps1",
+      "layer": "pr",
+      "damageClass": "D3",
+      "durationSeconds": null,
+      "reason": "Issue 3738: installed path bridge, rollback and fail-closed binary holds must run on every PR."
+    },
+    {
+      "file": "sortie-template.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Render game and non-game installs, validate built Sortie in template CI, and exercise installed reporting and triage."
+    },
+    {
+      "file": "repository-cutover.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Release B path cutover through production commands and a release A installed updater."
+    },
+    {
+      "file": "gh-reviewer-app.tests.ps1",
+      "layer": "pr",
+      "damageClass": "D4",
+      "durationSeconds": null,
+      "reason": "App authentication and verdict check publication gate independent review; exercise real launcher and PowerShell entry point."
+    },
+    {
+      "file": "anwisa-signing.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Stable macOS signing identity and build/cache/rollback/health entry points; native rebuild is opt-in on macOS."
+    },
+    {
+      "file": "trusted-comments.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Rendered discussion boundary and structured acceptance bot evidence."
+    },
+    {
+      "file": "credential-probe.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Bounded credential subprocess and pre-session retry accounting."
+    },
+    {
+      "file": "anwisa-go-scope.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Template CI chooses Sortie Go tests from the PR's changed paths through the workflow's own scope step and builder."
+    },
+    {
+      "file": "review-policy.tests.ps1",
+      "layer": "pr",
+      "damageClass": "D4",
+      "durationSeconds": null,
+      "reason": "Reviewer scope and automatic App success are merge protection boundaries."
+    },
+    {
+      "file": "anwisa-update.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Issue 3953: one-command game pin and Mac install delivery."
+    },
+    {
+      "file": "anwisa-update-switch.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Issue 3954: explicit updates retire watchdog pin delivery and review routing."
+    },
+    {
+      "file": "send-to-work.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Offline hand-over validation and installed command contract."
+    }
+  ]
+}

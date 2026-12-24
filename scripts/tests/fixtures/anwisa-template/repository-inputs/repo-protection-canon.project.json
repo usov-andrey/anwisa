@@ -1,0 +1,28 @@
+{
+  "branchProtection": {
+    "branch": "main",
+    "strict": false,
+    "requireCodeOwnerReviews": false,
+    "requireLastPushApproval": false,
+    "requiredApprovingReviewCount": 0,
+    "enforceAdmins": true,
+    "allowForcePushes": false,
+    "allowDeletions": false,
+    "requiredContexts": [
+      {
+        "context": "fixture-ci",
+        "publisherAppId": 24680
+      },
+      {
+        "context": "fixture-status",
+        "publisherAppId": null
+      }
+    ],
+    "additionalContexts": [
+      {
+        "context": "anwisa/review-required",
+        "publisherAppId": 777
+      }
+    ]
+  }
+}

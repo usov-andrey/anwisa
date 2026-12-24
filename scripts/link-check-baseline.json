@@ -1,0 +1,132 @@
+[
+  {
+    "fingerprint": "117333c9f0ed1948b500ae60b4746063ec90d7af803f68f2361499d430560e46",
+    "rule": "LINK001",
+    "sourcePath": "docs/local-ci.md",
+    "targetPath": "scripts/tests/review-independence.tests.ps1",
+    "rawTarget": "scripts/tests/review-independence.tests.ps1",
+    "count": 1,
+    "capturedAt": "2026-08-29",
+    "capturedBy": "unknown"
+  },
+  {
+    "fingerprint": "202db0c2f9cb7d8e98b6a05dc4bba1cd4da79b7028d825d889498bffe6e4302c",
+    "rule": "LINK001",
+    "sourcePath": "docs/process/native-auto-merge.md",
+    "targetPath": "scripts/review-independence-gate-touch-check.ps1",
+    "rawTarget": "scripts/review-independence-gate-touch-check.ps1",
+    "count": 1,
+    "capturedAt": "2026-08-29",
+    "capturedBy": "unknown"
+  },
+  {
+    "fingerprint": "2308b2b2bd5081419b0fc76a514e2baa9fc8868aac40e9874bcddf563dedaca5",
+    "rule": "LINK001",
+    "sourcePath": "docs/process/native-auto-merge.md",
+    "targetPath": "scripts/merge-pr.ps1",
+    "rawTarget": "scripts/merge-pr.ps1",
+    "count": 3,
+    "capturedAt": "2026-08-29",
+    "capturedBy": "unknown"
+  },
+  {
+    "fingerprint": "39a8b392125517eacf509f868d016073a1ac1efd126fe1297e4f50674d1e158d",
+    "rule": "LINK001",
+    "sourcePath": "docs/process/native-auto-merge.md",
+    "targetPath": "scripts/auto-merge-sweep.ps1",
+    "rawTarget": "scripts/auto-merge-sweep.ps1",
+    "count": 3,
+    "capturedAt": "2026-08-29",
+    "capturedBy": "unknown"
+  },
+  {
+    "fingerprint": "67d193044b6d0b61e2e7eaea74705e60ce8a78fc6de275109d1f2c189a9b83b3",
+    "rule": "LINK001",
+    "sourcePath": "docs/process/gate-canon.md",
+    "targetPath": "scripts/pwsh7-gates.json",
+    "rawTarget": "scripts/pwsh7-gates.json",
+    "count": 1,
+    "capturedAt": "2026-08-29",
+    "capturedBy": "unknown"
+  },
+  {
+    "fingerprint": "69651dec2e29988dd27ae81e963cbf5ddd7b9e873ba280c7d6e9129825f8c757",
+    "rule": "LINK001",
+    "sourcePath": "docs/local-ci.md",
+    "targetPath": "scripts/pr-overlap-check.ps1",
+    "rawTarget": "scripts/pr-overlap-check.ps1",
+    "count": 1,
+    "capturedAt": "2026-08-29",
+    "capturedBy": "unknown"
+  },
+  {
+    "fingerprint": "6c595c33cb504df2340c98d3691e667c7585e109673bf160d0e519faec6800fd",
+    "rule": "LINK001",
+    "sourcePath": "docs/process/native-auto-merge.md",
+    "targetPath": "scripts/register-verify-witness-task.ps1",
+    "rawTarget": "scripts/register-verify-witness-task.ps1",
+    "count": 1,
+    "capturedAt": "2026-08-29",
+    "capturedBy": "unknown"
+  },
+  {
+    "fingerprint": "7ab8a5b1dedcb153ebc36059986a961b41101972696a01bc8b2098d2a1efb009",
+    "rule": "LINK001",
+    "sourcePath": "docs/process/native-auto-merge.md",
+    "targetPath": "scripts/review-independence-check.ps1",
+    "rawTarget": "scripts/review-independence-check.ps1",
+    "count": 1,
+    "capturedAt": "2026-08-29",
+    "capturedBy": "unknown"
+  },
+  {
+    "fingerprint": "96f4b4309b1319ccc18e7bd5ca76a975a3afc5b2b73729b36f349762f532d13b",
+    "rule": "LINK001",
+    "sourcePath": "docs/process/native-auto-merge.md",
+    "targetPath": "scripts/register-auto-merge-sweep-task.ps1",
+    "rawTarget": "scripts/register-auto-merge-sweep-task.ps1",
+    "count": 1,
+    "capturedAt": "2026-08-29",
+    "capturedBy": "unknown"
+  },
+  {
+    "fingerprint": "991207c60a7f228138fc846f396c2282a323f0c8a3819575f3624bba32a055b1",
+    "rule": "LINK001",
+    "sourcePath": "docs/local-ci.md",
+    "targetPath": "scripts/merge-pr.ps1",
+    "rawTarget": "scripts/merge-pr.ps1",
+    "count": 2,
+    "capturedAt": "2026-08-29",
+    "capturedBy": "unknown"
+  },
+  {
+    "fingerprint": "a4a42edaf4958aea3af049e076294c35c9977bfbece52e4ca30daa34cc99f0f5",
+    "rule": "LINK001",
+    "sourcePath": "docs/process/native-auto-merge.md",
+    "targetPath": "scripts/verify-witness-sweep.ps1",
+    "rawTarget": "scripts/verify-witness-sweep.ps1",
+    "count": 1,
+    "capturedAt": "2026-08-29",
+    "capturedBy": "unknown"
+  },
+  {
+    "fingerprint": "cf23ed28cf064ad5d5a69d0fc4992b3ae9d04c7cbd2fd47537dd11395be08fec",
+    "rule": "LINK001",
+    "sourcePath": "docs/process/gate-empty-scan.md",
+    "targetPath": "scripts/gate-scan-declared.json",
+    "rawTarget": "scripts/gate-scan-declared.json",
+    "count": 1,
+    "capturedAt": "2026-08-29",
+    "capturedBy": "unknown"
+  },
+  {
+    "fingerprint": "d6b4f4ab719ea629d08c094c639cb6d3600027f71eaa8b7f8dace3570d898593",
+    "rule": "LINK001",
+    "sourcePath": "docs/process/gate-empty-scan.md",
+    "targetPath": "scripts/worklog-existence-check.ps1",
+    "rawTarget": "scripts/worklog-existence-check.ps1",
+    "count": 1,
+    "capturedAt": "2026-08-29",
+    "capturedBy": "unknown"
+  }
+]

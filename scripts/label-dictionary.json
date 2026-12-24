@@ -1,0 +1,358 @@
+{
+  "_comment": "Canonical process-label dictionary. Checked by scripts/label-dictionary-check.ps1 (AC-2): every 'labels[]' entry must exist as a real GitHub label in this repository, and every label-shaped token found in scripts/*.ps1, scripts/lib/*.ps1 and .github/workflows/*.yml must appear here. 'excluded[]' lists labels this project deliberately does NOT create, with the reason - see AC-5. This file describes anwisa's OWN labels only; A target project keeps its own tracker and its own copy of the same concept, read there only (never written), per the harness's feature-freeze on it. 'renameTo' names the prepared 3.1 replacement of a legacy label: readers accept both names, the live label keeps its old name until the controller renames it.",
+  "labels": [
+    {
+      "label": "process-cost",
+      "purpose": "Closed accounting receipt under the issue that introduced a process rule; excluded from triage and dispatch.",
+      "readBy": [
+        "scripts/lib/triage.ps1",
+        "scripts/anwisa/mac/process_costs.py"
+      ]
+    },
+    {
+      "label": "anwisa:sortie",
+      "purpose": "Existing Sortie queue; interactive document intake publishes the ready PR before applying it.",
+      "renameTo": "anwisa:active",
+      "readBy": [
+        "scripts/interactive-submit.ps1",
+        "scripts/anwisa/mac/WORKFLOW.md",
+        "scripts/lib/label-names.ps1 (pairs: scripts/anwisa/mac/label-names.json)"
+      ]
+    },
+    {
+      "label": "status:next",
+      "targetRepo": true,
+      "purpose": "Queued and ready for a worker to claim (dispatcher selection pool).",
+      "readBy": [
+        "scripts/lib/issue-intake.ps1"
+      ]
+    },
+    {
+      "label": "status:in-progress",
+      "targetRepo": true,
+      "purpose": "Claimed; a worker session is holding it.",
+      "readBy": [
+        "scripts/lib/queue-eligibility.ps1",
+        "scripts/merged-pr-issue-close.ps1"
+      ]
+    },
+    {
+      "label": "status:review",
+      "targetRepo": true,
+      "purpose": "PR open, awaiting review or auto-merge (still a held state, same as status:in-progress).",
+      "readBy": [
+        "scripts/lib/queue-eligibility.ps1"
+      ]
+    },
+    {
+      "label": "status:backlog",
+      "targetRepo": true,
+      "purpose": "In the queue but not next up; a type:defect issue in this state needs one of the exception labels below, or it is a labeling hole.",
+      "readBy": []
+    },
+    {
+      "label": "type:process",
+      "purpose": "Process/harness contract or tooling work (one of the three type:* labels branch-name.ps1 maps to a branch prefix).",
+      "readBy": [
+        "scripts/lib/branch-name.ps1"
+      ]
+    },
+    {
+      "label": "type:defect",
+      "purpose": "Something works differently from what is documented/claimed (the other of the three type:* labels).",
+      "readBy": [
+        "scripts/lib/branch-name.ps1"
+      ]
+    },
+    {
+      "label": "type:task",
+      "purpose": "Build something that does not exist yet (the third of the three type:* labels).",
+      "readBy": [
+        "scripts/lib/branch-name.ps1"
+      ]
+    },
+    {
+      "label": "area:tooling",
+      "purpose": "Scripts, gates, CI.",
+      "readBy": [
+        "scripts/lib/task-card.ps1 (area:* wildcard)"
+      ]
+    },
+    {
+      "label": "area:ci",
+      "purpose": "CI workflows specifically (a narrower sibling of area:tooling).",
+      "readBy": [
+        "scripts/lib/task-card.ps1 (area:* wildcard) - no script reads this exact value today, matched generically"
+      ]
+    },
+    {
+      "label": "area:architecture",
+      "purpose": "Factory/harness architecture and ADRs, not an individual gate - the dark-factory cluster's own area (docs/roles/worker.md's queue-entry table maps this to wave:5).",
+      "readBy": [
+        "scripts/lib/task-card.ps1 (area:* wildcard) - no script reads this exact value today, matched generically"
+      ]
+    },
+    {
+      "label": "area:docs",
+      "purpose": "Documentation and process-rule defects (docs/roles/worker.md's queue-entry table maps this to wave:5, alongside area:architecture). Created because docs/roles/worker.md's own filing table already named it, but the label did not exist - the class of defect where a referenced label does not exist, applied to anwisa's own docs tree instead of a code path. Deliberately distinct from a consumer's area:docs (documentation and process rules there too - same spelling, same meaning, independent copies).",
+      "readBy": [
+        "scripts/lib/task-card.ps1 (area:* wildcard); docs/roles/worker.md's queue-entry table (filing rule, not a script)"
+      ]
+    },
+    {
+      "label": "owner-hold",
+      "purpose": "The owner asked to hold this task until their word (e.g. 'not worth doing now'). The PM sets it when recording such a decision; queue promotion from the backlog skips it. TO LIFT: the PM removes the label on the owner's word.",
+      "readBy": [
+        "no reader since the old loop was deleted (tag anwisa-2.x-final)"
+      ]
+    },
+    {
+      "label": "probe:sortie",
+      "purpose": "Legacy active label of the old Sortie probe. Server execution was retired; retain the queue/merge guards for any old labelled issues until the legacy factory loop is retired.",
+      "renameTo": "probe:anwisa",
+      "readBy": [
+        "scripts/lib/queue-eligibility.ps1 ($script:QueueExceptionLabels)"
+      ]
+    },
+    {
+      "label": "probe:sortie-review",
+      "purpose": "Legacy handoff label of the old Sortie probe. No producer since server execution was retired; retain the old queue/merge guards for existing issues.",
+      "renameTo": "probe:anwisa-review",
+      "readBy": [
+        "scripts/lib/queue-eligibility.ps1 ($script:QueueExceptionLabels)"
+      ]
+    },
+    {
+      "label": "probe:sortie-done",
+      "purpose": "Legacy terminal label of the old Sortie probe. No producer since server execution was retired; retained as a queue exclusion for historical issues.",
+      "renameTo": "probe:anwisa-done",
+      "readBy": [
+        "scripts/lib/queue-eligibility.ps1 ($script:QueueExceptionLabels)"
+      ]
+    },
+    {
+      "label": "needs-owner",
+      "purpose": "RETIRED: no agent, script or role sets it; the meaning 'waits for the owner' is gone. The readers below only report a stale label and go with a follow-up gate-removal.",
+      "readBy": []
+    },
+    {
+      "label": "needs-judgment:watchdog-flag",
+      "purpose": "A watchdog or audit finding sent to the judge session; the repo-protection-audit-check.ps1 put it on the tracking issue instead of the retired needs-owner. (Historical reference: tag anwisa-2.x-final.)",
+      "readBy": [
+        "scripts/judgment-route.ps1 (Queue, via Get-JudgmentReasonCodes) (Historical reference: tag anwisa-2.x-final.)"
+      ]
+    },
+    {
+      "label": "needs-judgment",
+      "purpose": "A design/construction decision (tier 3) that only an Opus witness resolves - never the whole task. Requires a 'check: <check> = <N>' line in the issue body naming the check and its number the witness's verdict must answer; missing it is a triage hole, not a judgment-split-eligible task.",
+      "readBy": []
+    },
+    {
+      "label": "factory-incident",
+      "purpose": "A failure the factory loop found in itself; one issue per signature reasonCode|script|step, repeats become comments.",
+      "readBy": [
+        "no reader since the old loop was deleted (tag anwisa-2.x-final)"
+      ]
+    },
+    {
+      "label": "digest",
+      "purpose": "Historically marked the one shared shift-digest issue per day (docs/roles/dispatcher.md's Digest step, docs/process/shift-digest.md). Formerly applied and read manually by the dispatcher role via ad hoc 'gh issue list --label digest' calls, not by any check script. (Historical: tag anwisa-2.x-final.)",
+      "readBy": [
+        "manual - docs/roles/dispatcher.md (Digest step), docs/process/shift-digest.md (Historical: tag anwisa-2.x-final.)"
+      ]
+    },
+    {
+      "label": "journal",
+      "purpose": "Marks a permanently-open comment-receiver issue for a recurring job (example: the windows-verify-daily.ps1 sink issue) - by construction it never reaches a done state, so it never carries status:next/status:backlog or a status:backlog exception. Created after that sink issue cost two workers a claim cycle each with nothing to implement. scripts/verify-frequency-audit.ps1 finds its audit issue and the local verify journal by this label and an exact title, and opens the audit issue with it; other journals are applied and read manually. (Historical reference: tag anwisa-2.x-final.)",
+      "readBy": [
+        "scripts/verify-frequency-audit.ps1",
+        "manual - docs/roles/worker.md (Journal-sink issues)"
+      ]
+    },
+    {
+      "label": "no-issue",
+      "purpose": "PR intentionally has no linked issue (typo fix, urgent revert) - exempts linked-issue-check.ps1.",
+      "readBy": [
+        "scripts/linked-issue-check.ps1"
+      ]
+    },
+    {
+      "label": "no-roadmap",
+      "purpose": "Legacy milestone exemption of the PM card check, only for issues created before 2026-11-04T00:00:00Z. Never add this label to a new issue; inherit an open source milestone.",
+      "readBy": [
+        "scripts/lib/issue-body-requirements.ps1"
+      ]
+    },
+    {
+      "label": "overlap-ok",
+      "purpose": "Explained, intentional file overlap with another open PR - exempts pr-overlap-gate.ps1, but only together with an 'overlap-ok: <reason>' body line.",
+      "readBy": [
+        "scripts/pr-overlap-gate.ps1"
+      ]
+    },
+    {
+      "label": "priority:expedite",
+      "purpose": "Put this task/PR through the conveyor ahead of the queue: its verify runs on the reserved 'expedite' runner. Only with the owner's consent or an owner request for immediate priority, with a link to it in a comment; an agent never sets it on its own. Removed on merge/close.",
+      "readBy": [
+        ".github/workflows/verify.yml",
+        ".github/workflows/expedite.yml",
+        "scripts/expedite.ps1",
+        "scripts/lib/expedite.ps1"
+      ]
+    },
+    {
+      "label": "debt:accepted",
+      "purpose": "Accepted debt: a gate defect that does not pass its own acceptance criterion, deliberately not occupying the active queue - a status:backlog exception (docs/roles/worker.md's Exceptions list).",
+      "readBy": []
+    },
+    {
+      "label": "waiting",
+      "purpose": "A status:backlog task that returns to status:next by itself: its body or a comment carries `wait-until: <UTC time>` or `wait-for: <check command>`; the factory loop checks it every pass.",
+      "targetRepo": true,
+      "readBy": []
+    },
+    {
+      "label": "found-by:owner",
+      "purpose": "A defect the owner saw before a gate, reviewer or agent did.",
+      "readBy": [
+        "scripts/anwisa/mac/trust-report.py"
+      ]
+    },
+    {
+      "label": "found-by:agent",
+      "purpose": "A defect an implementer, reviewer or PM agent session found while working, before the owner saw it.",
+      "readBy": [
+        "scripts/anwisa/mac/trust-report.py"
+      ]
+    },
+    {
+      "label": "found-by:audit",
+      "purpose": "A finding filed by an automatic check without a person identifying it.",
+      "readBy": [
+        "scripts/anwisa/mac/trust-report.py",
+        "scripts/verify-profile.ps1"
+      ]
+    },
+    {
+      "label": "improvement",
+      "targetRepo": true,
+      "purpose": "An improvement task that carries a forecast before merge (indicator, expected change, minimum observations, check date - .github/ISSUE_TEMPLATE/improvement.yml). The daily effect verdict reads only these.",
+      "readBy": [
+        "scripts/effect-verdict.ps1 (name in scripts/effect-verdict-config.json) (Historical reference: tag anwisa-2.x-final.)"
+      ]
+    },
+    {
+      "label": "wave:0",
+      "targetRepo": true,
+      "purpose": "Conveyor blockers and factory incidents: worked before every other wave (next-tasks.ps1 ordering). Queue order only: it neither gives the 'expedite' runner nor preempts CI and never becomes priority:expedite. (Historical reference: tag anwisa-2.x-final.)",
+      "readBy": [
+        "scripts/daily-red-to-issue.ps1"
+      ]
+    },
+    {
+      "label": "main-red",
+      "targetRepo": true,
+      "purpose": "The task that fixes a red main: scripts/daily-red-to-issue.ps1 -Kind main sets it with wave:0 when it files the task. While the last finished main check of a repo (factoryLoop.repos[].mainCheck) is red, the factory loop launches a worker only on a task with this label; the line restarts by itself on the first green finished run. Sortie dispatches it first (priority_labels in scripts/anwisa/mac/WORKFLOW.md).",
+      "readBy": [
+        "scripts/daily-red-to-issue.ps1",
+        "scripts/anwisa/mac/WORKFLOW.md"
+      ]
+    },
+    {
+      "label": "wave:3",
+      "purpose": "Tooling/CI defects - docs/roles/worker.md's queue-entry table maps area:tooling (and, by the same table's own wording, area:ci) here. Created because defect-triage-check.ps1 requires SOME wave:* label on every open type:defect issue after a 2-hour grace period, and until this label existed no anwisa issue could ever satisfy that - every open type:defect issue was a silent, permanent finding of the check's own advisory log. (Historical reference: tag anwisa-2.x-final.)",
+      "readBy": [
+        "scripts/defect-triage-check.ps1 (wave:* prefix match, any concrete value satisfies it) (Historical reference: tag anwisa-2.x-final.)"
+      ]
+    },
+    {
+      "label": "wave:5",
+      "purpose": "Architecture and documentation defects - docs/roles/worker.md's queue-entry table maps both area:architecture and area:docs here. Created for the same reason as wave:3 above.",
+      "readBy": [
+        "scripts/defect-triage-check.ps1 (wave:* prefix match, any concrete value satisfies it) (Historical reference: tag anwisa-2.x-final.)"
+      ]
+    }
+  ],
+  "families": [
+    {
+      "_comment": "A gate can depend on a colon-prefix family existing WITHOUT ever naming a concrete member as a literal - scripts/defect-triage-check.ps1 requires some wave:* label via `-match '^wave:'`, not a quoted 'wave:N' string, so the 'labels[]' scan (which only sees literal tokens) cannot see this dependency at all. This is the second failure shape (confirmed 2026-08-27): a pattern-required family with zero real members is an UNCLEARABLE REQUIRED FLAG (defect-triage-check.ps1 flagged every open type:defect issue, forever, with nothing able to satisfy it), the mirror image of the undeclared-exemption-label shape (no-issue/overlap-ok) 'labels[]' already covers. requiredNonEmpty:true asks scripts/label-dictionary-check.ps1 to additionally confirm at least one real repo label starts with 'prefix:' - not that every conceivable value exists, only that the pattern match a gate performs can ever succeed. (Historical reference: tag anwisa-2.x-final.)",
+      "prefix": "wave",
+      "requiredNonEmpty": true,
+      "purpose": "Priority queue for type:defect issues (docs/roles/worker.md's queue-entry table); at least one concrete wave:N must exist or the check below can never be satisfied.",
+      "readBy": [
+        "scripts/defect-triage-check.ps1 (-match '^wave:', any concrete value satisfies it) (Historical reference: tag anwisa-2.x-final.)"
+      ]
+    },
+    {
+      "prefix": "needs-judgment",
+      "requiredNonEmpty": false,
+      "purpose": "Routing family of the factory loop: needs-judgment:<reasonCode> marks an item a short judge session resolves; codes are the fixed table in scripts/lib/judgment-route.ps1. Distinct from the bare needs-judgment label (the Opus-witness label). Members are created on first use by scripts/judgment-route.ps1. (Historical reference: tag anwisa-2.x-final.)",
+      "readBy": [
+        "scripts/judgment-route.ps1 (Queue/Due/Brief) (Historical reference: tag anwisa-2.x-final.)"
+      ]
+    },
+    {
+      "prefix": "status",
+      "requiredNonEmpty": true,
+      "purpose": "Issue/PR lifecycle state, read as a family in a few places (e.g. scripts/lib/queue-eligibility.ps1's held-label check spans two concrete status:* values) though most callers name exact values.",
+      "readBy": [
+        "scripts/lib/queue-eligibility.ps1",
+        "scripts/lib/triage.ps1"
+      ]
+    },
+    {
+      "prefix": "type",
+      "requiredNonEmpty": true,
+      "purpose": "Exactly one of type:process/type:defect/type:task selects a branch prefix (scripts/lib/branch-name.ps1) - the family must have members or no branch can ever be computed.",
+      "readBy": [
+        "scripts/lib/branch-name.ps1"
+      ]
+    },
+    {
+      "prefix": "area",
+      "requiredNonEmpty": true,
+      "purpose": "Product/component area, matched generically via area:* (scripts/lib/task-card.ps1) - not itself gate-blocking if empty, unlike wave/type/status above, but a family with zero members would be a silent process regression worth the same guard.",
+      "readBy": [
+        "scripts/lib/task-card.ps1 (area:* wildcard)"
+      ]
+    },
+    {
+      "prefix": "lane",
+      "requiredNonEmpty": false,
+      "purpose": "Machine-pin lanes, matched generically via lane:* by the old queue-head selection (deleted, tag anwisa-2.x-final; it skipped any lane:*-labeled issue) - deliberately allowed to have ZERO real members: both labels this project ever named under this prefix (lane:mac, lane:research) are retired (see excluded[] below), and no gate REQUIRES a lane:* label to exist, only skips one if present. requiredNonEmpty:false here is not an oversight, it is the AC-5 finding itself encoded as data: this family is optional by design, and creating a member 'to be safe' would revive a closed decision.",
+      "readBy": [
+        "no reader since the old loop was deleted (tag anwisa-2.x-final)"
+      ]
+    }
+  ],
+  "excluded": [
+    {
+      "label": "blocked",
+      "reason": "Removed from active use (rule: blocking is set only through the blocked-by relation, never through a label). Blocking now lives ONLY in the native GitHub blocked-by relation (`gh issue edit <N> --add-blocked-by <M>`) - the same 'one fact, one place' principle already applied to `v:*` labels. scripts/next-tasks.ps1 computes eligibility from that relation's live state (scripts/lib/queue-eligibility.ps1); scripts/blocked-triage-check.ps1 now scans by relation presence, not by this label; scripts/defect-triage-check.ps1 no longer accepts it as a status:backlog exception. Creating this label to APPLY IT to an issue again would put blocking back into two places, same shape as lane:mac/lane:research below - that is what this exclusion still guards against, via condition (a) above (any code reference to 'blocked' fails outright). The GitHub label itself is deleted, so no `repoLabelRetained` opt-out applies."
+    },
+    {
+      "label": "lane:mac",
+      "reason": "Closed: no second machine will be added - not a valid exception for a NEW issue, though it stays on issues already closed under it for findability. scripts/defect-triage-check.ps1's ExceptionLabels array still listed it as a live exception until it was removed (mirroring the earlier removal of lane:research below) - creating the label now would re-grant, in the tracker, a decision the owner already withdrew. (Historical reference: tag anwisa-2.x-final.)"
+    },
+    {
+      "label": "lane:research",
+      "reason": "Removed from the exception list 2026-08-15: named a lane with no machine pinned to it, so a research issue's status:backlog read as a deliberate exception while the queue silently stalled underneath it. Already absent from anwisa's own live code (scripts/defect-triage-check.ps1's own header documents that removal); only present in historical comments, never as a literal a script reads. (Historical reference: tag anwisa-2.x-final.)"
+    },
+    {
+      "label": "type:docs",
+      "reason": "Never a real label in this repository. scripts/lib/branch-name.ps1's own header states this explicitly: no type:docs/type:test label exists, so no docs/ branch prefix is invented for a label that is not real. The initial repro grep counted this as one of '19 referenced labels' by matching raw comment text, not code that reads it - a false positive this dictionary's quote-scoped extraction (see label-dictionary-check.ps1's header) does not repeat."
+    },
+    {
+      "label": "type:test",
+      "reason": "Same as type:docs immediately above - never real, mentioned only to say so."
+    },
+    {
+      "label": "area:game",
+      "reason": "Product-specific (game code and mechanics) - AGENTS.md states this repository 'deliberately carries no product or domain context'. anwisa's own tracker has never needed this category (all of its type:defect issues to date are area:tooling/area:ci/area:architecture); a target project that needs a product area owns that label in its own tracker. docs/roles/worker.md's queue-entry table used to name it for a future N-target-project world; a later change removed that dead row - the table now lists only labels that exist - so this exclusion is the sole remaining place that says why the label itself must not be created: provisioning for a hypothetical use is the shape this harness rejects (no configuration file added for a future need)."
+    },
+    {
+      "label": "cluster:dark-factory",
+      "reason": "An external bookkeeping label that does not describe anything inside anwisa. The original repro regex included a bare 'cluster' prefix candidate; it matches nothing anywhere in anwisa's scripts or workflows - a documented non-finding, not a missed label."
+    }
+  ]
+}

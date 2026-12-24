@@ -1,0 +1,1 @@
+{"env":{"DOTNET_MultiCoreJitMinNumCpus":"ffffffff","COMPlus_MultiCoreJitMinNumCpus":"ffffffff"},"permissions":{"additionalDirectories":@ADDITIONAL_DIRECTORIES_JSON@},"hooks":{"PreToolUse":[{"matcher":"Bash|PowerShell","hooks":[{"type":"command","command":"/usr/bin/python3 -I @DIR@/focus-guard.py"},{"type":"command","command":"/usr/bin/python3 -I @DIR@/process-stop-guard.py"}]}]}}

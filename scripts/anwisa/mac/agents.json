@@ -1,0 +1,12 @@
+{
+  "models": {"codex": "gpt-6.1-sol", "claude-code": "claude-opus-5-5"},
+  "effort": "high",
+  "fallback_model": null,
+  "rules": {
+    "implement": {"agent": "claude-code"},
+    "review": {"agent": "codex"},
+    "decide": {"agent": "codex"},
+    "audit": {"agent": "codex"}
+  },
+  "audit_enabled": false
+}

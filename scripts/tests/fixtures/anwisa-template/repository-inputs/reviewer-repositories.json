@@ -1,0 +1,26 @@
+{
+  "18883843615cc08978cc68f51fcfad3866f4236be332c162cd9c4d2488d2af9c": {
+    "appRequired": true,
+    "policy": true,
+    "ci": "manifest",
+    "canon": "supplier"
+  },
+  "b5781d52c658a8b5a68226eeb4e06e47dc2b56a0a97eace449e9d104c7322171": {
+    "appRequired": true
+  },
+  "1c9078f8117d50a98009b26722a8eed51447bdad232ecffb173c95c601f59f2d": {
+    "appRequired": true,
+    "pairedCutover": true,
+    "policy": true,
+    "ci": "protection",
+    "requiresGate": "arch-content-pure",
+    "canon": "project"
+  },
+  "c6ca92b84214fca864743928a44542c9d43ee4889529782b82a1d77409ec62bd": {
+    "appRequired": true,
+    "pairedCutover": true,
+    "policy": true,
+    "ci": "protection",
+    "canon": "project"
+  }
+}

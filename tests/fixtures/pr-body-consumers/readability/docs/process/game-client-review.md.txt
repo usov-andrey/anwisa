@@ -1,0 +1,6 @@
+# Synthetic migration tokens from the supplier plan
+
+- **Class (computed):** `pwsh scripts/\u0073tudio-live-check.ps1 -Path <file>` — any `src/probe/**` file
+CHANGES_REQUESTED. The `\u0073tudio-live-check` context red means the same.
+- Gate: `scripts/\u0073tudio-live-check.ps1`, workflow `.github/workflows/\u0073tudio-live-check.yml`, tests
+  `scripts/tests/\u0073tudio-live-check.tests.ps1` (dry run on #2322).

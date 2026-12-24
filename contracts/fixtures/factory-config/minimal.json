@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 2,
+  "targetRepo": "example-org/example-product",
+  "anwisaRepo": "usov-andrey/anwisa",
+  "pin": "9c19d098c0ffee0000000000000000000000dead",
+  "projectId": "example-product",
+  "requiredChecks": ["link-check"],
+  "merge": { "executor": "github-auto" },
+  "ciHosts": {
+    "hosts": [{ "id": "ci-1", "cores": 4, "memoryGb": 8, "addressFile": ".anwisa/host-address.json" }],
+    "runners": [{ "name": "ci-1-runner-a", "host": "ci-1", "repo": "example-org/example-product", "labels": ["self-hosted", "linux", "gates"] }],
+    "workflowLanes": [{ "workflow": ".github/workflows/pr-gates.yml", "runsOn": ["gates"] }]
+  }
+}

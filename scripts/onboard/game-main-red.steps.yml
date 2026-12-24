@@ -1,0 +1,62 @@
+      # anwisa game main-red v1: same-SHA retry, then shared fingerprint intake.
+      - name: read supplier pin
+        id: main-red-pin
+        if: ${{ !cancelled() && steps.game-verify.outcome == 'failure' }}
+        run: echo "sha=$(jq -er '.pin' .anwisa/factory.json)" >> "$GITHUB_OUTPUT"
+      - name: checkout main-red supplier at pin
+        if: ${{ !cancelled() && steps.game-verify.outcome == 'failure' }}
+        uses: actions/checkout@v5
+        with:
+          repository: @@SUPPLIER@@
+          ref: ${{ steps.main-red-pin.outputs.sha }}
+          token: ${{ secrets.@@SECRET@@ }}
+          path: .anwisa/checkout
+          persist-credentials: false
+      - name: plan same-SHA retry
+        id: main-red-plan
+        if: ${{ !cancelled() && steps.game-verify.outcome == 'failure' }}
+        run: pwsh -NoProfile -File .anwisa/checkout/scripts/main-fast-recheck.ps1 -Action Decide -LogPath "$RUNNER_TEMP/game-verify-main.log" -ExitFile "$RUNNER_TEMP/game-verify-main.exit"
+      - name: retry failed game tests on the same SHA
+        id: main-red-retry
+        if: ${{ !cancelled() && steps.game-verify.outcome == 'failure' && steps.main-red-plan.outputs.files != '' }}
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          RETRY_FILES: ${{ steps.main-red-plan.outputs.files }}
+        shell: pwsh
+        run: |
+          # Both names: the game's own runner may still read the pre-3.1 ones.
+          . .anwisa/checkout/scripts/lib/legacy-env.ps1
+          Set-AnwisaEnv -Name ANWISA_TESTS_MAX_PARALLEL -Value '2'
+          Set-AnwisaEnv -Name ANWISA_VERIFY_ONLY_FILES -Value (($env:RETRY_FILES -split ',') -join "`n")
+          & pwsh -NoProfile -File scripts/tests/run-tests.ps1
+          exit $LASTEXITCODE
+      - name: file red main in Sortie
+        if: ${{ !cancelled() && steps.game-verify.outcome == 'failure' && steps.main-red-retry.outcome != 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          pwsh -NoProfile -File .anwisa/checkout/scripts/daily-red-to-issue.ps1
+          -Kind main -QueueLabel anwisa:sortie
+          -LogPath "$RUNNER_TEMP/game-verify-main.log"
+          -Repo "${{ github.repository }}" -HeadSha "${{ github.sha }}"
+          -RunUrl "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+      - name: file flaky game tests
+        # anwisa game flaky-test v1: a file green only on the retry is a task, never a silent green.
+        # A failed filing is a warning; the verdict below reads only the two verify outcomes.
+        if: ${{ !cancelled() && steps.main-red-retry.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLAKY_FILES: ${{ steps.main-red-plan.outputs.files }}
+        run: >-
+          pwsh -NoProfile -File .anwisa/checkout/scripts/non-code-findings-to-issue.ps1
+          -Flaky "$FLAKY_FILES" -Repo "${{ github.repository }}"
+          -RunUrl "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          || echo "::warning::flaky-test task not filed; the main verdict is unchanged"
+      - name: game main verdict after retry
+        if: ${{ always() && (@@RUN@@) }}
+        env:
+          FIRST: ${{ steps.game-verify.outcome }}
+          RETRY: ${{ steps.main-red-retry.outcome }}
+        run: test "$FIRST" = success || test "$RETRY" = success

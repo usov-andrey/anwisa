@@ -1,0 +1,394 @@
+{
+  "description": "Configuration of scripts/publish-scan.ps1, the tree scanner that ADR-014 keeps as the public-tree gate (3.1 O5). allowedNetworks: IPv4 addresses or CIDRs that are not findings. scanAllowlist: token patterns the entropy pass ignores. markerExceptions: a marker accepted in one path (and, with value, only that literal). Moved here from the deleted mirror manifest. privateRepositoryHashes: SHA-256 (hex, of the lower-case owner/name) of private repositories whose slug may appear only under a Markdown History heading; hashes keep the names out of the public config. homePathPlaceholders: user names after /Users/, /home/ or <drive>:\\\\Users\\\\ that are examples, not people. textRules: named regular expressions for publication text, checked per match against markerExceptions. For rules with hashMatch, the exception value is the lowercase SHA-256 hex digest of the exact UTF-8 match. The owner-login rule skips the public repository's own slug, with or without .git, in every path; a bare login and a longer slug are still findings. The cyrillic-text ranges match the language gate. This file is the rule set: the scanner does not scan it.",
+  "textRules": [
+    {
+      "name": "owner-login",
+      "hashMatch": true,
+      "pattern": "(?i)(?<![a-z0-9-])(?:andusov|usov-andrey(?!/anwisa(?:\\.git)?\\.?(?![a-z0-9_.-])))(?![a-z0-9-])"
+    },
+    {
+      "name": "cyrillic-text",
+      "pattern": "[\\u0400-\\u052F\\u1C80-\\u1C8F\\u1D2B\\u1D78\\u2DE0-\\u2DFF\\uA640-\\uA69F\\uFE2E\\uFE2F]|\\uD838[\\uDC30-\\uDC8F]"
+    },
+    {
+      "name": "owner-quote",
+      "pattern": "(?ix)\\bowner(?:[^\\S\\r\\n]+said\\b|,[^\\S\\r\\n]*(?:\\d{1,4}[./-]\\d{1,2}(?:[./-]\\d{2,4})?|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)[\\t ]+\\d{1,2}(?:,?[\\t ]+\\d{2,4})?)\\b)"
+    },
+    {
+      "name": "platform-term",
+      "pattern": "(?i)studio|r[o]blox"
+    }
+  ],
+  "allowedNetworks": [
+    "127.0.0.0/8",
+    "203.0.113.0/24",
+    "198.51.100.0/24",
+    "192.0.2.0/24",
+    "10.0.0.0/8",
+    "192.168.0.0/16",
+    "0.0.0.0",
+    "255.255.255.255"
+  ],
+  "scanAllowlist": [
+    {
+      "pattern": "\\b[0-9a-fA-F]{40}\\b",
+      "reason": "Git commit SHA-1 digests in markdown documentation and test fixtures"
+    },
+    {
+      "pattern": "\\b[0-9a-fA-F]{64}\\b",
+      "reason": "SHA-256 digests in mutation-proof, gate fingerprints, or test fixtures"
+    }
+  ],
+  "privateRepositoryHashes": [
+    "39c629dfc4cb6c5de1fa3e7a41404f7ae6a0cc2652aa95b7dac69ef2ab268682",
+    "9751cc97cd53ce138d6f138582e04895f9add7023baf3908fc6cce19bb23cd25",
+    "b490187343fc3d024409967dbb92ff2ff1a59e75e20cf10e49fb1d7a5a97c73c",
+    "7a898556351c90c2d9ed6c48a131724ac7044700f1c74daa94a465e694b33d39",
+    "d72c9687b80f7a6d51d4760792901cddb68f66fac846c09f078430e4866b8edb",
+    "4f63c565629804388b9c89c3c45ff922919489029ceb4a1aab2d7b73a2536fc7",
+    "7eaa7868d6712e3d8058307468fb4cc7e1120c2f9a7029142ffbf1061ad50791",
+    "8ebcbd7aa9a1adfd5425274895d7cc71e5c75dcad49ba11322da16edae6bd61f",
+    "1cc759eed9ff8a0b0a1e63dd567704942b331973f0db9a4a1ef7cb51475c92b0",
+    "44424614f698c0f6ba8973cd2e0cc47cf12824b6a1bb787ee6bcd556980d1a4e"
+  ],
+  "homePathPlaceholders": [
+    "user",
+    "username",
+    "you",
+    "me",
+    "runner",
+    "example",
+    "name"
+  ],
+  "markerExceptions": [
+    {
+      "pattern": "hostname",
+      "path": "scripts/anwisa/mac/README.md",
+      "value": "settings.local",
+      "reason": "Claude workspace settings.local.json is a required filename, not a hostname"
+    },
+    {
+      "pattern": "hostname",
+      "path": "scripts/anwisa/mac/hooks/after_create.sh",
+      "value": "settings.local",
+      "reason": "Claude workspace settings.local.json is a required filename, not a hostname"
+    },
+    {
+      "pattern": "hostname",
+      "path": "scripts/anwisa/mac/hooks/before_run.sh",
+      "value": "settings.local",
+      "reason": "Claude workspace settings.local.json is a required filename, not a hostname"
+    },
+    {
+      "pattern": "hostname",
+      "path": "scripts/anwisa/mac/process-stop-guard.py",
+      "value": "settings.local",
+      "reason": "Claude workspace settings.local.json is a required filename, not a hostname"
+    },
+    {
+      "pattern": "hostname",
+      "path": "scripts/tests/fixtures/anwisa-template/test_install_drift.py",
+      "value": "settings.local",
+      "reason": "Claude workspace settings.local.json is a required filename, not a hostname"
+    },
+    {
+      "pattern": "hostname",
+      "path": "scripts/tests/fixtures/anwisa-template/test_template.py",
+      "value": "settings.local",
+      "reason": "Claude workspace settings.local.json is a required filename, not a hostname"
+    },
+    {
+      "pattern": "GH_TOKEN=",
+      "path": "scripts/publish-scan.ps1",
+      "reason": "The scanner lists the marker strings it hunts for; its own source is not a leak"
+    },
+    {
+      "pattern": "Authorization: Bearer",
+      "path": "scripts/publish-scan.ps1",
+      "reason": "The scanner lists the marker strings it hunts for; its own source is not a leak"
+    },
+    {
+      "pattern": "ssh root@",
+      "path": "scripts/publish-scan.ps1",
+      "reason": "The scanner lists the marker strings it hunts for; its own source is not a leak"
+    },
+    {
+      "pattern": "id_rsa key",
+      "path": "scripts/publish-scan.ps1",
+      "reason": "The scanner lists the marker strings it hunts for; its own source is not a leak"
+    },
+    {
+      "pattern": "GH_TOKEN=",
+      "path": "scripts/tests/publish-scan.tests.ps1",
+      "reason": "Fixture proving the GH_TOKEN marker is detected; the token value is fake"
+    },
+    {
+      "pattern": ".pem private key",
+      "path": "scripts/tests/publish-app-check-run.tests.ps1",
+      "reason": "Fixture writes a throwaway RSA test key to a temp path literally named 'fake-app-key.pem' to round-trip Import-GitHubAppPrivateKey; no real key material is committed, the scanner's filename-shaped marker just fires on the fixture's own path string"
+    },
+    {
+      "pattern": "OPENSSH PRIVATE KEY",
+      "path": "scripts/tests/publish-scan.tests.ps1",
+      "reason": "Fixture proving the private-key marker is detected; no key material present"
+    },
+    {
+      "pattern": "ipv4",
+      "path": "scripts/tests/publish-scan.tests.ps1",
+      "value": "198.18.0.1",
+      "reason": "RFC 2544 benchmarking address, never routed. Value-scoped on purpose: any OTHER address in this fixture file is still a finding"
+    },
+    {
+      "pattern": "ipv4",
+      "path": "scripts/tests/publish-scan.tests.ps1",
+      "value": "198.18.0.2",
+      "reason": "Second RFC 2544 address, used to prove a value-scoped exception does not cover the rest of the file"
+    },
+    {
+      "pattern": "hostname",
+      "path": "scripts/tests/publish-scan.tests.ps1",
+      "value": "internal-box.example.ru",
+      "reason": "Fixture proving the .ru suffix rule fires; host lives under the reserved example.* domain"
+    },
+    {
+      "pattern": "hostname",
+      "path": "scripts/lib/triage.ps1",
+      "value": "factory-loop.local",
+      "reason": "Reads the untracked state file .state/factory-loop.local.json; a filename, not a host"
+    },
+    {
+      "pattern": "hostname",
+      "path": "scripts/tests/issue-intake.tests.ps1",
+      "value": "factory-loop.local",
+      "reason": "Fixture writes the state file .state/factory-loop.local.json; a filename, not a host"
+    },
+    {
+      "pattern": "hostname",
+      "path": "scripts/gates.json",
+      "value": "factory-loop.local",
+      "reason": "Names the untracked state file .state/factory-loop.local.json; a filename, not a host"
+    },
+    {
+      "pattern": "Authorization: Bearer",
+      "path": "scripts/tests/secret-redact.tests.ps1",
+      "reason": "Fixture proving the redactor masks a bearer header; the token is fake"
+    },
+    {
+      "pattern": "email",
+      "path": "scripts/tests/publish-scan.tests.ps1",
+      "value": "personal_user@gmail.com",
+      "reason": "Fixture proving the personal-email rule fires; address is invented"
+    },
+    {
+      "pattern": "GH_TOKEN=",
+      "path": "scripts/tests/gh-reviewer*.tests.ps1",
+      "reason": "Mock secret tokens in reviewer test fixtures"
+    },
+    {
+      "pattern": "GH_TOKEN=",
+      "path": "scripts/tests/fixtures/anwisa-template/test_reviewer_app.py",
+      "reason": "Fake legacy reviewer.env written by the supplier reviewer template test; the token value is invented"
+    },
+    {
+      "pattern": "GH_TOKEN=",
+      "path": "scripts/gh-reviewer.ps1",
+      "reason": "Error messages referencing expected config format"
+    },
+    {
+      "pattern": "agent-secrets",
+      "path": ".claude/settings.json",
+      "reason": "Claude Code deny list rule path"
+    },
+    {
+      "pattern": "agent-secrets",
+      "path": "docs/process/*.md",
+      "reason": "Process architecture documentation mentioning external agent-secrets directory"
+    },
+    {
+      "pattern": "agent-secrets",
+      "path": "scripts/*.ps1",
+      "reason": "Operational harness scripts referencing external agent-secrets directory path"
+    },
+    {
+      "pattern": "agent-secrets",
+      "path": "scripts/lib/*.ps1",
+      "reason": "Harness path helper referencing external agent-secrets directory path"
+    },
+    {
+      "pattern": "agent-secrets",
+      "path": "scripts/tests/*.tests.ps1",
+      "reason": "Test fixtures verifying external agent-secrets path resolution"
+    },
+    {
+      "pattern": "GH_TOKEN=",
+      "path": "scripts/anwisa/mac/check-extra.sh",
+      "reason": "The read-only WIP command receives the token from gh auth token through its child environment; the source contains no token value."
+    },
+    {
+      "pattern": "GH_TOKEN=",
+      "path": "scripts/anwisa/mac/start-sortie.sh",
+      "reason": "The Mac Sortie template passes the token from the environment (`gh auth token` or SORTIE_GH_TOKEN) into a child process; no token value is written in the file"
+    },
+    {
+      "pattern": "GH_TOKEN=",
+      "path": "scripts/anwisa/mac/hooks/reaction-triage.sh",
+      "reason": "The Mac Sortie template passes the token from the environment (`gh auth token` or SORTIE_GH_TOKEN) into a child process; no token value is written in the file"
+    },
+    {
+      "pattern": "agent-secrets",
+      "path": "docs/SECRETS.md",
+      "reason": "The generic secrets note names the per-user secrets directory; it holds no secret"
+    },
+    {
+      "pattern": "GH_TOKEN=",
+      "path": "docs/SECRETS.md",
+      "reason": "The generic secrets note shows the reviewer.env line format `GH_TOKEN=<token>`; no token value"
+    },
+    {
+      "pattern": "ipv4",
+      "path": "scripts/tests/publish-scan.tests.ps1",
+      "value": "198.18.7.7",
+      "reason": "Planted literal that proves the rule fires; value-scoped, so any other literal of the class in this file is still a finding"
+    },
+    {
+      "pattern": "email",
+      "path": "scripts/tests/publish-scan.tests.ps1",
+      "value": "jane.doe@mail.example.org",
+      "reason": "Planted literal that proves the rule fires; value-scoped, so any other literal of the class in this file is still a finding"
+    },
+    {
+      "pattern": "home-path",
+      "path": "scripts/tests/publish-scan.tests.ps1",
+      "value": "/Users/someone",
+      "reason": "Planted literal that proves the rule fires; value-scoped, so any other literal of the class in this file is still a finding"
+    },
+    {
+      "pattern": "home-path",
+      "path": "scripts/tests/publish-scan.tests.ps1",
+      "value": "/home/someone",
+      "reason": "Planted literal that proves the rule fires; value-scoped, so any other literal of the class in this file is still a finding"
+    },
+    {
+      "pattern": "home-path",
+      "path": "scripts/tests/publish-scan.tests.ps1",
+      "value": "C:\\Users\\someone",
+      "reason": "Planted literal that proves the rule fires; value-scoped, so any other literal of the class in this file is still a finding"
+    },
+    {
+      "pattern": "home-path",
+      "path": "scripts/tests/publish-scan.tests.ps1",
+      "value": "C:/Users/someone",
+      "reason": "Planted literal that proves the rule fires; value-scoped, so any other literal of the class in this file is still a finding"
+    },
+    {
+      "pattern": "owner-path",
+      "path": "scripts/tests/publish-scan.tests.ps1",
+      "value": "D:\\SD",
+      "reason": "Planted literal that proves the rule fires; value-scoped, so any other literal of the class in this file is still a finding"
+    },
+    {
+      "pattern": "owner-path",
+      "path": "scripts/tests/publish-scan.tests.ps1",
+      "value": "D:/SD",
+      "reason": "Planted literal that proves the rule fires; value-scoped, so any other literal of the class in this file is still a finding"
+    },
+    {
+      "pattern": "owner-path",
+      "path": "scripts/tests/publish-scan.tests.ps1",
+      "value": "C:\\\\SD",
+      "reason": "Planted literal that proves the rule fires; value-scoped, so any other literal of the class in this file is still a finding"
+    },
+    {
+      "pattern": ".pem private key",
+      "path": "docs/process/implementer-app-form.md",
+      "reason": "The registration form moves a downloaded App key into the external secrets directory; only filenames are documented."
+    },
+    {
+      "pattern": ".pem private key",
+      "path": "scripts/tests/fixtures/anwisa-template/test_app_token.py",
+      "reason": "The fixture generates throwaway RSA keys in temporary directories to test real signing; no real key material is committed."
+    },
+    {
+      "pattern": "GH_TOKEN=",
+      "path": "scripts/anwisa/mac/app-token.py",
+      "reason": "The helper assigns a minted token to a child process environment; the source contains no token value."
+    },
+    {
+      "pattern": ".pem private key",
+      "path": "docs/process/reviewer-app-form.md",
+      "reason": "The registration form names the downloaded reviewer key and its external storage path; it contains no key material."
+    },
+    {
+      "pattern": "owner-login",
+      "path": "docs/decisions/ADR-011-client-repos-tracker-vs-code-hosting.md",
+      "value": "c73185ee7e1b33ba2c266255bd52d53f1392ff7dd4e77fdc769e6ba709700ac4",
+      "reason": "Identifies the account holder whose decision is required for irreversible account actions in this ADR."
+    },
+    {
+      "pattern": "owner-quote",
+      "path": "scripts/tests/standalone-docs-check.tests.ps1",
+      "value": "owner said",
+      "reason": "Synthetic quote attribution used to verify the standalone documentation check."
+    },
+    {
+      "pattern": "platform-term",
+      "path": "docs/decisions/ADR-010-studio-concurrency-narrow-serialization.md",
+      "value": "studio",
+      "reason": "Legacy file name in the decision record for external host coordination."
+    },
+    {
+      "pattern": "platform-term",
+      "path": "docs/decisions/ADR-010-studio-concurrency-narrow-serialization.md",
+      "value": "Studio",
+      "reason": "Historical reference to the host tools moved out of the supplier."
+    },
+    {
+      "pattern": "platform-term",
+      "path": "docs/decisions/ADR-013-sortie-execution-layer.md",
+      "value": "studio",
+      "reason": "Link to the existing ADR-010 filename."
+    },
+    {
+      "pattern": "platform-term",
+      "path": "scripts/verify.ps1",
+      "value": "\u0072oblox",
+      "reason": "Existing mandatory platform-name gate identifier and the literal it scans for."
+    },
+    {
+      "pattern": "owner-login",
+      "path": "scripts/tests/publish-scan.tests.ps1",
+      "value": "5fdd2517990961a61b7e567b9c55f9d8305570048a79c4fbbb38bb576bf44d55",
+      "reason": "Planted literal used to test the tracked publication scan."
+    },
+    {
+      "pattern": "owner-login",
+      "path": "scripts/tests/publish-scan.tests.ps1",
+      "value": "33a4540e3da9266b68873f59479a97f5ccae15dd415544d918de2f3653682707",
+      "reason": "Planted literal used to test the tracked publication scan."
+    },
+    {
+      "pattern": "owner-quote",
+      "path": "scripts/tests/publish-scan.tests.ps1",
+      "value": "Owner, 21.11.2099",
+      "reason": "Planted literal used to test the tracked publication scan."
+    },
+    {
+      "pattern": "owner-quote",
+      "path": "scripts/tests/publish-scan.tests.ps1",
+      "value": "Owner, 2099-11-21",
+      "reason": "Planted literal used to test the tracked publication scan."
+    },
+    {
+      "pattern": "owner-quote",
+      "path": "scripts/tests/publish-scan.tests.ps1",
+      "value": "owner said",
+      "reason": "Planted literal used to test the tracked publication scan."
+    },
+    {
+      "pattern": "platform-term",
+      "path": "scripts/tests/publish-scan.tests.ps1",
+      "value": "Studio",
+      "reason": "Planted literal used to test the tracked publication scan."
+    }
+  ]
+}

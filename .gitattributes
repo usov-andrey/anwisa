@@ -1,0 +1,71 @@
+# Git hooks run through sh even on Windows. CRLF in them breaks the shebang
+# ("bad interpreter"), so line endings are pinned hard. .githooks/ has been empty since the local
+# pre-push hook was removed (CI verify is the only required gate), but the rule is kept
+# deliberately: if a hook ever
+# comes back, it must immediately fall under the same CRLF gate, rather than rely on someone
+# remembering to add the line again.
+.githooks/** text eol=lf
+
+# scripts/context-size.ps1 counts the characters of
+# AGENTS.md/CLAUDE.md against the AC-2 ceilings. Without this rule, a working copy that was never
+# checked out again stays LF and passes the gate, while a fresh checkout (CI, a second clone)
+# gets CRLF and fails on a file nobody touched - reproduced in CI run
+# 31174503691 (review 2026-08-07T1840-claude-opus-pr5-review.md, finding B1). context-size.ps1
+# normalizes \r\n when counting anyway, as a second line of defence.
+# GAME.md/PLATFORM.md were pinned here too once: both files are product-specific
+# and left with the target project at the repo split - anwisa carries neither, so
+# there is nothing left here for this rule to guard.
+AGENTS.md      text eol=lf
+CLAUDE.md      text eol=lf
+
+# Same reason as the four files above: this is the fifth in-repo
+# required-reading file context-size.ps1 counts against the pooled 16,000-char ceiling — it
+# has under 100 chars of headroom, so CRLF drift alone could flip the gate.
+.claude/skills/dev-process/SKILL.md text eol=lf
+
+# Same reason again: these role documents are now measured by
+# context-size.ps1 too (worker.md directly; GAME.md/PLATFORM.md/the skill
+# above are pulled in through them, already covered by the pins above).
+docs/roles/worker.md     text eol=lf
+docs/roles/pm.md         text eol=lf
+
+# scripts/worklog-format-check.ps1 measures these files against an
+# 8,000-character ceiling after checkout. Without this rule, a file on Windows
+# (core.autocrlf=true) checks out with CRLF while git stores it LF - one extra byte per line -
+# and a file that fits the ceiling in git can overflow it purely from the checkout, with the
+# LF count shown by `git show`/mac never matching what the gate measured. Confirmed live twice:
+# a worklog (7942->8096 chars) and proposals/2026-08-14-roadmap-v2.md (7994/8000 on the merge
+# result, green on mac). This is belt-and-suspenders with the
+# normalized-length measurement worklog-format-check.ps1 now also does - the
+# gate itself no longer trusts checkout line endings, but forcing LF here keeps every other
+# consumer of these directories (diff, `git show`, editors) consistent with what ships.
+worklogs/**  text eol=lf
+reviews/**   text eol=lf
+proposals/** text eol=lf
+
+# POSIX launchers for the test stand-ins: extensionless files whose first
+# line is `#!/bin/sh`. Same trap as .githooks/** above - a CR at the end of the shebang makes
+# the kernel look for an interpreter named "sh\r" and the launcher dies with "bad interpreter",
+# which on a Windows checkout with core.autocrlf=true is one clone away (a review found
+# these already on disk with CR bytes there). Listed by name rather than by pattern: their
+# `.ps1` twins and `.cmd` wrappers live in the same directory and must NOT be forced to LF.
+#
+# SAME RECURRENCE SHAPE AS THE EXECUTE-BIT BUG: a new extensionless shim added
+# here without a matching line below carries whatever line ending core.autocrlf produces on
+# whichever machine adds it, invisibly, same as the missing +x bit was invisible on Windows
+# until CI actually tried to run the file. scripts/exec-bit-check.ps1 gates the execute bit;
+# nothing gates THIS list staying in sync with the directory's actual contents - noted, not
+# fixed here.
+scripts/tests/helpers/fake-gh-statuses              text eol=lf
+
+# Same CRLF-shebang trap as the launchers above, for lefthook.yml's pre-push job launcher.
+scripts/hooks/lefthook-verify                       text eol=lf
+
+# The LF rule for the VPS shell scripts moved with them to the private ops repository, which
+# keeps it.
+
+# scripts/tests/fixtures/*.sh (baked pre-fix .githooks/pre-push texts) removed with the seven
+# hook regression tests that used them: those tests drove the real hook through a real
+# `git push`, and both the hook and the fixtures are gone. Unlike .githooks/** above, this
+# pattern is not being kept as a guard for something returning - a fixture in that exact
+# pre-removal shape is not expected back, so the pattern is removed rather than kept inert.

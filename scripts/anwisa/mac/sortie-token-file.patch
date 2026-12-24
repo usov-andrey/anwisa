@@ -1,0 +1,161 @@
+diff --git a/internal/scm/github/client.go b/internal/scm/github/client.go
+index b134def..3d91d10 100644
+--- a/internal/scm/github/client.go
++++ b/internal/scm/github/client.go
+@@ -13,13 +13,13 @@
+ 
+ func newGitHubClient(baseURL, token, userAgent string) *httpkit.Client {
+ 	trimmedBaseURL := strings.TrimRight(baseURL, "/")
+-	authorization := "Bearer " + token
++	source := newTokenSource(token)
+ 
+ 	return httpkit.NewClient(httpkit.ClientOptions{
+ 		BaseURL: trimmedBaseURL,
+ 		Timeout: 30 * time.Second,
+ 		Authorize: func(req *http.Request) {
+-			req.Header.Set("Authorization", authorization)
++			req.Header.Set("Authorization", "Bearer "+source.current())
+ 			req.Header.Set("Accept", "application/vnd.github+json")
+ 			req.Header.Set("X-GitHub-Api-Version", "2026-03-10")
+ 			req.Header.Set("User-Agent", userAgent)
+diff --git a/internal/scm/github/token_file.go b/internal/scm/github/token_file.go
+new file mode 100644
+index 0000000..93d4a7d
+--- /dev/null
++++ b/internal/scm/github/token_file.go
+@@ -0,0 +1,61 @@
++package github
++
++import (
++	"encoding/json"
++	"os"
++	"strings"
++	"sync"
++	"time"
++
++	"github.com/sortie-ai/sortie/internal/redact"
++)
++
++// tokenFileEnv names a JSON file {"token": "..."} that replaces the
++// startup tracker.api_key once it holds a token. A GitHub App
++// installation token lives one hour, and Sortie otherwise keeps the
++// value it resolved at start until a restart, which would stop every
++// running session. The file is reread when its size or modification
++// time changes; a missing, unreadable or empty file keeps the last good
++// token, so a failed refresh surfaces as GitHub's 401, not as a crash.
++const tokenFileEnv = "SORTIE_GH_TOKEN_FILE"
++
++type tokenSource struct {
++	path string
++
++	mu      sync.Mutex
++	token   string
++	size    int64
++	modTime time.Time
++}
++
++func newTokenSource(token string) *tokenSource {
++	return &tokenSource{path: os.Getenv(tokenFileEnv), token: token}
++}
++
++func (s *tokenSource) current() string {
++	if s.path == "" {
++		return s.token
++	}
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	info, err := os.Stat(s.path)
++	if err != nil || (info.Size() == s.size && info.ModTime().Equal(s.modTime)) {
++		return s.token
++	}
++	data, err := os.ReadFile(s.path)
++	if err != nil {
++		return s.token
++	}
++	var file struct {
++		Token string `json:"token"`
++	}
++	if json.Unmarshal(data, &file) != nil || strings.TrimSpace(file.Token) == "" {
++		return s.token
++	}
++	s.size, s.modTime = info.Size(), info.ModTime()
++	if s.token != file.Token {
++		redact.Add("tracker.api_key", file.Token)
++		s.token = file.Token
++	}
++	return s.token
++}
+diff --git a/internal/scm/github/token_file_test.go b/internal/scm/github/token_file_test.go
+new file mode 100644
+index 0000000..967da79
+--- /dev/null
++++ b/internal/scm/github/token_file_test.go
+@@ -0,0 +1,68 @@
++package github
++
++import (
++	"context"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++
++	"github.com/sortie-ai/sortie/internal/redact"
++)
++
++// An hour-long installation token must reach every adapter request
++// after a refresh without a restart.
++func TestTokenFileRefreshesAuthorization(t *testing.T) {
++	var seen []string
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		seen = append(seen, r.Header.Get("Authorization"))
++		w.Write([]byte(`{}`)) //nolint:errcheck // test helper
++	}))
++	defer srv.Close()
++
++	path := filepath.Join(t.TempDir(), "token.json")
++	t.Setenv(tokenFileEnv, path)
++	client := newGitHubClient(srv.URL, "startup-token", "sortie/test")
++	get := func() {
++		t.Helper()
++		if _, _, err := client.Get(context.Background(), "/repos/o/r/issues", nil); err != nil {
++			t.Fatalf("Get: %v", err)
++		}
++	}
++	write := func(content string) {
++		t.Helper()
++		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
++			t.Fatal(err)
++		}
++	}
++
++	get() // no file yet: the startup token
++	write(`{"token":"ghs_first","expires_at":1}`)
++	get()
++	write(`{"token":"ghs_second_token","expires_at":2}`)
++	get()
++	write(`{"token":`) // a torn or broken file keeps the last good token
++	get()
++	if err := os.Remove(path); err != nil {
++		t.Fatal(err)
++	}
++	get()
++
++	want := []string{"Bearer startup-token", "Bearer ghs_first", "Bearer ghs_second_token",
++		"Bearer ghs_second_token", "Bearer ghs_second_token"}
++	if strings.Join(seen, ",") != strings.Join(want, ",") {
++		t.Fatalf("Authorization headers = %q, want %q", seen, want)
++	}
++	if masked := redact.Mask("token ghs_second_token in a log line"); strings.Contains(masked, "ghs_second_token") {
++		t.Fatalf("refreshed token is not redacted: %q", masked)
++	}
++}
++
++func TestTokenFileUnsetKeepsStartupToken(t *testing.T) {
++	t.Setenv(tokenFileEnv, "")
++	if got := newTokenSource("startup-token").current(); got != "startup-token" {
++		t.Fatalf("current() = %q, want startup-token", got)
++	}
++}

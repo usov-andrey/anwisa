@@ -1,0 +1,24 @@
+#!/bin/sh
+# macOS mktemp puts a name without a template in the per-user temp directory and ignores
+# TMPDIR. session-tmp.py puts this first on an agent's PATH: without a template or -p,
+# it makes the same default name under the session's TMPDIR; everything else goes through as is.
+real=/usr/bin/mktemp
+[ -x "$real" ] || real=/bin/mktemp
+flags='' prefix=tmp keep=''
+parse() {
+  while getopts :dqut:p: option; do
+    case $option in
+      d|q|u) flags="$flags -$option" ;;
+      t) prefix=$OPTARG ;;
+      *) keep=1 ;;
+    esac
+  done
+  shift $((OPTIND - 1))
+  [ $# -eq 0 ] || keep=1
+}
+parse "$@"
+if [ -n "$keep" ] || [ -z "${TMPDIR:-}" ]; then
+  exec "$real" "$@"
+fi
+# shellcheck disable=SC2086 # flags holds separate -d/-q/-u words
+exec "$real" $flags "${TMPDIR%/}/$prefix.XXXXXXXXXX"

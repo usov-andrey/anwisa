@@ -1,0 +1,105 @@
+name: Task
+description: The task contract - goal, acceptance criteria, boundaries. Replaces docs/tasks/TASK-*.md.
+labels: ["type:task", "status:backlog"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The task contract (skill `dev-process` §3). A task is not taken up until its required
+        start condition holds; that is checked first.
+
+        The roadmap lives in Milestones. Pipeline tasks inherit the source task's open milestone;
+        never use a closed milestone. If missing or closed, log the reason for controller assignment. The
+        task state lives in exactly one `status:*` label (`backlog` → `next` → `in-progress` →
+        `review`, a closed issue = done). Do not repeat it as text in the body: a status kept in
+        two places is why the file tracker was closed (`docs/tasks/README.md`).
+        `status:next` means "ready to take", not "the only next one": an issue can become `next`
+        early so parallel workers have a choice. The order of work and the choice of the next
+        task from `status:next`/`status:backlog` belong to the PM when a session starts, not to
+        a board: no Queue board is created.
+
+        One PR, one reason to change: the threshold, the exceptions and what to do when it is
+        exceeded are in skill `dev-process` §3 and are not repeated here.
+
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What must be true when the task is closed. One paragraph.
+    validations:
+      required: true
+
+  - type: textarea
+    id: precondition
+    attributes:
+      label: Required start condition
+      description: |
+        What must hold BEFORE the work starts. If there is no condition, write "none".
+        A dependency on another task is written as "after #N", not as a retelling of it.
+      placeholder: "after #N - the ADR verdicts are accepted"
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: |
+        Numbered AC-1..N. Each is a checkable statement, not an intention.
+        "The gate is red on X and green on Y" is a criterion; "improve the architecture" is not.
+      value: |
+        - **AC-1:**
+        - **AC-2:**
+    validations:
+      required: true
+
+  - type: textarea
+    id: deterministic-check
+    attributes:
+      label: "Deterministic check"
+      description: |
+        Possible (which one) / impossible (why). A rule left as text only is not accepted
+        without this answer: the cheap path (writing a rule) must stop costing nothing.
+      placeholder: |
+        possible: scripts/foo-check.ps1 turns the gate red if ...
+        impossible: this is a judgement on free text, a machine cannot tell A from B
+    validations:
+      required: true
+
+  - type: textarea
+    id: do-not-change
+    attributes:
+      label: Do not change
+      description: Files, modules and behaviour the task has no right to touch.
+      placeholder: "scripts/publish.ps1, the behaviour of scripts/verify.ps1, game code in src/"
+    validations:
+      required: false
+
+  - type: textarea
+    id: verify
+    attributes:
+      label: Verification
+      description: |
+        What proves the work is done. `.\scripts\verify.ps1` is always implied; write
+        what goes beyond it here: specific tests, playtest steps, manual cross-checks.
+    validations:
+      required: true
+
+  - type: textarea
+    id: out-of-scope
+    attributes:
+      label: Out of scope
+      description: What is deliberately NOT done in this task, so it does not spread.
+    validations:
+      required: false
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Context and links
+      description: |
+        Where the task came from: a PR, a review, a proposal, an owner decision.
+        An owner decision links the issue or ADR that records it and its reason; a claim
+        without a source is invalid (skill `dev-process` §2).
+    validations:
+      required: false

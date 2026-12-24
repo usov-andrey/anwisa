@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/usov-andrey/anwisa/contracts/module-contract-v1.schema.json",
+  "title": "Anwisa Module Contract v1",
+  "description": "Minimal provider-neutral machine-readable model of a repository's modules: multi-path ownership, coverage roots, dependency allow-list, and public/internal/shared surfaces. Part of the v1.8 Module Contract. This is the ONLY canonical module-contract schema in this repository (AC-1) - a consumer references this file, not a second incompatible shape. This schema is safety/verification primitive only: it is NOT an agent handbook, product ontology, or module-memory container - purpose/domain narrative/commands/invariants-in-prose/agent metadata do not belong here. Structural shape only: cross-field checks this schema cannot express on its own - exact-one ownership resolution (AC-3) and dependency reference validity (AC-4) - are proven by scripts/tests/module-contract-contract.tests.ps1, not by this file alone.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "roots", "modules"],
+  "properties": {
+    "schema": {
+      "const": "module-contract-v1",
+      "description": "Envelope version discriminator (AC-10: evolution). A future breaking change ships as module-contract-v2, never a silent field-shape change under v1."
+    },
+    "roots": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Glob patterns naming the trees where every resource must resolve to exactly one module (AC-3). The consumer declares these - Anwisa does not assume the whole repository needs exact-one coverage. A path outside every root is neither UNOWNED nor AMBIGUOUS - the coverage policy simply does not apply to it."
+    },
+    "modules": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[a-z][a-z0-9_-]*$": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["paths"],
+          "properties": {
+            "paths": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "minLength": 1 },
+              "description": "AC-2: one or more path/resource glob patterns owned by this module. A module is not reducible to a single directory."
+            },
+            "dependencies": {
+              "type": "array",
+              "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" },
+              "description": "AC-4: declarative allow-list of module ids this module may depend on. Structural shape only here - every entry must also name a key that exists under 'modules' (self-reference excluded), which this schema cannot express on its own and scripts/tests/module-contract-contract.tests.ps1 checks mechanically."
+            },
+            "public": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "description": "AC-5: glob patterns for this module's public surface - present only because a consumer applies it as a dependency/access policy fact, never as product documentation."
+            },
+            "internal": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "description": "AC-5: glob patterns for this module's internal-only surface, symmetric to 'public'."
+            }
+          }
+        }
+      },
+      "description": "Module id -> module definition. Module ids are lowercase, matching the pattern above; no runtime- or product-specific term is a reserved or implied id (AC-9) - domain vocabulary belongs in a consumer repository's own contract instance, never in this core schema."
+    },
+    "shared": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "AC-5: glob patterns for resources explicitly shared across modules - never silently defaulted to belong to any one module. Omitted means no shared resources are declared, not that none exist; an unlisted resource under a coverage root with no owning module is UNOWNED, not implicitly shared."
+    }
+  }
+}

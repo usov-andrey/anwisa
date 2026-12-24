@@ -1,0 +1,16 @@
+{
+  "branchProtection": {
+    "branch": "main",
+    "manifestContextsPublisherAppId": 15368,
+    "additionalContexts": [
+      {
+        "context": "anwisa/review-required",
+        "publisherAppId": 777
+      }
+    ],
+    "requireCodeOwnerReviews": false,
+    "requireLastPushApproval": false,
+    "requiredApprovingReviewCount": 0,
+    "enforceAdmins": true
+  }
+}

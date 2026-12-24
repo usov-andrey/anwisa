@@ -1,0 +1,21 @@
+# Synthetic external predicate for replaying the legacy fixture receipts.
+function Test-ReadabilityEvidence {
+    param($Pr, $Comments)
+    $marker = '(?im)^[ \t]*World-Text-Readback:'
+    $payload = $marker + '[ \t]*(?:\r?\n[ \t]*)?(?:```json[ \t]*\r?\n(?<json>[\s\S]*?)\r?\n[ \t]*```|(?<json>\{[^\r\n]*\}))'
+    $texts = @($Pr.body) + @($Comments | ForEach-Object { $_.body })
+    if (($texts -join "`n") -notmatch $marker) { return $null }
+    foreach ($text in $texts) {
+        foreach ($match in [regex]::Matches($text, $payload)) {
+            try { $receipt = ConvertFrom-Json $match.Groups['json'].Value -AsHashtable } catch { continue }
+            if ($receipt.guis -isnot [array]) { continue }
+            foreach ($label in $receipt.guis) {
+                if ($label.ClassName -cin @('BillboardGui', 'SurfaceGui') -and
+                    $label.Enabled -is [bool] -and $label.Enabled -and
+                    $label.Path -is [string] -and $label.Path.Trim() -and
+                    $label.Text -is [string] -and $label.Text.Trim()) { return $null }
+            }
+        }
+    }
+    return 'readback receipt is missing or invalid'
+}

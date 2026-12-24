@@ -1,0 +1,136 @@
+[
+  {
+    "functionName": "Get-CandidateFiles",
+    "files": [
+      "scripts/comment-language-check.ps1",
+      "scripts/mojibake-check.ps1",
+      "scripts/ps1-bom-check.ps1",
+      "scripts/windows-only-calls-check.ps1"
+    ],
+    "count": 4,
+    "reason": "legacy duplication predating this gate; collapse tracked by the scripts/lib/gh.ps1 unification or its successor",
+    "capturedAt": "2026-08-30",
+    "capturedBy": "worker-413-2026-08-30"
+  },
+  {
+    "functionName": "Resolve-GhExe",
+    "files": [
+      "scripts/gate-removal-notice-check.ps1",
+      "scripts/lib/gh.ps1",
+      "scripts/local-ci-run.ps1",
+      "scripts/onboard.ps1",
+      "scripts/publish-ci-status.ps1"
+    ],
+    "count": 6,
+    "reason": "legacy duplication predating this gate; collapse tracked by the scripts/lib/gh.ps1 unification or its successor",
+    "capturedAt": "2026-08-30",
+    "capturedBy": "worker-413-2026-08-30"
+  },
+  {
+    "functionName": "Resolve-Repo",
+    "files": [
+      "scripts/gate-removal-notice-check.ps1",
+      "scripts/lib/gh.ps1",
+      "scripts/local-ci-run.ps1",
+      "scripts/publish-ci-status.ps1"
+    ],
+    "count": 4,
+    "reason": "legacy duplication predating this gate; collapse tracked by the scripts/lib/gh.ps1 unification or its successor",
+    "capturedAt": "2026-08-30",
+    "capturedBy": "worker-413-2026-08-30"
+  },
+  {
+    "functionName": "Deny",
+    "files": [
+      "scripts/gh-comment.ps1",
+      "scripts/gh-reviewer.ps1"
+    ],
+    "count": 2,
+    "reason": "legacy duplication predating this gate; collapse tracked by the scripts/lib/gh.ps1 unification or its successor",
+    "capturedAt": "2026-08-30",
+    "capturedBy": "worker-413-2026-08-30"
+  },
+  {
+    "functionName": "Exit-Allow",
+    "files": [
+      "scripts/hooks/deny-main-checkout-writes.ps1",
+      "scripts/hooks/stop-guard.ps1"
+    ],
+    "count": 2,
+    "reason": "legacy duplication predating this gate; collapse tracked by the scripts/lib/gh.ps1 unification or its successor",
+    "capturedAt": "2026-08-30",
+    "capturedBy": "worker-413-2026-08-30"
+  },
+  {
+    "functionName": "Get-GitCommonDir",
+    "files": [
+      "scripts/hooks/deny-main-checkout-writes.ps1"
+    ],
+    "count": 2,
+    "reason": "legacy duplication predating this gate; collapse tracked by the scripts/lib/gh.ps1 unification or its successor",
+    "capturedAt": "2026-08-30",
+    "capturedBy": "worker-413-2026-08-30"
+  },
+  {
+    "functionName": "Get-OriginUrl",
+    "files": [
+      "scripts/lib/gh.ps1"
+    ],
+    "count": 2,
+    "reason": "scripts/lib/gh.ps1 carries its own Get-OriginUrl as an internal dependency of that file's already-migrated Resolve-Repo/Resolve-RepoSlug - a required 8th copy, not an accidental one. The 7 pre-existing legacy copies are unchanged and remain exactly the debt the original 2026-08-29 baseline named; none of them call Get-OriginUrl-using functions the first batch of 6 migrated callers uses, so none could be collapsed in that change without pulling an unrelated file into its diff. Collapse to 1 copy stays tracked by the later batches of the gh.ps1 unification, same as every other entry here.",
+    "capturedAt": "2026-08-30",
+    "capturedBy": "win-worker-88diag-0830"
+  },
+  {
+    "functionName": "Get-GithubSlugFromUrl",
+    "files": [
+      "scripts/lib/gh.ps1"
+    ],
+    "count": 2,
+    "reason": "legacy duplication predating this gate; collapse tracked by the scripts/lib/gh.ps1 unification or its successor",
+    "capturedAt": "2026-08-30",
+    "capturedBy": "worker-413-2026-08-30"
+  },
+  {
+    "functionName": "Resolve-RepoSlug",
+    "files": [
+      "scripts/lib/gh.ps1"
+    ],
+    "count": 2,
+    "reason": "legacy duplication predating this gate; collapse tracked by the scripts/lib/gh.ps1 unification or its successor",
+    "capturedAt": "2026-08-30",
+    "capturedBy": "worker-413-2026-08-30"
+  },
+  {
+    "functionName": "Invoke-Gh",
+    "files": [
+      "scripts/lib/gh.ps1",
+      "scripts/onboard.ps1"
+    ],
+    "count": 3,
+    "reason": "legacy duplication predating this gate; collapse tracked by the scripts/lib/gh.ps1 unification or its successor",
+    "capturedAt": "2026-08-30",
+    "capturedBy": "worker-413-2026-08-30"
+  },
+  {
+    "functionName": "Get-NormalizedPath",
+    "files": [
+      "scripts/link-check.ps1"
+    ],
+    "count": 2,
+    "reason": "legacy duplication predating this gate; collapse tracked by the scripts/lib/gh.ps1 unification or its successor",
+    "capturedAt": "2026-08-30",
+    "capturedBy": "worker-413-2026-08-30"
+  },
+  {
+    "functionName": "Get-JobBlocks",
+    "files": [
+      "scripts/pr-gates-invariants-check.ps1",
+      "scripts/workflow-timeout-check.ps1"
+    ],
+    "count": 2,
+    "reason": "legacy duplication predating this gate; collapse tracked by the scripts/lib/gh.ps1 unification or its successor",
+    "capturedAt": "2026-08-30",
+    "capturedBy": "worker-413-2026-08-30"
+  }
+]

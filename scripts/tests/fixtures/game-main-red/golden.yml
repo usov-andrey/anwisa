@@ -1,0 +1,18 @@
+# Synthetic pre-migration workflow; paths and settings are made-up contract inputs.
+name: verify-main
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify-main:
+    runs-on: [self-hosted, linux]
+    timeout-minutes: 30
+    steps:
+      - name: install tools
+        uses: ./.github/actions/rokit-tools
+      - name: verify main
+        env:
+          ANWISA_TESTS_MAX_PARALLEL: '2'
+        run: pwsh -NoProfile -File scripts/verify.ps1 -Tier all -Full -SkipKitLock

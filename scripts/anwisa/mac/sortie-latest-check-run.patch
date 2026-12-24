@@ -1,0 +1,149 @@
+diff --git a/internal/scm/github/ci.go b/internal/scm/github/ci.go
+index e56877be..a853206e 100644
+--- a/internal/scm/github/ci.go
++++ b/internal/scm/github/ci.go
+@@ -40,6 +40,43 @@ type githubCheckRun struct {
+ 	App        *checkRunApp `json:"app"`
+ }
+ 
++// latestCheckRunsByName keeps, for each check (app and name), only the run
++// with the highest id. A workflow with cancel-in-progress leaves the
++// cancelled run of an earlier pull_request event on the same head next to
++// the run that replaced it; counting the cancelled one withholds the gate
++// forever. Local patch for the Mac setup, 22.10.2026.
++//
++// A cancelled run never wins over a run of the same check that was not
++// cancelled, whatever their ids: two pull_request runs created in the same
++// second can cancel the newer one and finish the older. The
++// newest run that was not cancelled still counts, so its failure blocks.
++func latestCheckRunsByName(runs []githubCheckRun) []githubCheckRun {
++	key := func(r githubCheckRun) string {
++		if r.App != nil {
++			return r.App.Slug + "/" + r.Name
++		}
++		return r.Name
++	}
++	cancelled := func(r githubCheckRun) bool {
++		return r.Conclusion != nil && *r.Conclusion == "cancelled"
++	}
++	latest := make(map[string]int, len(runs))
++	for i, r := range runs {
++		j, ok := latest[key(r)]
++		if !ok || (cancelled(runs[j]) && !cancelled(r)) ||
++			(cancelled(runs[j]) == cancelled(r) && r.ID > runs[j].ID) {
++			latest[key(r)] = i
++		}
++	}
++	out := make([]githubCheckRun, 0, len(latest))
++	for i, r := range runs {
++		if latest[key(r)] == i {
++			out = append(out, r)
++		}
++	}
++	return out
++}
++
+ type checkRunApp struct {
+ 	Slug string `json:"slug"`
+ }
+@@ -132,6 +169,7 @@ func (p *GitHubCIProvider) FetchCIStatus(ctx context.Context, ref string) (domai
+ 	if err != nil {
+ 		return domain.CIResult{}, scmcore.ToCIError(fmt.Errorf("fetching checks for ref %q: %w", ref, err))
+ 	}
++	raw = latestCheckRunsByName(raw)
+ 
+ 	runs := make([]domain.CheckRun, len(raw))
+ 	for i, gh := range raw {
+diff --git a/internal/scm/github/latest_check_runs_test.go b/internal/scm/github/latest_check_runs_test.go
+new file mode 100644
+index 00000000..191d38c8
+--- /dev/null
++++ b/internal/scm/github/latest_check_runs_test.go
+@@ -0,0 +1,75 @@
++package github
++
++import (
++	"testing"
++
++	"github.com/sortie-ai/sortie/internal/domain"
++	"github.com/sortie-ai/sortie/internal/scm/scmcore"
++)
++
++func strp(s string) *string { return &s }
++
++func TestLatestCheckRunsByNameDropsSupersededCancelledRun(t *testing.T) {
++	actions := &checkRunApp{Slug: "github-actions"}
++	runs := []githubCheckRun{
++		{ID: 10, Name: "verify-line-sha", Status: "completed", Conclusion: strp("cancelled"), App: actions},
++		{ID: 11, Name: "verify", Status: "completed", Conclusion: strp("success"), App: actions},
++		{ID: 12, Name: "verify-line-sha", Status: "completed", Conclusion: strp("success"), App: actions},
++	}
++	got := latestCheckRunsByName(runs)
++	if len(got) != 2 || got[0].ID != 11 || got[1].ID != 12 {
++		t.Fatalf("got %+v, want runs 11 and 12", got)
++	}
++	mapped := make([]domain.CheckRun, 0, len(got))
++	for _, r := range got {
++		mapped = append(mapped, domain.CheckRun{Status: mapCheckRunStatus(r.Status), Conclusion: mapCheckConclusion(r.Conclusion)})
++	}
++	if gate := scmcore.MergeGate(mapped); gate != scmcore.CIGateSuccess {
++		t.Fatalf("gate = %q, want success", gate)
++	}
++}
++
++func TestLatestCheckRunsByNameKeepsLatestFailure(t *testing.T) {
++	runs := []githubCheckRun{
++		{ID: 20, Name: "verify", Status: "completed", Conclusion: strp("success")},
++		{ID: 21, Name: "verify", Status: "completed", Conclusion: strp("failure")},
++	}
++	got := latestCheckRunsByName(runs)
++	if len(got) != 1 || got[0].ID != 21 {
++		t.Fatalf("got %+v, want only run 21", got)
++	}
++}
++
++// Two pull_request runs created in the same second: the newer one (higher id)
++// was cancelled and the older one finished.
++func TestLatestCheckRunsByNameSkipsNewerCancelledRun(t *testing.T) {
++	runs := []githubCheckRun{
++		{ID: 30, Name: "linked-issue", Status: "completed", Conclusion: strp("success")},
++		{ID: 31, Name: "linked-issue", Status: "completed", Conclusion: strp("cancelled")},
++	}
++	got := latestCheckRunsByName(runs)
++	if len(got) != 1 || got[0].ID != 30 {
++		t.Fatalf("got %+v, want only run 30", got)
++	}
++	gate := scmcore.MergeGate([]domain.CheckRun{{Status: mapCheckRunStatus(got[0].Status), Conclusion: mapCheckConclusion(got[0].Conclusion)}})
++	if gate != scmcore.CIGateSuccess {
++		t.Fatalf("gate = %q, want success", gate)
++	}
++}
++
++// A real failure still blocks when a newer run of the same check was cancelled.
++func TestLatestCheckRunsByNameKeepsFailureBesideNewerCancelledRun(t *testing.T) {
++	runs := []githubCheckRun{
++		{ID: 40, Name: "linked-issue", Status: "completed", Conclusion: strp("success")},
++		{ID: 41, Name: "linked-issue", Status: "completed", Conclusion: strp("failure")},
++		{ID: 42, Name: "linked-issue", Status: "completed", Conclusion: strp("cancelled")},
++	}
++	got := latestCheckRunsByName(runs)
++	if len(got) != 1 || got[0].ID != 41 {
++		t.Fatalf("got %+v, want only run 41", got)
++	}
++	gate := scmcore.MergeGate([]domain.CheckRun{{Status: mapCheckRunStatus(got[0].Status), Conclusion: mapCheckConclusion(got[0].Conclusion)}})
++	if gate == scmcore.CIGateSuccess {
++		t.Fatalf("gate = %q, want withheld", gate)
++	}
++}
+diff --git a/internal/scm/github/merge.go b/internal/scm/github/merge.go
+index 9cedbefc..72a55e10 100644
+--- a/internal/scm/github/merge.go
++++ b/internal/scm/github/merge.go
+@@ -201,6 +201,7 @@ func (a *GitHubSCMAdapter) GetCIStatus(ctx context.Context, prNumber int, owner,
+ 		return "", scmcore.AsSCMError(checksErr)
+ 	}
+ 
++	checkRuns = latestCheckRunsByName(checkRuns)
+ 	runs := make([]domain.CheckRun, 0, len(statuses)+len(checkRuns))
+ 	for _, s := range statuses {
+ 		runs = append(runs, mapCombinedStatusRun(s.State))

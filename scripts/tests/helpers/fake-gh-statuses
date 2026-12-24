@@ -1,0 +1,9 @@
+#!/bin/sh
+# POSIX twin of fake-gh-statuses.cmd: starts fake-gh-statuses.ps1 as a NEW PROCESS, exactly the way
+# cmd.exe starts powershell.exe on Windows. Get-TestShim in
+# scripts/tests/_harness.ps1 picks this file on POSIX and the .cmd on Windows; the full
+# reasoning - why a launcher instead of a shebang on the .ps1, and why /bin/sh with no
+# `exec` - lives there, once, rather than in fourteen copies.
+#
+# sh exits with the status of its last command, so pwsh's exit code is this file's.
+pwsh -NoProfile -File "$(dirname "$0")/fake-gh-statuses.ps1" "$@"

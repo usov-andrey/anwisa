@@ -1,0 +1,1404 @@
+diff --git a/cmd/sortie/boot.go b/cmd/sortie/boot.go
+index 893a4f8..de48ac2 100644
+--- a/cmd/sortie/boot.go
++++ b/cmd/sortie/boot.go
+@@ -95,6 +95,9 @@ func boot(ctx context.Context, p bootParams) (bootResult, int) {
+ 	if len(p.args) > 0 && p.args[0] == "validate" {
+ 		return bootResult{}, runValidate(ctx, p.args[1:], p.stdout, p.stderr)
+ 	}
++	if len(p.args) > 0 && p.args[0] == "wip" {
++		return bootResult{}, runWIP(ctx, p.args[1:], p.stdout, p.stderr)
++	}
+ 	if len(p.args) > 0 && p.args[0] == "stats" {
+ 		return bootResult{}, runStats(ctx, p.args[1:], p.stdout, p.stderr)
+ 	}
+diff --git a/cmd/sortie/wip.go b/cmd/sortie/wip.go
+new file mode 100644
+index 0000000..5e6505a
+--- /dev/null
++++ b/cmd/sortie/wip.go
+@@ -0,0 +1,73 @@
++package main
++
++import (
++	"context"
++	"fmt"
++	"io"
++	"path/filepath"
++
++	"github.com/sortie-ai/sortie/internal/config"
++	"github.com/sortie-ai/sortie/internal/persistence"
++	"github.com/sortie-ai/sortie/internal/registry"
++	"github.com/sortie-ai/sortie/internal/workflow"
++)
++
++// runWIP reads the same workflow and constructs the same tracker as boot.
++// It reads existing SQLite history without starting an orchestrator or mutating labels.
++func runWIP(ctx context.Context, args []string, stdout, stderr io.Writer) int {
++	report, err := loadWIP(ctx, args)
++	if err != nil {
++		fmt.Fprintf(stderr, "wip: unavailable: %v\n", err)
++		return 1
++	}
++	fmt.Fprintln(stdout, report)
++	return 0
++}
++func loadWIP(ctx context.Context, args []string) (string, error) {
++	path, err := resolveWorkflowPath(args)
++	if err != nil {
++		return "", err
++	}
++	wf, err := workflow.Load(path)
++	if err != nil {
++		return "", err
++	}
++	cfg, err := config.NewServiceConfig(wf.Config)
++	if err != nil {
++		return "", err
++	}
++	ctor, err := registry.Trackers.Get(cfg.Tracker.Kind)
++	if err != nil {
++		return "", err
++	}
++	adapterConfig := trackerConfigMap(cfg.Tracker)
++	config.MergeAdapterExtensions(adapterConfig, cfg, cfg.Tracker.Kind)
++	adapter, err := ctor(adapterConfig)
++	if err != nil {
++		return "", err
++	}
++	store, err := persistence.OpenReadOnly(ctx, resolveDBPath(cfg.DBPath, filepath.Dir(path)))
++	if err != nil {
++		return "", err
++	}
++	defer store.Close()
++	if admission, ok := adapter.(interface {
++		SetAdmissionHistory(func(context.Context, string) (bool, error))
++	}); ok {
++		admission.SetAdmissionHistory(func(ctx context.Context, id string) (bool, error) {
++			count, err := store.CountRunHistoryByIssue(ctx, id)
++			if err != nil || count > 0 {
++				return count > 0, err
++			}
++			meta, found, err := store.LoadSessionMetadata(ctx, id)
++			return found && meta.SessionID != "", err
++		})
++	}
++	reporter, ok := adapter.(interface {
++		WIPReport(context.Context) (string, error)
++	})
++	if !ok {
++		return "", fmt.Errorf("tracker does not support WIP reports")
++	}
++	return reporter.WIPReport(ctx)
++}
+diff --git a/cmd/sortie/wip_test.go b/cmd/sortie/wip_test.go
+new file mode 100644
+index 0000000..053358c
+--- /dev/null
++++ b/cmd/sortie/wip_test.go
+@@ -0,0 +1,71 @@
++package main
++
++import (
++	"bytes"
++	"context"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++
++	"github.com/sortie-ai/sortie/internal/persistence"
++)
++
++func TestAdmission_WIPCommand(t *testing.T) {
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.Method != "GET" {
++			t.Errorf("WIP command wrote %s %s", r.Method, r.URL.Path)
++		}
++		if strings.HasSuffix(r.URL.Path, "/issues") {
++			fmt.Fprint(w, `[{"number":1,"state":"open","labels":[{"name":"active"}]},{"number":2,"state":"open","labels":[{"name":"active"}]},{"number":3,"state":"open","labels":[{"name":"active"},{"name":"stuck"}]},{"number":4,"state":"open","labels":[]}]`)
++		} else if strings.HasSuffix(r.URL.Path, "/pulls") {
++			fmt.Fprint(w, `[{"head":{"ref":"feature/issue-3"}},{"head":{"ref":"feature/issue-4"}}]`)
++		} else {
++			fmt.Fprint(w, `[]`)
++		}
++	}))
++	defer srv.Close()
++	path := filepath.Join(t.TempDir(), "WORKFLOW.md")
++	store, err := persistence.Open(context.Background(), filepath.Join(filepath.Dir(path), ".sortie.db"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := store.Migrate(context.Background()); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := store.AppendRunHistory(context.Background(), persistence.RunHistory{IssueID: "1", Status: "failed", TurnsCompleted: 1}); err != nil {
++		t.Fatal(err)
++	}
++	if err := store.UpsertSessionMetadata(context.Background(), persistence.SessionMetadata{IssueID: "2", SessionID: "in-flight-first-run"}); err != nil {
++		t.Fatal(err)
++	}
++	for _, id := range []string{"3", "4"} {
++		if _, err := store.AppendRunHistory(context.Background(), persistence.RunHistory{IssueID: id, Status: "failed", TurnsCompleted: 1}); err != nil {
++			t.Fatal(err)
++		}
++	}
++	store.Close()
++	data := fmt.Sprintf(`---
++tracker:
++  kind: github
++  project: owner/repo
++  api_key: fixture
++  endpoint: %s
++  active_states: [active]
++github:
++  admission: {wip_limit: 9, owner_login: owner, active_label: active, decision_label: decide, cross_cutting_label: cross, excluded_labels: [stuck]}
++---
++work
++`, srv.URL)
++	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
++		t.Fatal(err)
++	}
++	var out, errout bytes.Buffer
++	_, code := boot(context.Background(), bootParams{args: []string{"wip", path}, stdout: &out, stderr: &errout})
++	if code != 0 || strings.TrimSpace(out.String()) != fmt.Sprintf("wip: 2 of 9 #%d(no PR) #%d(no PR)", 1, 2) {
++		t.Fatalf("code=%d stdout=%s stderr=%s", code, &out, &errout)
++	}
++}
+diff --git a/internal/orchestrator/admission_test.go b/internal/orchestrator/admission_test.go
+new file mode 100644
+index 0000000..9144e91
+--- /dev/null
++++ b/internal/orchestrator/admission_test.go
+@@ -0,0 +1,269 @@
++package orchestrator
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"reflect"
++	"slices"
++	"sort"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/sortie-ai/sortie/internal/config"
++	"github.com/sortie-ai/sortie/internal/domain"
++	"github.com/sortie-ai/sortie/internal/persistence"
++	githubscm "github.com/sortie-ai/sortie/internal/scm/github"
++)
++
++type admissionTracker struct {
++	*candidateTrackerAdapter
++	history func(context.Context, string) (bool, error)
++	allowed bool
++	checked bool
++}
++
++func (a *admissionTracker) SetAdmissionHistory(history func(context.Context, string) (bool, error)) {
++	a.history = history
++}
++func (a *admissionTracker) AdmissionRetryAllowed(context.Context, string, bool) (bool, error) {
++	a.checked = true
++	return a.allowed, nil
++}
++func TestAdmission_RealHistoryWiring(t *testing.T) {
++	ctx := context.Background()
++	store, err := persistence.Open(ctx, ":memory:")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer store.Close()
++	if err := store.Migrate(ctx); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := store.AppendRunHistory(ctx, persistence.RunHistory{IssueID: "42", Status: "failed", StartedAt: "2026-10-31T00:00:00Z", CompletedAt: "2026-10-31T00:01:00Z", TurnsCompleted: 1}); err != nil {
++		t.Fatal(err)
++	}
++	cfg := config.ServiceConfig{Agent: config.AgentConfig{Kind: "mock"}}
++	tracker := &admissionTracker{candidateTrackerAdapter: &candidateTrackerAdapter{mockTrackerAdapter: &mockTrackerAdapter{}}}
++	state := NewState(60000, 4, 0, nil, AgentTotals{})
++	NewOrchestrator(OrchestratorParams{State: state, TrackerAdapter: tracker, Store: store, AgentAdapter: &mockAgentAdapter{}, WorkflowManager: &stubWorkflowManager{config: cfg}})
++	if tracker.history == nil {
++		t.Fatal("production constructor did not connect history")
++	}
++	if err := store.UpsertSessionMetadata(ctx, persistence.SessionMetadata{IssueID: "45", SessionID: "interrupted-first-run"}); err != nil {
++		t.Fatal(err)
++	}
++	state.Running["43"] = &RunningEntry{}
++	for _, id := range []string{"42", "43", "44", "45"} {
++		got, err := tracker.history(ctx, id)
++		if err != nil || got != (id != "44") {
++			t.Fatalf("history %s=%v err=%v", id, got, err)
++		}
++	}
++}
++func TestAdmission_RetryCannotBypassQueue(t *testing.T) {
++	for _, reaction := range []string{"", "review_comments"} {
++		t.Run("reaction-"+reaction, func(t *testing.T) {
++			state := NewState(60000, 4, 0, nil, AgentTotals{})
++			issue := candidateIssue("42", "42", "To Do")
++			tracker := &admissionTracker{candidateTrackerAdapter: &candidateTrackerAdapter{mockTrackerAdapter: &mockTrackerAdapter{}}}
++			state.Claimed[issue.ID] = struct{}{}
++			state.RetryAttempts[issue.ID] = &RetryEntry{IssueID: issue.ID, Identifier: issue.Identifier, Attempt: 2, Error: noSlotsRetryError, AgentKind: "mock", ReactionKind: reaction}
++			params := defaultRetryParams(t, &mockRetryStore{}, &mockRetryTracker{fetchedIssue: issue})
++			params.TrackerAdapter = tracker
++			HandleRetryTimer(state, issue.ID, params)
++			defer CancelRetry(state, issue.ID)
++			if !tracker.checked || state.Running[issue.ID] != nil || state.RetryAttempts[issue.ID] == nil {
++				t.Fatalf("retry bypassed admission: checked=%v running=%v retry=%v", tracker.checked, state.Running, state.RetryAttempts)
++			}
++		})
++	}
++}
++
++var _ domain.TrackerAdapter = (*admissionTracker)(nil)
++
++// A full poll can fill twenty agent slots, but it must start only the top four
++// queued issues. The real GitHub adapter, constructor wiring, SQLite and worker
++// dispatch run together, so removing admission from FetchCandidateIssues fails.
++func TestAdmission_TickDispatchesOnlyTopFour(t *testing.T) {
++	rows := []map[string]any{}
++	for n := 20; n >= 1; n-- {
++		labels := []map[string]string{{"name": "active"}}
++		if n == 20 {
++			labels = append(labels, map[string]string{"name": "priority"})
++		}
++		rows = append(rows, map[string]any{"number": n, "state": "open", "title": "queued",
++			"created_at": fmt.Sprintf("2026-10-%02dT00:00:00Z", n), "labels": labels,
++			"issue_dependencies_summary": map[string]int{"blocked_by": 0, "total_blocked_by": 0}})
++	}
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.Method != "GET" {
++			t.Errorf("unexpected tracker write: %s %s", r.Method, r.URL.Path)
++		}
++		switch {
++		case r.URL.Path == "/search/issues":
++			json.NewEncoder(w).Encode(map[string]any{"items": rows, "total_count": len(rows)})
++		case strings.HasSuffix(r.URL.Path, "/labels"):
++			fmt.Fprint(w, `[{"name":"active"}]`)
++		case strings.HasSuffix(r.URL.Path, "/issues"):
++			json.NewEncoder(w).Encode(rows)
++		case strings.Contains(r.URL.Path, "/issues/"):
++			fmt.Fprint(w, `{"number":2,"state":"open","labels":[{"name":"active"}]}`)
++		default:
++			fmt.Fprint(w, `[]`)
++		}
++	}))
++	defer srv.Close()
++	tracker, err := githubscm.NewGitHubAdapter(map[string]any{"api_key": "fixture-token", "project": "owner/repo", "endpoint": srv.URL,
++		"active_states": []string{"active"}, "query_filter": "label:active", "priority_labels": map[string]any{"priority": 1},
++		"admission": map[string]any{"wip_limit": 4, "owner_login": "owner", "active_label": "active", "decision_label": "decide", "cross_cutting_label": "cross", "parking_labels": []string{"stuck"}}})
++	if err != nil {
++		t.Fatal(err)
++	}
++	ctx := context.Background()
++	store, err := persistence.Open(ctx, ":memory:")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer store.Close()
++	if err := store.Migrate(ctx); err != nil {
++		t.Fatal(err)
++	}
++	cfg := config.ServiceConfig{Tracker: config.TrackerConfig{Kind: "mock", ActiveStates: []string{"active"}}, Polling: config.PollingConfig{IntervalMS: 60000}, Workspace: config.WorkspaceConfig{Root: t.TempDir()}, Hooks: config.HooksConfig{TimeoutMS: 5000}, Agent: config.AgentConfig{Kind: "mock", Command: "/usr/bin/agent", MaxConcurrentAgents: 20, MaxTurns: 1, ReadTimeoutMS: 1000}}
++	pf := passingPreflightRegistries()
++	pf.ReloadWorkflow = func() error { return nil }
++	pf.ConfigFunc = func() config.ServiceConfig { return cfg }
++	state := NewState(60000, 20, 0, nil, AgentTotals{})
++	o := NewOrchestrator(OrchestratorParams{State: state, TrackerAdapter: tracker, Store: store, AgentAdapter: &mockAgentAdapter{}, WorkflowManager: &stubWorkflowManager{config: cfg, template: mustParseTemplate(t, "work")}, PreflightParams: pf})
++	for _, id := range []string{"1", "2"} {
++		row := persistence.ParkedIssue{IssueID: id, Identifier: id, Reason: parkReasonAgentBlocked, ParkedState: "active", Label: "stuck", LabelApplied: id == "1"}
++		if err := store.UpsertParkedIssue(ctx, row); err != nil {
++			t.Fatal(err)
++		}
++	}
++	rowsParked, err := store.ListParkedIssues(ctx)
++	if err != nil {
++		t.Fatal(err)
++	}
++	PopulateParked(state, rowsParked, discardLogger())
++	candidate := []domain.Issue{{ID: "1", State: "active", Labels: []string{"active"}}}
++	status := &atomic.Int32{}
++	state.Parked["1"].LabelWriteStatus = status
++	state.Parked["1"].LabelApplied = false
++	for _, value := range []int32{0, 2} {
++		status.Store(value)
++		o.refreshParkedIssues(ctx, candidate)
++		if state.Parked["1"] == nil {
++			t.Fatalf("pending/failed parking write (%d) released park", value)
++		}
++	}
++	status.Store(1)
++	o.handleTick(ctx)
++	state.WorkerWg.Wait()
++	if len(state.Parked) != 0 {
++		t.Fatalf("relabelled issues stayed parked: %v", state.Parked)
++	}
++	rowsParked, err = store.ListParkedIssues(ctx)
++	if err != nil || len(rowsParked) != 0 {
++		t.Fatalf("durable parks not cleared: %v %v", rowsParked, err)
++	}
++	got := runningIDs(state)
++	sort.Strings(got)
++	if !reflect.DeepEqual(got, []string{"1", "2", "20", "3"}) {
++		t.Fatalf("started=%v; expected priority issue 20 then oldest issues 1, 2, 3", got)
++	}
++}
++
++// Exercise each real parking/escalation writer with the GitHub adapter. Admission
++// itself is separately guarded against any write by the tracker fixture above.
++func TestAdmission_ParkingSwapsLabels(t *testing.T) {
++	for _, path := range []string{"agent-blocked", "handoff-absence", "ci", "review", "bot-review", "auto-merge", "merge-conflict", "merge-completion", "missing-sha"} {
++		t.Run(path, func(t *testing.T) {
++			labels := []string{"active", "active-alt", "keep"}
++			var writes []string
++			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				if strings.Contains(r.URL.Path, "/labels") {
++					switch r.Method {
++					case "POST":
++						var payload struct {
++							Labels []string `json:"labels"`
++						}
++						if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
++							t.Error(err)
++						}
++						labels = append(labels, payload.Labels...)
++						writes = append(writes, "add:"+strings.Join(payload.Labels, ","))
++					case "DELETE":
++						label := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
++						labels = slices.DeleteFunc(labels, func(s string) bool { return s == label })
++						writes = append(writes, "remove:"+label)
++					}
++					rows := []map[string]string{}
++					for _, label := range labels {
++						rows = append(rows, map[string]string{"name": label})
++					}
++					json.NewEncoder(w).Encode(rows)
++					return
++				}
++				fmt.Fprint(w, `{}`)
++			}))
++			defer srv.Close()
++			tracker, err := githubscm.NewGitHubAdapter(map[string]any{"api_key": "fixture", "project": "owner/repo", "endpoint": srv.URL,
++				"active_states": []string{"active", "active-alt"}, "admission": map[string]any{
++					"wip_limit": 4, "owner_login": "owner", "active_label": "active", "decision_label": "decide", "cross_cutting_label": "cross", "parking_labels": []string{"stuck", "stuck-alt"}}})
++			if err != nil {
++				t.Fatal(err)
++			}
++			ctx := context.Background()
++			store, err := persistence.Open(ctx, ":memory:")
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer store.Close()
++			if err := store.Migrate(ctx); err != nil {
++				t.Fatal(err)
++			}
++			state := NewState(60000, 4, 0, nil, AgentTotals{})
++			log := discardLogger()
++			metrics := &domain.NoopMetrics{}
++			params := ReconcileParams{TrackerAdapter: tracker, Store: store,
++				CIFeedback:            config.CIFeedbackConfig{Escalation: "label", EscalationLabel: "stuck"},
++				ReviewConfig:          ReviewReactionConfig{Escalation: "label", EscalationLabel: "stuck"},
++				BotReviewConfig:       BotReviewReactionConfig{Escalation: "label", EscalationLabel: "stuck"},
++				AutoMergeConfig:       AutoMergeReactionConfig{Escalation: "label", EscalationLabel: "stuck"},
++				MergeConflictConfig:   MergeConflictReactionConfig{Escalation: "label", EscalationLabel: "stuck"},
++				MergeCompletionConfig: MergeCompletionReactionConfig{Escalation: "label", EscalationLabel: "stuck"}}
++			pending := &PendingReaction{IssueID: "7", Identifier: "7"}
++			switch path {
++			case "agent-blocked", "handoff-absence":
++				reason := parkReasonAgentBlocked
++				if path == "handoff-absence" {
++					reason = parkReasonHandoffAbsence
++				}
++				parkIssue(state, parkIssueParams{IssueID: "7", Identifier: "7", ObservedState: "active", Reason: reason, Label: "stuck", Store: store, TrackerAdapter: tracker, Metrics: metrics, Logger: log, Ctx: ctx})
++			case "ci":
++				escalateCIFailure(state, params, pending, domain.CIResult{}, "head", 3, EscalationTriggerBudget, time.Now(), time.Second, log, ctx, metrics)
++			case "review":
++				escalateReviewFailure(state, params, pending, 3, EscalationTriggerBudget, &ReviewReactionData{}, log, ctx, metrics)
++			case "bot-review":
++				escalateBotReviewFailure(state, params, pending, 3, EscalationTriggerBudget, &BotReviewReactionData{}, log, ctx, metrics)
++			case "auto-merge":
++				escalateAutoMergeFailure(state, params, pending, 3, &AutoMergeReactionData{}, log, ctx, metrics)
++			case "merge-conflict":
++				escalateMergeConflictFailure(state, params, pending, 3, EscalationTriggerBudget, &MergeConflictReactionData{}, log, ctx, metrics)
++			case "merge-completion":
++				escalateMergeCompletion(state, params, pending, &MergeCompletionReactionData{}, 3, log, ctx)
++			case "missing-sha":
++				escalateMergeCompletionMissingSHA(state, params, pending, &MergeCompletionReactionData{}, time.Hour, log, ctx)
++			}
++			state.TrackerOpsWg.Wait()
++			if !reflect.DeepEqual(labels, []string{"keep", "stuck"}) || !reflect.DeepEqual(writes, []string{"add:stuck", "remove:active", "remove:active-alt"}) {
++				t.Fatalf("parking labels=%v writes=%v", labels, writes)
++			}
++		})
++	}
++}
+diff --git a/internal/orchestrator/orchestrator.go b/internal/orchestrator/orchestrator.go
+index d7d1621..4be8d95 100644
+--- a/internal/orchestrator/orchestrator.go
++++ b/internal/orchestrator/orchestrator.go
+@@ -426,6 +426,29 @@ func NewOrchestrator(params OrchestratorParams) *Orchestrator {
+ 	}
+ 	// Startup preflight must have passed for construction to reach here.
+ 	o.preflightOK.Store(true)
++	if admission, ok := o.trackerAdapter.(interface {
++		SetAdmissionHistory(func(context.Context, string) (bool, error))
++	}); ok {
++		admission.SetAdmissionHistory(func(ctx context.Context, id string) (bool, error) {
++			if _, running := o.state.Running[id]; running {
++				return true, nil
++			}
++			if _, completed := o.state.Completed[id]; completed {
++				return true, nil
++			}
++			count, err := o.store.CountRunHistoryByIssue(ctx, id)
++			if err != nil || count > 0 {
++				return count > 0, err
++			}
++			if sessions, ok := o.store.(interface {
++				LoadSessionMetadata(context.Context, string) (persistence.SessionMetadata, bool, error)
++			}); ok {
++				meta, found, err := sessions.LoadSessionMetadata(ctx, id)
++				return found && meta.SessionID != "", err
++			}
++			return false, nil
++		})
++	}
+ 	return o
+ }
+ 
+@@ -929,6 +952,9 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
+ 		})
+ 		DispatchIssue(dispatchCtx, o.state, issue, nil, host, o.makeWorkerFn("", host, resolution.AgentKind, resolution.TemplateID, "", adapter, attemptSettings))
+ 		if entry := o.state.Running[issue.ID]; entry != nil {
++			if admission, ok := o.trackerAdapter.(interface{ RecordAdmissionStart(context.Context, string) }); ok {
++				admission.RecordAdmissionStart(ctx, issue.ID)
++			}
+ 			entry.ContinuationContext = seed
+ 			entry.WorkflowFile = o.workflowFile()
+ 			entry.AgentKind = resolution.AgentKind
+@@ -1268,6 +1294,13 @@ func (o *Orchestrator) refreshParkedIssues(ctx context.Context, candidates []dom
+ 			continue
+ 		}
+ 		seen[issue.ID] = struct{}{}
++		if queue, ok := o.trackerAdapter.(interface {
++			QueueReopened(context.Context, domain.Issue) bool
++		}); ok &&
++			(entry.LabelWriteStatus == nil || entry.LabelWriteStatus.Load() == 1) && queue.QueueReopened(ctx, issue) {
++			unparkIssue(ctx, o.state, issue.ID, "queue_reopened", o.store, o.logger)
++			continue
++		}
+ 		if !observeParkedState(ctx, o.state, o.store, o.logger, entry, issue.ID, issue.State) {
+ 			continue
+ 		}
+diff --git a/internal/orchestrator/park.go b/internal/orchestrator/park.go
+index 1319719..0127c9f 100644
+--- a/internal/orchestrator/park.go
++++ b/internal/orchestrator/park.go
+@@ -5,6 +5,7 @@
+ 	"log/slog"
+ 	"slices"
+ 	"strings"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/sortie-ai/sortie/internal/domain"
+@@ -119,12 +120,17 @@ func parkIssue(state *State, params parkIssueParams) {
+ 	issueID := params.IssueID
+ 	label := params.Label
+ 	tracker := params.TrackerAdapter
++	status := &atomic.Int32{}
++	entry.LabelWriteStatus = status
+ 	state.TrackerOpsWg.Go(func() {
+ 		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+ 		defer cancel()
+ 
+ 		if err := tracker.AddLabel(dctx, issueID, label); err != nil {
++			status.Store(2)
+ 			log.Warn("park label write failed", slog.Any("error", err))
++		} else {
++			status.Store(1)
+ 		}
+ 	})
+ }
+diff --git a/internal/orchestrator/retry.go b/internal/orchestrator/retry.go
+index 0d63deb..d516815 100644
+--- a/internal/orchestrator/retry.go
++++ b/internal/orchestrator/retry.go
+@@ -387,6 +387,19 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ 
+ 	// Re-validate with a single-issue fetch rather than a full candidate
+ 	// sweep: one API request regardless of the tracker's active count.
++	// Gate both queue retries and reaction continuations. The tracker keeps
++	// handoff eligibility separate while applying owner holds on every path.
++	if admission, ok := params.TrackerAdapter.(interface {
++		AdmissionRetryAllowed(context.Context, string, bool) (bool, error)
++	}); ok {
++		allowed, err := admission.AdmissionRetryAllowed(ctx, issueID, popped.ReactionKind != "")
++		if err != nil || !allowed {
++			log.Info("queue retry held", "issue", issueID, "error", err)
++			reschedule(popped.Attempt, 60000, popped.Error)
++			return
++		}
++	}
++
+ 	issue, err := params.TrackerAdapter.FetchIssueByID(ctx, issueID)
+ 	if err != nil {
+ 		var trackerErr *domain.TrackerError
+@@ -742,6 +755,10 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ 	})
+ 	DispatchIssue(dispatchCtx, state, issue, &attempt, host, params.MakeWorkerFn(resumeSessionID, host, agentKind, templateID, popped.ReactionKind, adapter, attemptSettings))
+ 	if entry := state.Running[issue.ID]; entry != nil {
++		if admission, ok := params.TrackerAdapter.(interface{ RecordAdmissionStart(context.Context, string) }); ok {
++			admission.RecordAdmissionStart(ctx, issueID)
++		}
++
+ 		entry.WorkflowFile = params.WorkflowFile
+ 		entry.AgentKind = agentKind
+ 		entry.RuleName = ruleName
+diff --git a/internal/orchestrator/state.go b/internal/orchestrator/state.go
+index 62d3765..74e7c54 100644
+--- a/internal/orchestrator/state.go
++++ b/internal/orchestrator/state.go
+@@ -753,13 +753,16 @@ type BudgetAnnouncement struct {
+ // ParkedEntry is the runtime view of one issue held out of primary
+ // dispatch until the orchestrator observes that a person acted on it.
+ type ParkedEntry struct {
+-	Identifier   string
+-	DisplayID    string
+-	Reason       string // "agent_blocked" or "handoff_absence"
+-	ParkedState  string // tracker state observed at park time; empty when unobserved
+-	Label        string // parking label the orchestrator applied
+-	LabelApplied bool
+-	ParkedAt     time.Time
++	// LabelWriteStatus is runtime-only: 0 pending, 1 succeeded, 2 failed.
++	// Recovered records have nil; their tracker labels are authoritative.
++	LabelWriteStatus *atomic.Int32
++	Identifier       string
++	DisplayID        string
++	Reason           string // "agent_blocked" or "handoff_absence"
++	ParkedState      string // tracker state observed at park time; empty when unobserved
++	Label            string // parking label the orchestrator applied
++	LabelApplied     bool
++	ParkedAt         time.Time
+ }
+ 
+ // StageLineage is the frozen stage.previous pair and chain identifier of a
+diff --git a/internal/scm/github/admission.go b/internal/scm/github/admission.go
+new file mode 100644
+index 0000000..4a7caae
+--- /dev/null
++++ b/internal/scm/github/admission.go
+@@ -0,0 +1,396 @@
++package github
++
++// Admission filters the existing queue without changing labels. All reads fail closed.
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"log/slog"
++	"net/url"
++	"regexp"
++	"sort"
++	"strconv"
++	"strings"
++
++	"github.com/sortie-ai/sortie/internal/domain"
++	"github.com/sortie-ai/sortie/internal/httpkit"
++)
++
++type admissionConfig struct {
++	WIPLimit          int      `json:"wip_limit"`
++	Owner             string   `json:"owner_login"`
++	ActiveLabel       string   `json:"active_label"`
++	ExcludedLabels    []string `json:"excluded_labels"`
++	ParkingLabels     []string `json:"parking_labels"`
++	DecisionLabel     string   `json:"decision_label"`
++	CrossCuttingLabel string   `json:"cross_cutting_label"`
++	MainRedLabels     []string `json:"main_red_labels"`
++}
++
++type admissionState struct {
++	config  admissionConfig
++	history func(context.Context, string) (bool, error)
++	reasons map[string]string
++}
++
++// SetAdmissionHistory connects the adapter to Sortie's real running state and
++// persisted run history; a queue label alone never means an issue has started.
++func (a *GitHubAdapter) SetAdmissionHistory(history func(context.Context, string) (bool, error)) {
++	if a.admission != nil {
++		a.admission.history = history
++	}
++}
++
++func parseAdmission(config map[string]any) (*admissionState, error) {
++	raw, ok := config["admission"]
++	if !ok {
++		return nil, nil
++	}
++	data, err := json.Marshal(raw)
++	if err != nil {
++		return nil, err
++	}
++	var cfg admissionConfig
++	decoder := json.NewDecoder(strings.NewReader(string(data)))
++	decoder.DisallowUnknownFields()
++	if err = decoder.Decode(&cfg); err != nil {
++		return nil, fmt.Errorf("github.admission: %w", err)
++	}
++	if cfg.WIPLimit < 1 || cfg.Owner == "" || cfg.ActiveLabel == "" || cfg.DecisionLabel == "" || cfg.CrossCuttingLabel == "" {
++		return nil, fmt.Errorf("github.admission requires a positive wip_limit, owner_login, active_label, decision_label, cross_cutting_label")
++	}
++	return &admissionState{config: cfg}, nil
++}
++
++type admissionSnapshot struct {
++	issues  map[int]githubIssue
++	prs     map[int]bool
++	started map[int]int
++	count   int
++}
++
++// admissionList deliberately rejects truncated pagination rather than allowing
++// an incomplete count to open new work. REST lists avoid Search's 1000 cap/index lag.
++func admissionList[T any](ctx context.Context, a *GitHubAdapter, path string) ([]T, error) {
++	truncated := false
++	p := httpkit.NewLinkPaginator(a.client, path, url.Values{"state": {"open"}, "per_page": {"100"}}, func(body []byte) ([]T, error) {
++		var rows []T
++		err := json.Unmarshal(body, &rows)
++		return rows, err
++	}, httpkit.PaginatorOptions{MaxPages: maxPages, OnLimitReached: func(int) { truncated = true }})
++	rows, err := p.All(ctx)
++	if err == nil && truncated {
++		err = fmt.Errorf("admission pagination incomplete")
++	}
++	return rows, err
++}
++
++var issueBranch = regexp.MustCompile(`^feature/issue-([0-9]+)$`)
++
++func admissionHas(issue githubIssue, labels ...string) bool {
++	for _, l := range issue.Labels {
++		for _, want := range labels {
++			if strings.EqualFold(l.Name, want) {
++				return true
++			}
++		}
++	}
++	return false
++}
++func (cfg admissionConfig) ownerAssigned(issue githubIssue) bool {
++	for _, user := range issue.Assignees {
++		if strings.EqualFold(user.Login, cfg.Owner) {
++			return true
++		}
++	}
++	return false
++}
++func (cfg admissionConfig) weight(issue githubIssue) int {
++	if cfg.ownerAssigned(issue) || admissionHas(issue, cfg.DecisionLabel) {
++		return 0
++	}
++	if admissionHas(issue, cfg.CrossCuttingLabel) {
++		return 2
++	}
++	return 1
++}
++func (a *GitHubAdapter) admissionSnapshot(ctx context.Context) (admissionSnapshot, error) {
++	s := admissionSnapshot{issues: map[int]githubIssue{}, prs: map[int]bool{}, started: map[int]int{}}
++	rows, err := admissionList[githubIssue](ctx, a, "/repos/"+a.owner+"/"+a.repo+"/issues")
++	if err != nil {
++		return s, err
++	}
++	for _, issue := range rows {
++		if !isPullRequest(issue) {
++			s.issues[issue.Number] = issue
++		}
++	}
++	type pull struct {
++		Head struct {
++			Ref string `json:"ref"`
++		} `json:"head"`
++	}
++	prs, err := admissionList[pull](ctx, a, "/repos/"+a.owner+"/"+a.repo+"/pulls")
++	if err != nil {
++		return s, err
++	}
++	for _, pr := range prs {
++		match := issueBranch.FindStringSubmatch(pr.Head.Ref)
++		if match == nil {
++			continue
++		}
++		n, _ := strconv.Atoi(match[1])
++		s.prs[n] = true
++		if _, ok := s.issues[n]; !ok {
++			data, _, err := a.client.Get(ctx, fmt.Sprintf("/repos/%s/%s/issues/%d", a.owner, a.repo, n), nil)
++			if err != nil {
++				return s, err
++			}
++			var issue githubIssue
++			if err := json.Unmarshal(data, &issue); err != nil {
++				return s, err
++			}
++			s.issues[n] = issue
++		}
++	}
++	cfg := a.admission.config
++	for n, issue := range s.issues {
++		if issue.State != "open" || cfg.ownerAssigned(issue) || !admissionHas(issue, cfg.ActiveLabel) || admissionHas(issue, cfg.ExcludedLabels...) {
++			continue
++		}
++		started := s.prs[n]
++		if !started && admissionHas(issue, cfg.ActiveLabel) {
++			if a.admission.history == nil {
++				return s, fmt.Errorf("admission history is not configured")
++			}
++			var err error
++			started, err = a.admission.history(ctx, strconv.Itoa(n))
++			if err != nil {
++				return s, err
++			}
++		}
++		if !started {
++			continue
++		}
++		w := cfg.weight(issue)
++		if w > 0 {
++			s.started[n] = w
++			s.count += w
++		}
++	}
++	return s, nil
++}
++
++// GitHub's open-blocker summary avoids one dependency request per unblocked
++// queued issue on every poll. Missing summaries still require the native read.
++func (a *GitHubAdapter) admissionBlockers(ctx context.Context, issue githubIssue) ([]githubIssue, error) {
++	if issue.DependenciesSummary != nil && issue.DependenciesSummary.BlockedBy == 0 {
++		return nil, nil
++	}
++	return admissionList[githubIssue](ctx, a, fmt.Sprintf("/repos/%s/%s/issues/%d/dependencies/blocked_by", a.owner, a.repo, issue.Number))
++}
++
++// WIPReport uses exactly the admission snapshot, with no label mutations.
++func (a *GitHubAdapter) WIPReport(ctx context.Context) (string, error) {
++	if a.admission == nil {
++		return "", fmt.Errorf("github.admission is not configured")
++	}
++	s, err := a.admissionSnapshot(ctx)
++	if err != nil {
++		return "", err
++	}
++	nums := make([]int, 0, len(s.started))
++	for n := range s.started {
++		nums = append(nums, n)
++	}
++	sort.Ints(nums)
++	items := ""
++	for _, n := range nums {
++		items += fmt.Sprintf(" #%d", n)
++		if !s.prs[n] {
++			items += "(no PR)"
++		}
++	}
++	report := fmt.Sprintf("wip: %d of %d%s", s.count, a.admission.config.WIPLimit, items)
++	if s.count >= a.admission.config.WIPLimit {
++		report += " - full, new issues wait"
++	}
++	return report, nil
++}
++
++// admissionQueue selects the top queued issues, reserving capacity in this
++// snapshot for each new selection. It is recomputed on every poll: only a PR,
++// a real running worker or durable run history counts as started next time.
++func (a *GitHubAdapter) admissionQueue(ctx context.Context) (map[string]bool, error) {
++	s, err := a.admissionSnapshot(ctx)
++	if err != nil {
++		return nil, err
++	}
++	cfg := a.admission.config
++	blocksStarted := map[int]bool{}
++	blockers := map[int][]githubIssue{}
++	for n := range s.started {
++		refs, err := a.admissionBlockers(ctx, s.issues[n])
++		if err != nil {
++			return nil, err
++		}
++		blockers[n] = refs
++		for _, b := range refs {
++			if b.State != "open" {
++				continue
++			}
++			if b.HTMLURL != "" {
++				parsed, err := url.Parse(b.HTMLURL)
++				if err != nil || parsed.Path != fmt.Sprintf("/%s/%s/issues/%d", a.owner, a.repo, b.Number) {
++					continue
++				}
++			}
++			blocksStarted[b.Number] = true
++		}
++	}
++	candidates := []domain.Issue{}
++	states := a.model.Snapshot()
++	for _, issue := range s.issues {
++		if issue.State == "open" && admissionHas(issue, cfg.ActiveLabel) {
++			candidates = append(candidates, a.normalize(issue, states))
++		}
++	}
++	// Same priority, age and identifier ordering as orchestrator.SortForDispatch.
++	sort.Slice(candidates, func(i, j int) bool {
++		x, y := candidates[i], candidates[j]
++		if x.Priority != nil && y.Priority == nil {
++			return true
++		}
++		if x.Priority == nil && y.Priority != nil {
++			return false
++		}
++		if x.Priority != nil && y.Priority != nil && *x.Priority != *y.Priority {
++			return *x.Priority < *y.Priority
++		}
++		if x.CreatedAt != y.CreatedAt {
++			if x.CreatedAt == "" {
++				return false
++			}
++			if y.CreatedAt == "" {
++				return true
++			}
++			return x.CreatedAt < y.CreatedAt
++		}
++		return x.Identifier < y.Identifier
++	})
++	allowed := map[string]bool{}
++	a.admission.reasons = map[string]string{}
++	for _, candidate := range candidates {
++		n, _ := strconv.Atoi(candidate.Identifier)
++		issue := s.issues[n]
++		weight := cfg.weight(issue)
++		before := s.count
++		reason := "capacity"
++		admit := true
++		switch {
++		case cfg.ownerAssigned(issue):
++			admit, reason = false, "owner-assigned"
++		case admissionHas(issue, cfg.ExcludedLabels...):
++			admit, reason = false, "excluded-label"
++		default:
++			refs, ok := blockers[n]
++			var readErr error
++			if !ok {
++				refs, readErr = a.admissionBlockers(ctx, issue)
++			}
++			if readErr != nil {
++				admit, reason = false, "blockers-unavailable"
++			}
++			for _, b := range refs {
++				if b.State == "open" {
++					admit, reason = false, "open-native-blocker"
++					break
++				}
++			}
++			if admit {
++				_, started := s.started[n]
++				switch {
++				case s.prs[n]:
++					reason = "existing-pr"
++				case started:
++					reason = "prior-run"
++				case admissionHas(issue, cfg.MainRedLabels...):
++					reason = "main-red"
++				case blocksStarted[n]:
++					reason = "blocks-started"
++				case weight == 0:
++					reason = "decision"
++				case s.count+weight <= cfg.WIPLimit:
++				default:
++					admit, reason = false, "wip-full"
++				}
++			}
++		}
++		if admit {
++			allowed[candidate.ID] = true
++			a.admission.reasons[candidate.ID] = reason
++			if _, started := s.started[n]; !started {
++				s.count += weight
++			}
++		}
++		slog.Info("queue admission", "issue", n, "started", before, "reserved_after", s.count,
++			"wip_limit", cfg.WIPLimit, "admitted", admit, "reason", reason)
++	}
++	return allowed, nil
++}
++
++func (a *GitHubAdapter) filterAdmission(ctx context.Context, issues []domain.Issue) ([]domain.Issue, error) {
++	if a.admission == nil {
++		return issues, nil
++	}
++	allowed, err := a.admissionQueue(ctx)
++	if err != nil {
++		return nil, err
++	}
++	filtered := make([]domain.Issue, 0, len(issues))
++	for _, issue := range issues {
++		if allowed[issue.ID] {
++			filtered = append(filtered, issue)
++		}
++	}
++	return filtered, nil
++}
++
++// AdmissionRetryAllowed closes the timer path around candidate filtering.
++func (a *GitHubAdapter) AdmissionRetryAllowed(ctx context.Context, id string, continuation bool) (bool, error) {
++	if a.admission == nil {
++		return true, nil
++	}
++	// Reactions keep the existing handoff eligibility, but an owner assignment
++	// is a hard hold on every path. This raw metadata read fetches no discussion.
++	if continuation {
++		data, _, err := a.client.Get(ctx, fmt.Sprintf("/repos/%s/%s/issues/%s", a.owner, a.repo, url.PathEscape(id)), nil)
++		if err != nil {
++			return false, err
++		}
++		var issue githubIssue
++		if err := json.Unmarshal(data, &issue); err != nil {
++			return false, err
++		}
++		return !a.admission.config.ownerAssigned(issue), nil
++	}
++	allowed, err := a.admissionQueue(ctx)
++	return allowed[id], err
++}
++
++// RecordAdmissionStart logs a real dispatch separately from a poll selection.
++func (a *GitHubAdapter) RecordAdmissionStart(ctx context.Context, id string) {
++	if a.admission == nil {
++		return
++	}
++	s, err := a.admissionSnapshot(ctx)
++	if err != nil {
++		slog.Error("queue start count unavailable", "issue", id, "error", err)
++		return
++	}
++	reason := a.admission.reasons[id]
++	if reason == "" {
++		reason = "continuation"
++	}
++	slog.Info("queue start", "issue", id, "started", s.count, "wip_limit", a.admission.config.WIPLimit, "reason", reason)
++}
+diff --git a/internal/scm/github/admission_test.go b/internal/scm/github/admission_test.go
+new file mode 100644
+index 0000000..f7bc87d
+--- /dev/null
++++ b/internal/scm/github/admission_test.go
+@@ -0,0 +1,282 @@
++package github
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"fmt"
++	"github.com/sortie-ai/sortie/internal/domain"
++	"log/slog"
++	"net/http"
++	"net/http/httptest"
++	"reflect"
++	"sort"
++	"strconv"
++	"strings"
++	"testing"
++)
++
++type admissionFixture struct {
++	issues   []githubIssue
++	prs      []int
++	blockers map[int][]githubIssue
++	started  map[string]bool
++	writes   []string
++	fail     string
++}
++
++func admissionIssue(n int, labels ...string) githubIssue {
++	gi := githubIssue{Number: n, State: "open", Title: "queued", CreatedAt: fmt.Sprintf("2026-10-%02dT00:00:00Z", n)}
++	for _, l := range labels {
++		gi.Labels = append(gi.Labels, githubLabel{Name: l})
++	}
++	return gi
++}
++func admissionAdapter(t *testing.T, f *admissionFixture, limit int) *GitHubAdapter {
++	t.Helper()
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		path := strings.TrimPrefix(r.URL.Path, "/repos/owner/repo/")
++		if r.Method != "GET" {
++			f.writes = append(f.writes, r.Method+" "+path)
++			http.Error(w, "writes forbidden", 500)
++			return
++		}
++		if f.fail != "" && strings.Contains(path, f.fail) {
++			http.Error(w, "unavailable", 503)
++			return
++		}
++		switch {
++		case path == "/search/issues":
++			json.NewEncoder(w).Encode(map[string]any{"total_count": len(f.issues), "items": f.issues})
++		case path == "issues":
++			json.NewEncoder(w).Encode(f.issues)
++		case path == "labels":
++			fmt.Fprint(w, `[{"name":"active"},{"name":"active-alt"}]`)
++		case path == "pulls":
++			prs := []map[string]any{}
++			for _, n := range f.prs {
++				prs = append(prs, map[string]any{"head": map[string]any{"ref": fmt.Sprintf("feature/issue-%d", n)}})
++			}
++			json.NewEncoder(w).Encode(prs)
++		case strings.HasPrefix(path, "issues/"):
++			parts := strings.Split(path, "/")
++			n, _ := strconv.Atoi(parts[1])
++			if strings.HasSuffix(path, "/dependencies/blocked_by") {
++				for _, issue := range f.issues {
++					if issue.Number == n && issue.DependenciesSummary != nil && issue.DependenciesSummary.BlockedBy == 0 {
++						t.Error("zero summary must avoid dependency read")
++					}
++				}
++				refs := f.blockers[n]
++				if refs == nil {
++					refs = []githubIssue{}
++				}
++				json.NewEncoder(w).Encode(refs)
++			} else {
++				for _, issue := range f.issues {
++					if issue.Number == n {
++						json.NewEncoder(w).Encode(issue)
++						return
++					}
++				}
++				http.NotFound(w, r)
++			}
++		default:
++			http.NotFound(w, r)
++		}
++	}))
++	t.Cleanup(srv.Close)
++	a, err := NewGitHubAdapter(map[string]any{"api_key": "fixture", "project": "owner/repo", "endpoint": srv.URL,
++		"active_states": []string{"active", "active-alt"}, "query_filter": "label:active",
++		"admission":       map[string]any{"wip_limit": limit, "owner_login": "Owner", "active_label": "active", "decision_label": "decide", "cross_cutting_label": "cross", "parking_labels": []string{"stuck", "stuck-alt"}, "excluded_labels": []string{"stuck", "stuck-alt", "handoff", "process-cost"}, "main_red_labels": []string{"main-red"}},
++		"priority_labels": map[string]any{"main-red": 0, "priority": 1, "cross": 2}})
++	if err != nil {
++		t.Fatal(err)
++	}
++	adapter := a.(*GitHubAdapter)
++	adapter.SetAdmissionHistory(func(_ context.Context, id string) (bool, error) { return f.started[id], nil })
++	t.Cleanup(func() {
++		if len(f.writes) > 0 {
++			t.Errorf("admission wrote to tracker: %v", f.writes)
++		}
++	})
++	return adapter
++}
++func admissionIDs(issues []domain.Issue) []string {
++	ids := []string{}
++	for _, issue := range issues {
++		ids = append(ids, issue.ID)
++	}
++	sort.Strings(ids)
++	return ids
++}
++func admissionFetch(t *testing.T, a *GitHubAdapter) []string {
++	t.Helper()
++	issues, err := a.FetchCandidateIssues(context.Background())
++	if err != nil {
++		t.Fatal(err)
++	}
++	return admissionIDs(issues)
++}
++func admissionLogs(t *testing.T) *bytes.Buffer {
++	t.Helper()
++	logs := &bytes.Buffer{}
++	old := slog.Default()
++	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
++	t.Cleanup(func() { slog.SetDefault(old) })
++	return logs
++}
++func TestAdmission_TwentyQueuedTopFour(t *testing.T) {
++	f := &admissionFixture{started: map[string]bool{}}
++	for n := 20; n >= 1; n-- {
++		f.issues = append(f.issues, admissionIssue(n, "active"))
++	}
++	// Newer high priority beats oldest; priority ties use age.
++	f.issues[0].Labels = append(f.issues[0].Labels, githubLabel{Name: "priority"})
++	f.issues[1].Labels = append(f.issues[1].Labels, githubLabel{Name: "priority"})
++	f.issues = append(f.issues, admissionIssue(21, "active", "stuck"), admissionIssue(22), admissionIssue(23, "active", "stuck-alt"))
++	f.prs = []int{21, 22}
++	f.started["21"], f.started["22"], f.started["23"] = true, true, true
++	a := admissionAdapter(t, f, 4)
++	report, err := a.WIPReport(context.Background())
++	if err != nil || report != "wip: 0 of 4" {
++		t.Fatalf("parked/non-queue report=%q err=%v", report, err)
++	}
++	logs := admissionLogs(t)
++	want := []string{"1", "19", "2", "20"}
++	if got := admissionFetch(t, a); !reflect.DeepEqual(got, want) {
++		t.Fatalf("top four=%v want=%v", got, want)
++	}
++	if got := strings.Count(logs.String(), "admitted=true"); got != 4 {
++		t.Fatalf("starts=%d: %s", got, logs)
++	}
++	if got := strings.Count(logs.String(), "admitted=false reason=wip-full"); got != 16 {
++		t.Fatalf("holds=%d: %s", got, logs)
++	}
++	for n := 1; n <= 20; n++ {
++		if !strings.Contains(logs.String(), fmt.Sprintf("issue=%d started=", n)) {
++			t.Fatalf("missing count/reason for %d", n)
++		}
++	}
++	for _, id := range want {
++		f.started[id] = true
++	}
++	a.RecordAdmissionStart(context.Background(), "20")
++	if !strings.Contains(logs.String(), "msg=\"queue start\" issue=20 started=4 wip_limit=4 reason=capacity") {
++		t.Fatal(logs.String())
++	}
++	// Even a newly promoted issue waits while the initial four have work.
++	f.issues[2].Labels = append(f.issues[2].Labels, githubLabel{Name: "priority"})
++	if got := admissionFetch(t, a); !reflect.DeepEqual(got, want) {
++		t.Fatalf("poll at WIP=%v", got)
++	}
++	f.issues[19].State = "closed" // The oldest issue completes and frees exactly one place.
++	if got := admissionFetch(t, a); !reflect.DeepEqual(got, []string{"18", "19", "2", "20"}) {
++		t.Fatalf("freed slot=%v", got)
++	}
++}
++func TestAdmission_OnlyActiveQueue(t *testing.T) {
++	remainder := admissionIssue(2)
++	remainder.Title = "Remainder #7: deferred"
++	body := "Found while proving #8"
++	remainder.Body = &body
++	f := &admissionFixture{issues: []githubIssue{admissionIssue(1, "next"), remainder, admissionIssue(3, "main-red"), admissionIssue(4), admissionIssue(5, "active-alt"), admissionIssue(6, "active")}, prs: []int{4}}
++	a := admissionAdapter(t, f, 4)
++	if got := admissionFetch(t, a); !reflect.DeepEqual(got, []string{"6"}) {
++		t.Fatalf("unlabelled/other-label work admitted: %v", got)
++	}
++	for _, id := range []string{"1", "2", "3", "4", "5"} {
++		if ok, err := a.AdmissionRetryAllowed(context.Background(), id, false); err != nil || ok {
++			t.Fatalf("retry %s admitted=%v err=%v", id, ok, err)
++		}
++	}
++}
++func TestAdmission_CountOwnerDecisionAndWeight(t *testing.T) {
++	owner := admissionIssue(2, "active", "main-red")
++	owner.Assignees = []githubUser{{Login: "other"}, {Login: "OWNER"}}
++	f := &admissionFixture{issues: []githubIssue{admissionIssue(1, "active", "cross"), owner, admissionIssue(3, "active", "decide"), admissionIssue(4, "active"), admissionIssue(5), admissionIssue(6, "active"), admissionIssue(7, "active", "cross")}, prs: []int{1, 2, 3, 5, 5}, started: map[string]bool{"4": true, "3": true}}
++	a := admissionAdapter(t, f, 4)
++	report, err := a.WIPReport(context.Background())
++	if err != nil || report != fmt.Sprintf("wip: 3 of 4 #%d #%d(no PR)", 1, 4) {
++		t.Fatalf("report=%s err=%v", report, err)
++	}
++	if got := admissionFetch(t, a); !reflect.DeepEqual(got, []string{"1", "3", "4", "6"}) {
++		t.Fatalf("owner/weight/decision=%v", got)
++	}
++	// No idle overflow: repeated empty-slot polls do not make capacity.
++	for i := 0; i < 3; i++ {
++		if got := admissionFetch(t, a); !reflect.DeepEqual(got, []string{"1", "3", "4", "6"}) {
++			t.Fatalf("overflow=%v", got)
++		}
++	}
++}
++func TestAdmission_CrossCuttingNeedsTwoPlaces(t *testing.T) {
++	f := &admissionFixture{issues: []githubIssue{admissionIssue(1, "active", "cross"), admissionIssue(2, "active")}}
++	a := admissionAdapter(t, f, 1)
++	if got := admissionFetch(t, a); !reflect.DeepEqual(got, []string{"2"}) {
++		t.Fatalf("weighted start=%v", got)
++	}
++}
++func TestAdmission_ExceptionsAndHardRefusals(t *testing.T) {
++	owner := admissionIssue(7, "active", "main-red")
++	owner.Assignees = []githubUser{{Login: "owner"}}
++	f := &admissionFixture{issues: []githubIssue{admissionIssue(1, "active"), admissionIssue(2, "active"), admissionIssue(3, "active", "main-red"), admissionIssue(4, "active"), admissionIssue(5, "active"), admissionIssue(6, "active", "decide"), owner, admissionIssue(8, "active", "main-red"), admissionIssue(9, "active", "stuck")}, prs: []int{5, 7}, started: map[string]bool{"1": true}, blockers: map[int][]githubIssue{1: {admissionIssue(4)}, 8: {admissionIssue(99)}}}
++	a := admissionAdapter(t, f, 1)
++	if got := admissionFetch(t, a); !reflect.DeepEqual(got, []string{"3", "4", "5", "6"}) {
++		t.Fatalf("exceptions=%v", got)
++	}
++	f.blockers[8][0].State = "closed"
++	if got := admissionFetch(t, a); !reflect.DeepEqual(got, []string{"3", "4", "5", "6", "8"}) {
++		t.Fatalf("closed blocker=%v", got)
++	}
++	// A different repository's issue with the same number is not an exception.
++	f.blockers[1][0].HTMLURL = fmt.Sprintf("https://github.com/other/repo/issues/%d", 4)
++	if got := admissionFetch(t, a); !reflect.DeepEqual(got, []string{"3", "5", "6", "8"}) {
++		t.Fatalf("foreign blocker=%v", got)
++	}
++}
++func TestAdmission_FailClosedAndCachedBlockers(t *testing.T) {
++	for _, fail := range []string{"issues", "pulls"} {
++		t.Run(fail, func(t *testing.T) {
++			f := &admissionFixture{issues: []githubIssue{admissionIssue(1, "active")}, fail: fail}
++			a := admissionAdapter(t, f, 4)
++			if _, err := a.FetchCandidateIssues(context.Background()); err == nil {
++				t.Fatal("accepted failed read")
++			}
++		})
++	}
++	f := &admissionFixture{issues: []githubIssue{admissionIssue(10, "active"), admissionIssue(11, "active")}, prs: []int{11}, fail: "issues/10/dependencies/blocked_by"}
++	f.issues[1].DependenciesSummary = &githubDependenciesSummary{BlockedBy: 0}
++	a := admissionAdapter(t, f, 4)
++	logs := admissionLogs(t)
++	if got := admissionFetch(t, a); !reflect.DeepEqual(got, []string{"11"}) {
++		t.Fatalf("cached blocker read=%v", got)
++	}
++	if !strings.Contains(logs.String(), "admitted=false reason=blockers-unavailable") {
++		t.Fatal(logs.String())
++	}
++	a.SetAdmissionHistory(func(context.Context, string) (bool, error) { return false, fmt.Errorf("database unavailable") })
++	if _, err := a.FetchCandidateIssues(context.Background()); err == nil {
++		t.Fatal("accepted failed history read")
++	}
++}
++func TestAdmission_InvalidConfiguration(t *testing.T) {
++	for _, raw := range []any{nil, "x", map[string]any{"wip_limit": 0}, map[string]any{"wip_limit": 1.5}, map[string]any{"wip_limit": -1}} {
++		if _, err := parseAdmission(map[string]any{"admission": raw}); err == nil {
++			t.Fatalf("accepted %v", raw)
++		}
++	}
++}
++
++func TestAdmission_ContinuationOwnerHardHold(t *testing.T) {
++	owner := admissionIssue(2, "handoff")
++	owner.Assignees = []githubUser{{Login: "other"}, {Login: "OWNER"}}
++	f := &admissionFixture{issues: []githubIssue{owner, admissionIssue(3, "handoff")}}
++	a := admissionAdapter(t, f, 1)
++	for _, id := range []string{"2", "3"} {
++		allowed, err := a.AdmissionRetryAllowed(context.Background(), id, true)
++		if err != nil || allowed != (id == "3") {
++			t.Fatalf("continuation %s allowed=%v err=%v", id, allowed, err)
++		}
++	}
++}
+diff --git a/internal/scm/github/parking.go b/internal/scm/github/parking.go
+new file mode 100644
+index 0000000..7327ee0
+--- /dev/null
++++ b/internal/scm/github/parking.go
+@@ -0,0 +1,56 @@
++package github
++
++import (
++	"context"
++	"log/slog"
++	"strings"
++
++	"github.com/sortie-ai/sortie/internal/domain"
++)
++
++// Every parking writer uses AddLabel, including agent-blocked, absence and
++// reaction escalation. Add the parking label first; a failed removal still
++// leaves the issue excluded from admission, and the write reports the error.
++func (a *GitHubAdapter) removeActiveAfterParking(ctx context.Context, issueID, label string) error {
++	if a.admission == nil {
++		return nil
++	}
++	for _, parking := range a.admission.config.ParkingLabels {
++		if !strings.EqualFold(label, parking) {
++			continue
++		}
++		for _, active := range a.model.Snapshot().Active {
++			if err := a.RemoveLabel(ctx, issueID, active); err != nil {
++				return err
++			}
++		}
++		break
++	}
++	return nil
++}
++
++// QueueReopened recognizes the owner's explicit label swap even if Sortie
++// never observed the parking label between parking and the owner's action.
++func (a *GitHubAdapter) QueueReopened(ctx context.Context, issue domain.Issue) bool {
++	if a.admission == nil {
++		return false
++	}
++	// A candidate snapshot can predate the detached parking write. Re-read
++	// labels after that write has completed before accepting an owner requeue.
++	labels, err := a.labelOps(issue.ID).Read(ctx)
++	if err != nil {
++		slog.Warn("parked issue label read failed, retaining park", slog.String("issue", issue.ID))
++		return false
++	}
++	active := false
++	for _, stored := range labels {
++		label := stored.Name
++		for _, parking := range a.admission.config.ParkingLabels {
++			if strings.EqualFold(label, parking) {
++				return false
++			}
++		}
++		active = active || strings.EqualFold(label, a.admission.config.ActiveLabel)
++	}
++	return active
++}
+diff --git a/internal/scm/github/tracker.go b/internal/scm/github/tracker.go
+index b338c8f..783930e 100644
+--- a/internal/scm/github/tracker.go
++++ b/internal/scm/github/tracker.go
+@@ -62,6 +62,7 @@ type GitHubAdapter struct {
+ 	model       *issuekit.LabelStateModel
+ 	// priorityLabels maps a lowercased label to a dispatch priority (mac3).
+ 	priorityLabels map[string]int
++	admission      *admissionState
+ 	// mac10: logins whose comments fetch_comments returns; nil keeps upstream.
+ 	trustedAuthors map[string]struct{}
+ }
+@@ -162,6 +163,11 @@ func NewGitHubAdapter(config map[string]any) (domain.TrackerAdapter, error) {
+ 		return nil, &domain.TrackerError{Kind: domain.ErrTrackerPayload, Message: trustFault}
+ 	}
+ 
++	admission, err := parseAdmission(config)
++	if err != nil {
++		return nil, err
++	}
++
+ 	return &GitHubAdapter{
+ 		StateSource:    source,
+ 		client:         newGitHubClient(endpoint, apiKey, userAgent),
+@@ -171,6 +177,7 @@ func NewGitHubAdapter(config map[string]any) (domain.TrackerAdapter, error) {
+ 		etagCache:      newETagCache(etagCacheSize),
+ 		model:          issuekit.NewLabelStateModel(source, slog.Default()),
+ 		priorityLabels: priorityLabels,
++		admission:      admission,
+ 		trustedAuthors: trustedAuthors,
+ 	}, nil
+ }
+@@ -201,7 +208,10 @@ func (a *GitHubAdapter) FetchCandidateIssues(ctx context.Context) ([]domain.Issu
+ 		issues, fetchErr = a.fetchCandidatesViaIssues(ctx, states)
+ 		return fetchErr
+ 	})
+-	return issues, err
++	if err != nil {
++		return nil, err
++	}
++	return a.filterAdmission(ctx, issues)
+ }
+ 
+ func (a *GitHubAdapter) fetchCandidatesViaIssues(ctx context.Context, states issuekit.LabelStates) ([]domain.Issue, error) {
+@@ -827,7 +837,10 @@ func (a *GitHubAdapter) SetMetrics(m domain.Metrics) {
+ // when the label is blank or the issue does not carry it afterwards.
+ func (a *GitHubAdapter) AddLabel(ctx context.Context, issueID string, label string) error {
+ 	return trackermetrics.Track(a.metrics, "add_label", func() error {
+-		return issuekit.AddIssueLabel(ctx, label, a.labelOps(issueID))
++		if err := issuekit.AddIssueLabel(ctx, label, a.labelOps(issueID)); err != nil {
++			return err
++		}
++		return a.removeActiveAfterParking(ctx, issueID, label)
+ 	})
+ }
+ 

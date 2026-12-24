@@ -1,0 +1,7 @@
+{"timestamp":"2026-10-23T10:00:01Z","type":"session_meta","payload":{"id":"00000000-0000-4000-8000-000000000042","cwd":"WORKSPACE"}}
+{"timestamp":"2026-10-23T10:01:00Z","type":"response_item","payload":{"type":"function_call","call_id":"one","name":"exec_command","arguments":"{\"cmd\":\"pwsh -File scripts/build-example.ps1 -Verify -Token SYNTHETIC_SECRET\"}"}}
+{"timestamp":"2026-10-23T10:02:00Z","type":"response_item","payload":{"type":"custom_tool_call","call_id":"two","name":"exec","input":"await tools.exec_command({cmd: 'pwsh scripts/open-example.ps1 -Token SYNTHETIC_SECRET'})"}}
+{"timestamp":"2026-10-23T10:03:00Z","type":"response_item","payload":{"type":"function_call","call_id":"three","name":"mcp__preview__start_preview","arguments":"{\"ready\":true,\"token\":\"SYNTHETIC_SECRET\"}"}}
+{"timestamp":"2026-10-23T10:04:00Z","type":"response_item","payload":{"type":"function_call_output","output":"SYNTHETIC_SECRET build-example.ps1 -Verify"}}
+{"timestamp":"2026-10-23T10:05:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"SYNTHETIC_SECRET"}]}}
+truncated {

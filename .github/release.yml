@@ -1,0 +1,33 @@
+# GitHub's native "Generate release notes" categorization. Zero custom code: this file
+# is read by the Releases UI and the `POST .../releases/generate-notes` API whenever a release
+# is drafted for a tag on this repo — including the `factory-vX.Y` tags a version-chain
+# milestone close creates (architecture/factory.md, "Version chain (short)").
+#
+# Category order matters: a PR lands in the first category whose `labels` it matches; `"*"`
+# catches whatever nothing above it matched. Order:
+# type:defect -> Fixes, type:task -> Changes, type:process -> Process,
+# area:docs -> Docs, everything else -> Other Changes.
+#
+# Label transfer from issue to the closing PR (so these categories see the right label) is not
+# yet checked by anything — planned as a new Danger pilot rule, not a new standalone
+# script (gate-canon.md Rule 1 item 4).
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release
+  categories:
+    - title: Fixes
+      labels:
+        - type:defect
+    - title: Changes
+      labels:
+        - type:task
+    - title: Process
+      labels:
+        - type:process
+    - title: Docs
+      labels:
+        - area:docs
+    - title: Other Changes
+      labels:
+        - "*"

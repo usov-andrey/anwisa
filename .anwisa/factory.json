@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 2,
+  "targetRepo": "usov-andrey/anwisa",
+  "anwisaRepo": "usov-andrey/anwisa",
+  "pin": "202c0ede6c6ffe31ef5fc8879353a24883b0b4b1",
+  "projectId": "anwisa",
+  "requiredChecks": [
+    "ci-history-check", "exec-bit-check", "verify-stage-id-map-check", "declared-paths-check", "workflow-timeout-check",
+    "label-dictionary-check", "link-check", "function-duplication-check", "brief-background-ban-check",
+    "operational-project-name-check", "publish-scan", "factory-version-chain-sync-check", "pin-reachability-check",
+    "mojibake", "ps1-bom-check", "windows-only-calls-check", "comment-language", "standalone-docs",
+    "worklog-format-check", "context-size", "linked-issue-check",
+    "pr-overlap-gate", "rule-answer-check", "gate-removal-notice-check", "pr-body-check"
+  ],
+  "checkClasses": {
+    "pr-overlap-gate": "waiting",
+    "mojibake": "formatting", "ps1-bom-check": "formatting", "worklog-format-check": "formatting",
+    "comment-language": "formatting", "standalone-docs": "formatting", "exec-bit-check": "formatting",
+    "ci-history-check": "code", "verify-stage-id-map-check": "code", "declared-paths-check": "code", "workflow-timeout-check": "code",
+    "label-dictionary-check": "code", "link-check": "code", "function-duplication-check": "code",
+    "brief-background-ban-check": "code", "operational-project-name-check": "code", "publish-scan": "code",
+    "factory-version-chain-sync-check": "code", "pin-reachability-check": "code",
+    "windows-only-calls-check": "code", "context-size": "code",
+    "linked-issue-check": "code", "rule-answer-check": "code",
+    "gate-removal-notice-check": "code", "pr-body-check": "code"
+  },
+  "merge": { "executor": "github-auto" },
+  "privateRunners": {
+    "labels": ["gates", "verify", "verify-main", "expedite", "probe"]
+  }
+}

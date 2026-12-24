@@ -1,0 +1,42 @@
+{
+  "verify": {
+    "required": true,
+    "source": "verify.yml",
+    "reason": "baseline CI verdict; required since before this issue"
+  },
+  "reuse": {
+    "required": false,
+    "source": "verify.yml",
+    "reason": "Helper job that only looks up a green workflow_dispatch run on the head and hands the answer to `verify` as an output. It is a precondition of `verify` (needs: reuse), which is the required verdict: its lookup step is continue-on-error, so the job stays green and never makes verify skip (a skipped required check reads as passed). Requiring it would add a lock on a door verify already locks."
+  },
+  "linked-issue": {
+    "required": true,
+    "source": "pr-gates.yml",
+    "reason": "already required"
+  },
+  "pr-body": {
+    "required": false,
+    "source": "pr-gates.yml",
+    "reason": "Declare the pr-body job without changing required contexts. Making it required remains a separate owner decision."
+  },
+  "rule-answer-check": {
+    "required": true,
+    "source": "pr-gates.yml",
+    "reason": "already required"
+  },
+  "pr-overlap": {
+    "required": true,
+    "source": "pr-gates.yml",
+    "reason": "Holds a real invariant (no two open PRs racing on the same files past the priority rule); mature, with its own documented staleness trade-off. Promoted to required 2026-08-27."
+  },
+  "gate-removal-notice": {
+    "required": true,
+    "source": "pr-gates.yml",
+    "reason": "Holds a real invariant (it is the one mechanism that notices a gate silently disappearing), and its stale-branch false positive is fixed. Promoted to required 2026-08-29."
+  },
+  "light-gates": {
+    "required": true,
+    "source": "pr-gates.yml",
+    "reason": "These 17 checks were required inside the `verify` context before this move (they are ordinary Invoke-Step failures there, and `verify` itself is required:true above) - moving them to the `gates` lane must not make them any less required. The `light-gates` job publishes this context on every pull_request event, same convention as this file's other pr-gates.yml entries."
+  }
+}

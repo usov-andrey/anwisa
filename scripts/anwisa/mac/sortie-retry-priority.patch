@@ -1,0 +1,389 @@
+diff --git a/internal/orchestrator/exit.go b/internal/orchestrator/exit.go
+index fb03060..f213a51 100644
+--- a/internal/orchestrator/exit.go
++++ b/internal/orchestrator/exit.go
+@@ -277,7 +277,7 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
+ 			ScheduleRetry(state, ScheduleRetryParams{
+ 				IssueID: workerResult.IssueID, Identifier: workerResult.Identifier,
+ 				DisplayID: entry.Issue.DisplayID, Attempt: normalizeAttempt(entry.RetryAttempt),
+-				DelayMS: 60_000, Error: workspace.ErrSetupDeferred.Error(), LastSSHHost: workerResult.SSHHost,
++				DelayMS: priorityRetryDelay(state, entry.Issue.Priority, 60_000), Error: workspace.ErrSetupDeferred.Error(), LastSSHHost: workerResult.SSHHost,
+ 				ContinuationContext: entry.ContinuationContext, ReactionKind: entry.ReactionKind,
+ 				AgentKind: entry.AgentKind, RuleName: entry.RuleName,
+ 				StageLineage: entry.StageLineage, RuleSettingsApplied: entry.RuleSettingsApplied,
+diff --git a/internal/orchestrator/orchestrator.go b/internal/orchestrator/orchestrator.go
+index 75b442a..d7d1621 100644
+--- a/internal/orchestrator/orchestrator.go
++++ b/internal/orchestrator/orchestrator.go
+@@ -577,44 +577,7 @@ func (o *Orchestrator) Run(ctx context.Context) {
+ 			o.handleWorkerExit(ctx, workerExit)
+ 
+ 		case issueID := <-o.retryTimerCh:
+-			cfg := o.workflowManager.Config()
+-			templateHeld := func(id string) bool { return o.workflowManager.PromptTemplateByID(id) != nil }
+-			resolveSelection := func(frozen DispatchResolution, issue domain.Issue) DispatchResolution {
+-				selection, routedAfresh := retrySelection(cfg, templateHeld, frozen, issue, hopRouteOf(o.state, issue.ID))
+-				if routedAfresh {
+-					warnSeveralStageLabels(o.logger, issue, cfg.Dispatch, selection.RuleName)
+-				}
+-				return selection
+-			}
+-			resolveAttemptSettings := func(selection DispatchResolution, sshHost string) AttemptSettings {
+-				return o.resolveAttemptSettings(cfg, selection, sshHost)
+-			}
+-			HandleRetryTimer(o.state, issueID, HandleRetryTimerParams{
+-				Store:                  o.store,
+-				TrackerAdapter:         o.trackerAdapter,
+-				Router:                 o.router,
+-				ActiveStates:           cfg.Tracker.ActiveStates,
+-				TerminalStates:         cfg.Tracker.TerminalStates,
+-				Dispatch:               cfg.Dispatch,
+-				HandoffState:           cfg.Tracker.HandoffState,
+-				MaxRetryBackoffMS:      cfg.Agent.MaxRetryBackoffMS,
+-				MakeWorkerFn:           o.makeWorkerFn,
+-				AgentAdapterByKind:     o.agentAdapterByKind,
+-				ResolveSelection:       resolveSelection,
+-				ResolveAttemptSettings: resolveAttemptSettings,
+-				DefaultAgentKind:       cfg.Agent.Kind,
+-				OnRetryFire:            o.onRetryFire,
+-				Ctx:                    ctx,
+-				Logger:                 o.logger,
+-				MaxSessions:            cfg.Agent.MaxSessions,
+-				MaxConsecutiveAbsences: cfg.Agent.MaxConsecutiveAbsences,
+-				HandoffParkingLabel:    o.handoffParkingLabel,
+-				HandoffEvidencePolicy:  cfg.Tracker.HandoffEvidence,
+-				MaxTokens:              cfg.Agent.MaxTokens,
+-				Metrics:                o.metrics,
+-				HostPool:               o.hostPool,
+-				WorkflowFile:           o.workflowFile(),
+-			})
++			o.handleRetryTimer(ctx, issueID)
+ 			o.updateGauges(time.Now())
+ 			o.notifyObservers()
+ 
+@@ -637,6 +600,50 @@ func (o *Orchestrator) Run(ctx context.Context) {
+ 	}
+ }
+ 
++// handleRetryTimer runs [HandleRetryTimer] for issueID with the
++// configuration in force. The retry timer channel and the tick's
++// priority-order retry pass (mac14) share it.
++func (o *Orchestrator) handleRetryTimer(ctx context.Context, issueID string) {
++	cfg := o.workflowManager.Config()
++	templateHeld := func(id string) bool { return o.workflowManager.PromptTemplateByID(id) != nil }
++	resolveSelection := func(frozen DispatchResolution, issue domain.Issue) DispatchResolution {
++		selection, routedAfresh := retrySelection(cfg, templateHeld, frozen, issue, hopRouteOf(o.state, issue.ID))
++		if routedAfresh {
++			warnSeveralStageLabels(o.logger, issue, cfg.Dispatch, selection.RuleName)
++		}
++		return selection
++	}
++	resolveAttemptSettings := func(selection DispatchResolution, sshHost string) AttemptSettings {
++		return o.resolveAttemptSettings(cfg, selection, sshHost)
++	}
++	HandleRetryTimer(o.state, issueID, HandleRetryTimerParams{
++		Store:                  o.store,
++		TrackerAdapter:         o.trackerAdapter,
++		Router:                 o.router,
++		ActiveStates:           cfg.Tracker.ActiveStates,
++		TerminalStates:         cfg.Tracker.TerminalStates,
++		Dispatch:               cfg.Dispatch,
++		HandoffState:           cfg.Tracker.HandoffState,
++		MaxRetryBackoffMS:      cfg.Agent.MaxRetryBackoffMS,
++		MakeWorkerFn:           o.makeWorkerFn,
++		AgentAdapterByKind:     o.agentAdapterByKind,
++		ResolveSelection:       resolveSelection,
++		ResolveAttemptSettings: resolveAttemptSettings,
++		DefaultAgentKind:       cfg.Agent.Kind,
++		OnRetryFire:            o.onRetryFire,
++		Ctx:                    ctx,
++		Logger:                 o.logger,
++		MaxSessions:            cfg.Agent.MaxSessions,
++		MaxConsecutiveAbsences: cfg.Agent.MaxConsecutiveAbsences,
++		HandoffParkingLabel:    o.handoffParkingLabel,
++		HandoffEvidencePolicy:  cfg.Tracker.HandoffEvidence,
++		MaxTokens:              cfg.Agent.MaxTokens,
++		Metrics:                o.metrics,
++		HostPool:               o.hostPool,
++		WorkflowFile:           o.workflowFile(),
++	})
++}
++
+ // updateGauges recomputes point-in-time gauges from current state and
+ // publishes them. Called from the event loop after tick handling, worker
+ // exits, and retry timer events.
+@@ -820,6 +827,22 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
+ 			continue
+ 		}
+ 
++		// mac14: a retry waiting for a slot (or a priority issue's setup
++		// hold) takes its place in dispatch order instead of its timer.
++		if retry := tickRetryCandidate(o.state, issue); retry != nil {
++			logging.WithIssue(o.logger, issue.ID, issue.Identifier).Info("retry taken in dispatch order",
++				slog.String("retry_error", retry.Error),
++				slog.Int("attempt", retry.Attempt),
++				slog.Bool("priority", issue.Priority != nil),
++			)
++			retry.scheduledAt = time.Time{}
++			o.handleRetryTimer(ctx, issue.ID)
++			if _, running := o.state.Running[issue.ID]; running {
++				dispatched++
++			}
++			continue
++		}
++
+ 		decision := EvaluateCandidate(ctx, issue, o.state, activeSet, terminalSet, o.blockerResolver, pass)
+ 		if !decision.Dispatch {
+ 			if decision.Err != nil {
+diff --git a/internal/orchestrator/retry.go b/internal/orchestrator/retry.go
+index 8642e1f..0d63deb 100644
+--- a/internal/orchestrator/retry.go
++++ b/internal/orchestrator/retry.go
+@@ -605,7 +605,7 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ 
+ 	if !HasAvailableSlots(state, issue.State) {
+ 		nextAttempt := popped.Attempt + 1
+-		delayMS := computeBackoffDelay(nextAttempt, params.MaxRetryBackoffMS)
++		delayMS := priorityRetryDelay(state, issue.Priority, computeBackoffDelay(nextAttempt, params.MaxRetryBackoffMS))
+ 
+ 		log.Warn("no available orchestrator slots, rescheduling retry",
+ 			slog.String("issue_state", issue.State),
+@@ -613,7 +613,7 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ 			slog.Int64("delay_ms", delayMS),
+ 		)
+ 
+-		reschedule(nextAttempt, delayMS, "no available orchestrator slots")
++		reschedule(nextAttempt, delayMS, noSlotsRetryError)
+ 		return
+ 	}
+ 
+diff --git a/internal/orchestrator/retry_priority.go b/internal/orchestrator/retry_priority.go
+new file mode 100644
+index 0000000..14caeb0
+--- /dev/null
++++ b/internal/orchestrator/retry_priority.go
+@@ -0,0 +1,54 @@
++package orchestrator
++
++// Mac build (mac14, 31.10.2026): dispatch priority (mac3) ordered only
++// fresh poll candidates. An issue in the retry queue waited on its own
++// timer, and each "no available orchestrator slots" doubled the wait
++// (40 s, 80 s, 160 s, then 300 s), while every tick handed a freed slot
++// to the best fresh candidate. A priority-0 review held once by
++// before_run lost four slots to unlabelled work.
++//
++// The tick now takes such a retry in its candidate's place in dispatch
++// order (priority, then age), firing it through the retry handler. A
++// slot wait qualifies at any priority: the retry is due and waits only
++// for capacity. A setup hold (mac4) qualifies when the issue has a
++// priority, so it is re-checked at the next tick instead of after its
++// timer. Any other retry keeps its backoff. A priority issue's setup
++// hold and slot-wait backoff never exceed the poll interval.
++
++import (
++	"github.com/sortie-ai/sortie/internal/domain"
++	"github.com/sortie-ai/sortie/internal/workspace"
++)
++
++// noSlotsRetryError is the retry error HandleRetryTimer records when it
++// finds no free orchestrator slot.
++const noSlotsRetryError = "no available orchestrator slots"
++
++// tickRetryCandidate returns the retry entry the tick takes in issue's
++// dispatch-order place, or nil when issue has none or its retry keeps
++// waiting for its timer.
++func tickRetryCandidate(state *State, issue domain.Issue) *RetryEntry {
++	if _, running := state.Running[issue.ID]; running {
++		return nil
++	}
++	retry := state.RetryAttempts[issue.ID]
++	if retry == nil {
++		return nil
++	}
++	switch {
++	case retry.Error == noSlotsRetryError:
++		return retry
++	case retry.Error == workspace.ErrSetupDeferred.Error() && issue.Priority != nil:
++		return retry
++	}
++	return nil
++}
++
++// priorityRetryDelay caps delayMS at the poll interval for an issue with
++// a priority, so its wait never outlasts the next tick's dispatch pass.
++func priorityRetryDelay(state *State, priority *int, delayMS int64) int64 {
++	if priority == nil || state.PollIntervalMS <= 0 {
++		return delayMS
++	}
++	return min(delayMS, int64(state.PollIntervalMS))
++}
+diff --git a/internal/orchestrator/retry_priority_test.go b/internal/orchestrator/retry_priority_test.go
+new file mode 100644
+index 0000000..b4f31e2
+--- /dev/null
++++ b/internal/orchestrator/retry_priority_test.go
+@@ -0,0 +1,164 @@
++package orchestrator
++
++import (
++	"context"
++	"fmt"
++	"log/slog"
++	"testing"
++
++	"github.com/sortie-ai/sortie/internal/config"
++	"github.com/sortie-ai/sortie/internal/domain"
++	"github.com/sortie-ai/sortie/internal/workspace"
++)
++
++// retryPriorityTracker serves the tick's candidates and the retry
++// handler's single-issue fetch from the same issues.
++type retryPriorityTracker struct {
++	*candidateTrackerAdapter
++	byID map[string]domain.Issue
++}
++
++func (r *retryPriorityTracker) FetchIssueByID(_ context.Context, id string) (domain.Issue, error) {
++	return r.byID[id], nil
++}
++
++// A priority-queue case: a priority-0 review in the retry queue and an
++// older unlabelled fresh candidate, one free slot. The tick hands the slot
++// to the priority issue, whether its retry is the setup hold that has not
++// come due yet or a wait for a slot with a 300 s backoff.
++func TestRetryPriority_TickDispatchesPriorityRetryBeforeFresh(t *testing.T) {
++	t.Parallel()
++
++	for _, tc := range []struct {
++		name    string
++		err     string
++		delayMS int64
++	}{
++		{"setup-hold", workspace.ErrSetupDeferred.Error(), 60_000},
++		{"slot-wait", noSlotsRetryError, 300_000},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++
++			zero := 0
++			priority := domain.Issue{ID: "1408", Identifier: "1408", Title: "main red fix review", State: "To Do",
++				Priority: &zero, CreatedAt: "2026-10-31T05:00:00Z", Labels: []string{"anwisa:main-red", "anwisa:stage-review"}}
++			fresh := domain.Issue{ID: "1349", Identifier: "1349", Title: "unlabelled work", State: "To Do",
++				CreatedAt: "2026-10-30T00:00:00Z"}
++
++			cfg := config.ServiceConfig{
++				Tracker:   config.TrackerConfig{Kind: "mock", ActiveStates: []string{"To Do"}, TerminalStates: []string{"Done"}},
++				Polling:   config.PollingConfig{IntervalMS: 60_000},
++				Workspace: config.WorkspaceConfig{Root: t.TempDir()},
++				Hooks:     config.HooksConfig{TimeoutMS: 5000},
++				Agent: config.AgentConfig{Kind: "mock", Command: "/usr/bin/agent", MaxConcurrentAgents: 1,
++					MaxTurns: 1, ReadTimeoutMS: 1000, MaxRetryBackoffMS: 300_000},
++			}
++			pf := passingPreflightRegistries()
++			pf.ReloadWorkflow = func() error { return nil }
++			pf.ConfigFunc = func() config.ServiceConfig { return cfg }
++			lb := &lockedBuf{}
++			state := NewState(60_000, 1, 0, nil, AgentTotals{})
++			o := NewOrchestrator(OrchestratorParams{
++				State:  state,
++				Logger: slog.New(slog.NewTextHandler(lb, nil)),
++				TrackerAdapter: &retryPriorityTracker{
++					candidateTrackerAdapter: &candidateTrackerAdapter{
++						mockTrackerAdapter: &mockTrackerAdapter{},
++						fetchCandidatesFn: func(context.Context) ([]domain.Issue, error) {
++							return []domain.Issue{fresh, priority}, nil
++						},
++					},
++					byID: map[string]domain.Issue{priority.ID: priority, fresh.ID: fresh},
++				},
++				AgentAdapter:    &mockAgentAdapter{},
++				WorkflowManager: &stubWorkflowManager{config: cfg, template: mustParseTemplate(t, "do {{.issue.identifier}}")},
++				Store:           &stubStore{},
++				PreflightParams: pf,
++			})
++
++			state.Claimed[priority.ID] = struct{}{}
++			ScheduleRetry(state, ScheduleRetryParams{IssueID: priority.ID, Identifier: priority.Identifier,
++				Attempt: 3, DelayMS: tc.delayMS, Error: tc.err, AgentKind: "mock"}, noopRetryFire)
++			t.Cleanup(func() { CancelRetry(state, priority.ID) })
++
++			o.handleTick(context.Background())
++			state.WorkerWg.Wait()
++
++			if _, ok := state.Running[priority.ID]; !ok {
++				t.Fatalf("priority retry %s not dispatched; running=%v log:\n%s", priority.ID, runningIDs(state), lb.String())
++			}
++			if _, ok := state.Running[fresh.ID]; ok {
++				t.Fatalf("fresh unlabelled %s took the only slot", fresh.ID)
++			}
++			if _, waiting := state.RetryAttempts[priority.ID]; waiting {
++				t.Fatal("dispatched retry still queued")
++			}
++		})
++	}
++}
++
++// A setup hold of a priority issue, and every slot wait after it, retries
++// within the poll interval; an unlabelled issue keeps the ordinary backoff.
++func TestRetryPriority_DeferredBackoffWithinPollInterval(t *testing.T) {
++	t.Parallel()
++
++	const pollMS = 30_000
++	zero := 0
++
++	t.Run("setup-hold", func(t *testing.T) {
++		t.Parallel()
++		for _, p := range []*int{&zero, nil} {
++			state := exitState(t, "1408", nil)
++			state.PollIntervalMS = pollMS
++			state.Running["1408"].Issue = domain.Issue{ID: "1408", Identifier: "1408", Title: "t", State: "To Do", Priority: p}
++			HandleWorkerExit(state, WorkerResult{IssueID: "1408", Identifier: "1408", ExitKind: WorkerExitError,
++				Error: fmt.Errorf("prepare workspace: %w", workspace.ErrSetupDeferred)}, defaultExitParams(t, &mockExitStore{}))
++			retry := state.RetryAttempts["1408"]
++			if retry == nil || retry.Error != workspace.ErrSetupDeferred.Error() {
++				t.Fatalf("priority=%v: no setup hold retry: %+v", p, retry)
++			}
++			CancelRetry(state, "1408")
++			if p != nil && retry.scheduledDelayMS > pollMS {
++				t.Fatalf("priority setup hold waits %d ms, poll interval %d ms", retry.scheduledDelayMS, pollMS)
++			}
++			if p == nil && retry.scheduledDelayMS != 60_000 {
++				t.Fatalf("unlabelled setup hold waits %d ms, want 60000", retry.scheduledDelayMS)
++			}
++		}
++	})
++
++	t.Run("slot-wait", func(t *testing.T) {
++		t.Parallel()
++		for _, p := range []*int{&zero, nil} {
++			state := NewState(pollMS, 1, 0, nil, AgentTotals{})
++			state.Running["OTHER"] = &RunningEntry{Identifier: "OTHER", Issue: candidateIssue("OTHER", "OTHER", "To Do")}
++			state.Claimed["1408"] = struct{}{}
++			// Attempt 6 is the fifth slot wait after a hold: 320 s uncapped, 300 s at the default ceiling.
++			state.RetryAttempts["1408"] = &RetryEntry{IssueID: "1408", Identifier: "1408", Attempt: 6,
++				Error: workspace.ErrSetupDeferred.Error()}
++			issue := candidateIssue("1408", "1408", "To Do")
++			issue.Priority = p
++			HandleRetryTimer(state, "1408", defaultRetryParams(t, &mockRetryStore{}, &mockRetryTracker{fetchedIssue: issue}))
++			retry := state.RetryAttempts["1408"]
++			if retry == nil || retry.Error != noSlotsRetryError {
++				t.Fatalf("priority=%v: no slot-wait retry: %+v", p, retry)
++			}
++			CancelRetry(state, "1408")
++			if p != nil && retry.scheduledDelayMS > pollMS {
++				t.Fatalf("priority slot wait backs off %d ms, poll interval %d ms", retry.scheduledDelayMS, pollMS)
++			}
++			if p == nil && retry.scheduledDelayMS != 300_000 {
++				t.Fatalf("unlabelled slot wait backs off %d ms, want 300000", retry.scheduledDelayMS)
++			}
++		}
++	})
++}
++
++func runningIDs(state *State) []string {
++	ids := make([]string, 0, len(state.Running))
++	for id := range state.Running {
++		ids = append(ids, id)
++	}
++	return ids
++}

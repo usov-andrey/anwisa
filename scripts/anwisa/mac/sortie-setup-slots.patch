@@ -1,0 +1,501 @@
+diff --git a/internal/orchestrator/admission_test.go b/internal/orchestrator/admission_test.go
+index 9144e91..8e039c0 100644
+--- a/internal/orchestrator/admission_test.go
++++ b/internal/orchestrator/admission_test.go
+@@ -124,7 +124,8 @@ func TestAdmission_TickDispatchesOnlyTopFour(t *testing.T) {
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
+-	ctx := context.Background()
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
+ 	store, err := persistence.Open(ctx, ":memory:")
+ 	if err != nil {
+ 		t.Fatal(err)
+@@ -138,7 +139,18 @@ func TestAdmission_TickDispatchesOnlyTopFour(t *testing.T) {
+ 	pf.ReloadWorkflow = func() error { return nil }
+ 	pf.ConfigFunc = func() config.ServiceConfig { return cfg }
+ 	state := NewState(60000, 20, 0, nil, AgentTotals{})
+-	o := NewOrchestrator(OrchestratorParams{State: state, TrackerAdapter: tracker, Store: store, AgentAdapter: &mockAgentAdapter{}, WorkflowManager: &stubWorkflowManager{config: cfg, template: mustParseTemplate(t, "work")}, PreflightParams: pf})
++	// Keep dispatched workers alive: Running describes current occupancy, not
++	// dispatch history, because the tick drains completed exits before reporting.
++	agent := &mockAgentAdapter{runTurnFn: func(ctx context.Context, _ domain.Session, _ domain.RunTurnParams) (domain.TurnResult, error) {
++		<-ctx.Done()
++		return domain.TurnResult{}, ctx.Err()
++	}}
++	o := NewOrchestrator(OrchestratorParams{State: state, TrackerAdapter: tracker, Store: store, AgentAdapter: agent, WorkflowManager: &stubWorkflowManager{config: cfg, template: mustParseTemplate(t, "work")}, PreflightParams: pf})
++	defer func() {
++		cancel()
++		state.WorkerWg.Wait()
++		o.cancelRetryTimers()
++	}()
+ 	for _, id := range []string{"1", "2"} {
+ 		row := persistence.ParkedIssue{IssueID: id, Identifier: id, Reason: parkReasonAgentBlocked, ParkedState: "active", Label: "stuck", LabelApplied: id == "1"}
+ 		if err := store.UpsertParkedIssue(ctx, row); err != nil {
+@@ -163,7 +175,6 @@ func TestAdmission_TickDispatchesOnlyTopFour(t *testing.T) {
+ 	}
+ 	status.Store(1)
+ 	o.handleTick(ctx)
+-	state.WorkerWg.Wait()
+ 	if len(state.Parked) != 0 {
+ 		t.Fatalf("relabelled issues stayed parked: %v", state.Parked)
+ 	}
+diff --git a/internal/orchestrator/orchestrator.go b/internal/orchestrator/orchestrator.go
+index 8ce469c..3986729 100644
+--- a/internal/orchestrator/orchestrator.go
++++ b/internal/orchestrator/orchestrator.go
+@@ -5,6 +5,7 @@
+ import (
+ 	"cmp"
+ 	"context"
++	"errors"
+ 	"fmt"
+ 	"log/slog"
+ 	"slices"
+@@ -17,6 +18,7 @@
+ 	"github.com/sortie-ai/sortie/internal/notify/route"
+ 	"github.com/sortie-ai/sortie/internal/persistence"
+ 	"github.com/sortie-ai/sortie/internal/prompt"
++	"github.com/sortie-ai/sortie/internal/workspace"
+ )
+ 
+ // WorkflowManager provides the current workflow config and prompt template.
+@@ -293,6 +295,9 @@ type Orchestrator struct {
+ 	// most recent tick, empty at construction. Read and written only by
+ 	// handleTick.
+ 	reportedAdvisories []config.Advisory
++
++	// A completed setup can leave admitted work waiting until the next poll.
++	setupSlotFreed bool
+ }
+ 
+ // NewOrchestrator creates an [Orchestrator] with all dependencies wired.
+@@ -533,6 +538,9 @@ func (o *Orchestrator) handleWorkerExit(ctx context.Context, workerExit WorkerRe
+ 	cfg := o.workflowManager.Config()
+ 	o.updateRouter(cfg)
+ 	for _, result := range exits {
++		if errors.Is(result.Error, workspace.ErrSetupDeferred) && result.TurnsStarted == 0 && result.SessionID == "" {
++			o.setupSlotFreed = true
++		}
+ 		HandleWorkerExit(o.state, result, HandleWorkerExitParams{
+ 			Store:                             o.store,
+ 			MaxRetryBackoffMS:                 cfg.Agent.MaxRetryBackoffMS,
+@@ -594,10 +602,20 @@ func (o *Orchestrator) Run(ctx context.Context) {
+ 
+ 		case <-tickTimer.C:
+ 			o.handleTick(ctx)
+-			tickTimer.Reset(time.Duration(o.state.PollIntervalMS) * time.Millisecond)
++			if o.setupSlotFreed && GlobalAvailableSlots(o.state.MaxConcurrentAgents, len(o.state.Running)) > 0 {
++				o.setupSlotFreed = false
++				tickTimer.Reset(0)
++			} else {
++				o.setupSlotFreed = false
++				tickTimer.Reset(time.Duration(o.state.PollIntervalMS) * time.Millisecond)
++			}
+ 
+ 		case workerExit := <-o.workerExitCh:
+ 			o.handleWorkerExit(ctx, workerExit)
++			if o.setupSlotFreed {
++				o.setupSlotFreed = false
++				tickTimer.Reset(0)
++			}
+ 
+ 		case issueID := <-o.retryTimerCh:
+ 			o.handleRetryTimer(ctx, issueID)
+@@ -716,6 +734,8 @@ func (o *Orchestrator) applyWorkerConfig(cfg config.ServiceConfig) []config.Advi
+ // fails, keeping state aligned with the tracker using last-known-good
+ // config. Dispatch is the only step gated on preflight success.
+ func (o *Orchestrator) handleTick(ctx context.Context) {
++	o.setupSlotFreed = false
++	o.drainCompletedWorkers(ctx)
+ 	tickStart := time.Now()
+ 	pollResult := outcomeSuccess
+ 	defer func() {
+@@ -838,10 +858,20 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
+ 	// per-state limit is full so other states can still dispatch.
+ 	pass := &TickResolution{offset: o.state.BlockerReadOffset}
+ 
++	// A completed worker may hand off or release its claim while the poll's
++	// candidate snapshot still says active. Do not redispatch that old snapshot.
++	runningAtDispatch := make(map[string]bool, len(o.state.Running))
++	for id := range o.state.Running {
++		runningAtDispatch[id] = true
++	}
+ 	var dispatched, dispatchedByRule, dispatchedByDefault, dispatchedByFallback int
+ 	var heldByBlockers, blockersUnresolvedHeld, blockersNotReadHeld, blockersIncompleteHeld int
+ 	var readFailures int
+ 	for _, issue := range sorted {
++		o.drainCompletedWorkers(ctx)
++		if runningAtDispatch[issue.ID] {
++			continue
++		}
+ 		if GlobalAvailableSlots(o.state.MaxConcurrentAgents, len(o.state.Running)) == 0 {
+ 			break
+ 		}
+@@ -1004,6 +1034,7 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
+ 		)
+ 	}
+ 
++	o.drainCompletedWorkers(ctx)
+ 	o.logger.Info("tick completed",
+ 		slog.Int("candidates", len(sorted)),
+ 		slog.Int("dispatched", dispatched),
+@@ -1012,6 +1043,7 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
+ 		slog.Int("dispatched_by_fallback", dispatchedByFallback),
+ 		slog.Int("running", len(o.state.Running)),
+ 		slog.Int("retrying", len(o.state.RetryAttempts)),
++		slog.Int("deferred_waiting", setupDeferredWaiting(o.state)),
+ 		slog.Int("held_by_blockers", heldByBlockers),
+ 		slog.Int("blockers_unresolved", blockersUnresolvedHeld),
+ 		slog.Int("blockers_not_read", blockersNotReadHeld),
+@@ -1814,3 +1846,23 @@ func (o *Orchestrator) RefreshFunc() func() bool {
+ 		}
+ 	}
+ }
++
++// Keep exit handling on the event-loop goroutine, including when tracker reads
++// let workers finish during a tick. The handler drains the whole queued batch.
++func (o *Orchestrator) drainCompletedWorkers(ctx context.Context) {
++	select {
++	case result := <-o.workerExitCh:
++		o.handleWorkerExit(ctx, result)
++	default:
++	}
++}
++
++func setupDeferredWaiting(state *State) int {
++	count := 0
++	for id, retry := range state.RetryAttempts {
++		if retry.Error == workspace.ErrSetupDeferred.Error() && state.Running[id] == nil {
++			count++
++		}
++	}
++	return count
++}
+diff --git a/internal/orchestrator/retry_priority.go b/internal/orchestrator/retry_priority.go
+index 14caeb0..919f53a 100644
+--- a/internal/orchestrator/retry_priority.go
++++ b/internal/orchestrator/retry_priority.go
+@@ -11,13 +11,15 @@
+ // order (priority, then age), firing it through the retry handler. A
+ // slot wait qualifies at any priority: the retry is due and waits only
+ // for capacity. A setup hold (mac4) qualifies when the issue has a
+-// priority, so it is re-checked at the next tick instead of after its
+-// timer. Any other retry keeps its backoff. A priority issue's setup
+-// hold and slot-wait backoff never exceed the poll interval.
++// priority. Since mac20, setup holds qualify only once due; an earlier
++// tick cannot occupy idle slots by re-running deferred setup. Any other retry
++// keeps its backoff. A priority issue's setup hold and slot-wait backoff never
++// exceed the poll interval.
+ 
+ import (
+ 	"github.com/sortie-ai/sortie/internal/domain"
+ 	"github.com/sortie-ai/sortie/internal/workspace"
++	"time"
+ )
+ 
+ // noSlotsRetryError is the retry error HandleRetryTimer records when it
+@@ -38,7 +40,7 @@ func tickRetryCandidate(state *State, issue domain.Issue) *RetryEntry {
+ 	switch {
+ 	case retry.Error == noSlotsRetryError:
+ 		return retry
+-	case retry.Error == workspace.ErrSetupDeferred.Error() && issue.Priority != nil:
++	case retry.Error == workspace.ErrSetupDeferred.Error() && retry.DueAtMS <= time.Now().UnixMilli():
+ 		return retry
+ 	}
+ 	return nil
+diff --git a/internal/orchestrator/retry_priority_test.go b/internal/orchestrator/retry_priority_test.go
+index b4f31e2..4f5bbcf 100644
+--- a/internal/orchestrator/retry_priority_test.go
++++ b/internal/orchestrator/retry_priority_test.go
+@@ -5,6 +5,7 @@
+ 	"fmt"
+ 	"log/slog"
+ 	"testing"
++	"time"
+ 
+ 	"github.com/sortie-ai/sortie/internal/config"
+ 	"github.com/sortie-ai/sortie/internal/domain"
+@@ -25,7 +26,7 @@ func (r *retryPriorityTracker) FetchIssueByID(_ context.Context, id string) (dom
+ // A priority-queue case: a priority-0 review in the retry queue and an
+ // older unlabelled fresh candidate, one free slot. The tick hands the slot
+-// to the priority issue, whether its retry is the setup hold that has not
+-// come due yet or a wait for a slot with a 300 s backoff.
++// to the priority issue, whether its retry is a setup hold that has
++// come due or a wait for a slot with a 300 s backoff.
+ func TestRetryPriority_TickDispatchesPriorityRetryBeforeFresh(t *testing.T) {
+ 	t.Parallel()
+ 
+@@ -34,7 +35,7 @@ func TestRetryPriority_TickDispatchesPriorityRetryBeforeFresh(t *testing.T) {
+ 		err     string
+ 		delayMS int64
+ 	}{
+-		{"setup-hold", workspace.ErrSetupDeferred.Error(), 60_000},
++		{"setup-hold", workspace.ErrSetupDeferred.Error(), -1},
+ 		{"slot-wait", noSlotsRetryError, 300_000},
+ 	} {
+ 		t.Run(tc.name, func(t *testing.T) {
+@@ -81,6 +82,10 @@ func TestRetryPriority_TickDispatchesPriorityRetryBeforeFresh(t *testing.T) {
+ 			ScheduleRetry(state, ScheduleRetryParams{IssueID: priority.ID, Identifier: priority.Identifier,
+ 				Attempt: 3, DelayMS: tc.delayMS, Error: tc.err, AgentKind: "mock"}, noopRetryFire)
+ 			t.Cleanup(func() { CancelRetry(state, priority.ID) })
++			if tc.err == workspace.ErrSetupDeferred.Error() {
++				state.RetryAttempts[priority.ID].DueAtMS = time.Now().Add(-time.Second).UnixMilli()
++				state.RetryAttempts[priority.ID].scheduledAt = time.Time{}
++			}
+ 
+ 			o.handleTick(context.Background())
+ 			state.WorkerWg.Wait()
+diff --git a/internal/orchestrator/setup_slots_test.go b/internal/orchestrator/setup_slots_test.go
+new file mode 100644
+index 0000000..186d5e0
+--- /dev/null
++++ b/internal/orchestrator/setup_slots_test.go
+@@ -0,0 +1,247 @@
++package orchestrator
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"log/slog"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/sortie-ai/sortie/internal/config"
++	"github.com/sortie-ai/sortie/internal/domain"
++	"github.com/sortie-ai/sortie/internal/persistence"
++	"github.com/sortie-ai/sortie/internal/prompt"
++	githubscm "github.com/sortie-ai/sortie/internal/scm/github"
++	"github.com/sortie-ai/sortie/internal/workflow"
++)
++
++// Real exit-75 hooks, SQLite, GitHub admission, tick and worker dispatch. No
++// production scheduling seam: only the external tracker and agent are local.
++func TestSetupSlots(t *testing.T) {
++	for _, mode := range []string{"waiting", "queued", "event-loop"} {
++		t.Run(mode, func(t *testing.T) { testSetupSlots(t, mode) })
++	}
++}
++
++func testSetupSlots(t *testing.T, mode string) {
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	active := "active"
++	if path := os.Getenv("SORTIE_TEMPLATE_WORKFLOW"); path != "" {
++		t.Setenv("SORTIE_GH_TOKEN", "fixture")
++		wf, err := workflow.Load(path)
++		if err != nil {
++			t.Fatal(err)
++		}
++		cfg, err := config.NewServiceConfig(wf.Config)
++		if err != nil {
++			t.Fatal(err)
++		}
++		active = cfg.Tracker.ActiveStates[0]
++	}
++	rows := []map[string]any{}
++	for n := 1; n <= 5; n++ {
++		labels := []map[string]string{{"name": active}}
++		if n <= 3 {
++			labels = append(labels, map[string]string{"name": "priority"}, map[string]string{"name": "stage-review"})
++		}
++		rows = append(rows, map[string]any{"number": n, "state": "open", "title": "work", "created_at": fmt.Sprintf("2026-10-%02dT00:00:00Z", n), "labels": labels, "issue_dependencies_summary": map[string]int{"blocked_by": 0, "total_blocked_by": 0}})
++	}
++	var searches atomic.Int32
++	firstPoll := make(chan struct{}, 1)
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.Method != "GET" {
++			t.Errorf("unexpected write: %s %s", r.Method, r.URL.Path)
++		}
++		switch {
++		case r.URL.Path == "/search/issues":
++			if mode == "event-loop" && searches.Add(1) == 1 {
++				json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total_count": 0})
++				return
++			}
++			json.NewEncoder(w).Encode(map[string]any{"items": rows, "total_count": len(rows)})
++		case strings.HasSuffix(r.URL.Path, "/labels"):
++			json.NewEncoder(w).Encode([]map[string]string{{"name": active}})
++		case strings.HasSuffix(r.URL.Path, "/issues"):
++			json.NewEncoder(w).Encode(rows)
++		case strings.Contains(r.URL.Path, "/dependencies/"), strings.HasSuffix(r.URL.Path, "/comments"):
++			fmt.Fprint(w, `[]`)
++		case strings.Contains(r.URL.Path, "/issues/"):
++			var n int
++			fmt.Sscanf(r.URL.Path, "/repos/owner/repo/issues/%d", &n)
++			if n >= 1 && n <= 5 {
++				json.NewEncoder(w).Encode(rows[n-1])
++			} else {
++				fmt.Fprint(w, `{}`)
++			}
++		default:
++			fmt.Fprint(w, `[]`)
++		}
++	}))
++	defer srv.Close()
++	tracker, err := githubscm.NewGitHubAdapter(map[string]any{"api_key": "fixture", "project": "owner/repo", "endpoint": srv.URL, "active_states": []string{active}, "query_filter": "label:" + active, "priority_labels": map[string]any{"priority": 1}, "admission": map[string]any{"wip_limit": 4, "owner_login": "owner", "active_label": active, "decision_label": "decide", "cross_cutting_label": "cross", "parking_labels": []string{"stuck"}}})
++	if err != nil {
++		t.Fatal(err)
++	}
++	store, err := persistence.Open(ctx, filepath.Join(t.TempDir(), "sortie.db"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer store.Close()
++	if err = store.Migrate(ctx); err != nil {
++		t.Fatal(err)
++	}
++	for n := 1; n <= 3; n++ {
++		if _, err = store.AppendRunHistory(ctx, persistence.RunHistory{IssueID: fmt.Sprint(n), Identifier: fmt.Sprint(n), Status: "succeeded", TurnsCompleted: 1, StartedAt: "2026-10-31T00:00:00Z", CompletedAt: "2026-10-31T00:01:00Z"}); err != nil {
++			t.Fatal(err)
++		}
++	}
++	cfg := defaultWorkerConfig(t.TempDir())
++	cfg.Tracker.Kind = "mock"
++	cfg.Agent.Command = "/usr/bin/agent"
++	cfg.Tracker.ActiveStates = []string{active}
++	cfg.Agent.MaxConcurrentAgents = 3
++	cfg.Agent.MaxTurns = 1
++	cfg.Polling.IntervalMS = 60000
++	ready := filepath.Join(t.TempDir(), "ready")
++	cfg.Hooks.BeforeRun = `test -f '` + ready + `' || exit 75`
++	pf := passingPreflightRegistries()
++	pf.ReloadWorkflow = func() error { return nil }
++	pf.ConfigFunc = func() config.ServiceConfig { return cfg }
++	state := NewState(60000, 3, 0, nil, AgentTotals{})
++	logs := &lockedBuf{}
++	started := make(chan string, 10)
++	agent := &mockAgentAdapter{startSessionFn: func(_ context.Context, p domain.StartSessionParams) (domain.Session, error) {
++		started <- filepath.Base(p.WorkspacePath)
++		return domain.Session{ID: "session-" + filepath.Base(p.WorkspacePath)}, nil
++	}, runTurnFn: func(ctx context.Context, _ domain.Session, _ domain.RunTurnParams) (domain.TurnResult, error) {
++		<-ctx.Done()
++		return domain.TurnResult{}, ctx.Err()
++	}}
++	o := NewOrchestrator(OrchestratorParams{State: state, TrackerAdapter: tracker, Store: store, AgentAdapter: agent, Logger: slog.New(slog.NewJSONHandler(logs, nil)), WorkflowManager: &stubWorkflowManager{config: cfg, template: mustParseTemplate(t, "work")}, PreflightParams: pf, Observers: []Observer{setupSlotsObserver{firstPoll}}})
++	done := make(chan struct{})
++	loopStarted := false
++	defer func() {
++		cancel()
++		if loopStarted {
++			<-done
++		} else {
++			state.WorkerWg.Wait()
++			o.cancelRetryTimers()
++		}
++	}()
++	// Run three real setups, and either handle their exits now or leave them in
++	// the same channel the production event loop reads during a slow poll.
++	for n := 1; n <= 3; n++ {
++		id := fmt.Sprint(n)
++		issue := candidateIssue(id, id, active)
++		p := 1
++		issue.Priority = &p
++		issue.Labels = []string{active, "stage-review"}
++		DispatchIssue(ctx, state, issue, nil, "", func(ctx context.Context, issue domain.Issue, attempt *int) {
++			RunWorkerAttempt(ctx, issue, attempt, WorkerDeps{TrackerAdapter: tracker, AgentAdapter: agent, ConfigFunc: func() config.ServiceConfig { return cfg }, PromptTemplateByIDFunc: func(string) *prompt.Template { return mustParseTemplate(t, "work") }, OnExit: func(_ string, result WorkerResult) { o.workerExitCh <- result }, OnEvent: func(string, domain.AgentEvent) {}, Logger: discardLogger()})
++		})
++	}
++	state.WorkerWg.Wait()
++	if len(state.Running) != 3 {
++		t.Fatalf("setups did not reserve three slots: %v", runningIDs(state))
++	}
++	if mode == "waiting" {
++		o.drainCompletedWorkers(ctx)
++	}
++	var exits []WorkerResult
++	if mode == "event-loop" {
++		for i := 0; i < 3; i++ {
++			exits = append(exits, <-o.workerExitCh)
++		}
++	}
++	if mode == "waiting" {
++		for _, r := range state.RetryAttempts {
++			r.TimerHandle.Stop()
++			r.DueAtMS = time.Now().Add(time.Hour).UnixMilli()
++		}
++	}
++
++	// The first new setup is allowed, while the recorded review exits remain 75.
++	if err = os.WriteFile(ready, []byte("ready"), 0600); err != nil {
++		t.Fatal(err)
++	}
++	if mode == "event-loop" {
++		loopStarted = true
++		go func() { o.Run(ctx); close(done) }()
++		select {
++		case <-firstPoll:
++		case <-time.After(10 * time.Second):
++			t.Fatal("initial poll missing")
++		}
++		for _, result := range exits {
++			o.workerExitCh <- result
++		}
++	} else {
++		o.handleTick(ctx)
++	}
++	select {
++	case id := <-started:
++		if id != "4" {
++			t.Fatalf("deferred review stole slot; started %s; log:\n%s", id, logs.String())
++		}
++	case <-time.After(10 * time.Second):
++		t.Fatalf("admitted issue starved; log:\n%s", logs.String())
++	}
++	if mode == "event-loop" {
++		cancel()
++		return
++	}
++	if state.Running["4"] == nil || state.Running["5"] != nil || len(state.Running) != 1 || len(state.RetryAttempts) != 3 {
++		t.Fatalf("wrong running/waits/WIP: running=%v retries=%v log:\n%s", runningIDs(state), state.RetryAttempts, logs.String())
++	}
++	if !strings.Contains(logs.String(), `"running":1,"retrying":3,"deferred_waiting":3`) {
++		t.Fatalf("tick counts wrong:\n%s", logs.String())
++	}
++	for n := 1; n <= 3; n++ {
++		count, err := store.CountRunHistoryByIssue(ctx, fmt.Sprint(n))
++		if err != nil || count != 1 {
++			t.Fatalf("setup consumed history: %d %v", count, err)
++		}
++	}
++	// A future retry is ignored even if its timer event was already queued.
++	o.handleRetryTimer(ctx, "1")
++	if state.Running["1"] != nil {
++		t.Fatal("future retry dispatched")
++	}
++	// A due retry takes an available slot, preserving its frozen route/attempt.
++	r := state.RetryAttempts["1"]
++	r.TimerHandle.Stop()
++	r.DueAtMS = time.Now().Add(-time.Second).UnixMilli()
++	r.scheduledAt = time.Time{}
++	o.handleRetryTimer(ctx, "1")
++	select {
++	case id := <-started:
++		if id != "1" {
++			t.Fatalf("due retry did not take next slot: %s", id)
++		}
++	case <-time.After(10 * time.Second):
++		t.Fatalf("due retry starved; log:\n%s", logs.String())
++	}
++	cancel()
++	state.WorkerWg.Wait()
++	o.cancelRetryTimers()
++	// Consume worker exits before the store/HTTP fixture closes.
++	o.drainCompletedWorkers(context.Background())
++}
++
++type setupSlotsObserver struct{ polled chan struct{} }
++
++func (o setupSlotsObserver) OnStateChange() {
++	select {
++	case o.polled <- struct{}{}:
++	default:
++	}
++}

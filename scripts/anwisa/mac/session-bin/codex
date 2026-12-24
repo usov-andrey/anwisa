@@ -1,0 +1,7 @@
+#!/bin/sh
+# Sortie starts the codex agent here first: session-tmp.py gives it its own TMPDIR.
+if [ -f "@DIR@/app.json" ] || [ "${SORTIE_GH_TOKEN_FILE:-}" = "@DIR@/.app-token/token.json" ]; then
+  # Login profiles and shell snapshots can put the host's gh ahead of app-bin.
+  set -- -c allow_login_shell=false --disable shell_snapshot "$@"
+fi
+exec python3 -B "@DIR@/session-tmp.py" run -- codex "$@"

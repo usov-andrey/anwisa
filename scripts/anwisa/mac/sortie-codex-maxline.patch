@@ -1,0 +1,27 @@
+diff --git a/internal/agent/codex/codex.go b/internal/agent/codex/codex.go
+index e105468..0c8687d 100644
+--- a/internal/agent/codex/codex.go
++++ b/internal/agent/codex/codex.go
+@@ -536,7 +536,10 @@ func (a *CodexAdapter) StartSession(ctx context.Context, params domain.StartSess
+ 	state.inbox = jsonrpc.NewInbox[jsonrpc.Message]()
+ 	state.readerDone = make(chan struct{})
+ 
+-	state.conn = jsonrpc.NewConn(prefixedStdin, pipes.Stdout, jsonrpc.Deliver(state.inbox, identity))
++	// mac2 (23.10.2026): a turn that views a full-size image sends one event over 1 MiB, and
++	// the default bound ended every such run with "bufio.Scanner: token too long".
++	state.conn = jsonrpc.NewConn(prefixedStdin, pipes.Stdout, jsonrpc.Deliver(state.inbox, identity),
++		jsonrpc.WithMaxLineBytes(codexMaxLineBytes))
+ 	// Started before the handshake so the handshake wait loops observe
+ 	// a closed inbox, rather than timing out, when stdout ends mid-handshake.
+ 	go watchTermination(state)
+diff --git a/internal/agent/codex/maxline_mac.go b/internal/agent/codex/maxline_mac.go
+new file mode 100644
+index 0000000..67adb3a
+--- /dev/null
++++ b/internal/agent/codex/maxline_mac.go
+@@ -0,0 +1,5 @@
++package codex
++
++// codexMaxLineBytes bounds one message from the Codex app server. Local patch mac2
++// (23.10.2026): full-size images in a turn exceed the shared one-mebibyte default.
++const codexMaxLineBytes = 64 * 1024 * 1024

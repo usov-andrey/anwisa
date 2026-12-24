@@ -1,0 +1,12 @@
+{
+  "branchProtection": {
+    "branch": "main",
+    "strict": true,
+    "requiredContexts": [
+      {
+        "context": "fixture-ci",
+        "publisherAppId": 12345
+      }
+    ]
+  }
+}

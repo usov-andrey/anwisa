@@ -1,0 +1,4 @@
+{
+  "_comment": "Expedite preemption (scripts/lib/expedite.ps1 Get-ExpeditePreemptPlan) never cancels a running regular-lane verify job that has already run this many minutes. Queued jobs are still moved behind the expedited PR (no work lost).",
+  "preemptProtectRunningAfterMinutes": 10
+}

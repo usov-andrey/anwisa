@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/usov-andrey/anwisa/contracts/task-scope-v1.schema.json",
+  "title": "Anwisa Task Scope Contract v1",
+  "description": "Minimal provider-neutral mechanical write-boundary declaration for one task: which modules (referenced by id from a consumer's own module-contract-v1 instance - this schema keeps no second registry) and which extra write/shared resource patterns the task may change. Part of v1.8 Task Scope. This is a SAFETY CAPABILITY primitive only - it answers only 'which architectural areas/resources may this task change', never a worker's execution plan, file-open list, decomposition, expected diff, agent/session identity, context-read scope, or reviewer instructions (scope != execution plan). Authoritative home for a task's own scope instance is the task's own tracker record (e.g. a fenced code block in the owning GitHub Issue body) - this repository does not store per-task instances, only the schema, fixtures, and the deterministic diff-compliance check (AC-2/AC-13).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "primary_module", "modules"],
+  "properties": {
+    "schema": {
+      "const": "task-scope-v1",
+      "description": "Envelope version discriminator (AC-10: provider-neutral evolution). A future breaking change ships as task-scope-v2, never a silent field-shape change under v1."
+    },
+    "primary_module": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]*$",
+      "description": "The module id (module-contract-v1) this task is primarily scoped to. Must also appear in 'modules' below - structural shape only here; that every id used on this contract actually exists in the consumer's module-contract-v1 instance is a cross-file fact this schema cannot express and the reference resolver checks mechanically, same layering module-contract-v1 itself uses for its own dependency references."
+    },
+    "modules": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" },
+      "description": "AC-5: every module id this task may write inside, declared explicitly - 'primary_module' plus any additional module a genuinely cross-module task names. A changed resource resolving (via module-contract-v1) to a module id NOT in this list is an undeclared scope expansion and FAILs; silent single-module assumption is not the default once a task legitimately spans modules."
+    },
+    "write": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "AC-13: optional extra write/resource glob patterns beyond what module-contract-v1's own 'paths' for the declared modules already grant - for a task whose write surface needs to be narrower or wider than a whole module (e.g. a single test directory), or that touches a path a module boundary alone does not resolve precisely enough. A single-module task with no narrowing/widening need may omit this entirely and rely on the declared module's own paths (AC-13: low authoring burden - this is not a mandatory file-by-file manifest)."
+    },
+    "shared": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "AC-6: explicit declaration that this task may touch specific shared resources (module-contract-v1's own 'shared' surface). Shared-surface membership is never inherited from 'primary_module' or any entry in 'modules' - a changed resource that module-contract-v1 resolves to SHARED is only in-scope for this task if its own pattern also appears (or matches) here."
+    },
+    "architecture_change": {
+      "type": "boolean",
+      "description": "AC-8: explicit acknowledgement that this task's declared scope includes the module/architecture contract surface itself (a consumer-defined high-impact path set, e.g. its own module-contract-v1 instance). Anwisa core does not bake in a specific GitHub label name or approval workflow here - a consumer may additionally require its own marker/label ('arch-change' or equivalent) as consumer-side policy; this field only carries the fact that the task itself declares the intent, so the diff-compliance check can require it to be true before allowing a write inside a consumer-configured architecture-contract path. Omitted is equivalent to false."
+    }
+  }
+}

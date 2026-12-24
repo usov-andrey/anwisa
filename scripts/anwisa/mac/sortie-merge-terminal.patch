@@ -1,0 +1,424 @@
+diff --git a/internal/orchestrator/merge_completion_closed_test.go b/internal/orchestrator/merge_completion_closed_test.go
+new file mode 100644
+index 0000000..fb7779e
+--- /dev/null
++++ b/internal/orchestrator/merge_completion_closed_test.go
+@@ -0,0 +1,242 @@
++package orchestrator
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"slices"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/sortie-ai/sortie/internal/config"
++	"github.com/sortie-ai/sortie/internal/domain"
++	githubscm "github.com/sortie-ai/sortie/internal/scm/github"
++	"github.com/sortie-ai/sortie/internal/workflow"
++)
++
++type closedMergeTracker struct {
++	*githubscm.GitHubAdapter
++	transitions []string
++	failOnce    bool
++	failAlways  bool
++}
++
++func (f *closedMergeTracker) TransitionIssue(ctx context.Context, id, target string) error {
++	f.transitions = append(f.transitions, target)
++	if f.failOnce || f.failAlways {
++		f.failOnce = false
++		return &domain.TrackerError{Kind: domain.ErrTrackerTransport, Message: "fixture outage"}
++	}
++	return f.GitHubAdapter.TransitionIssue(ctx, id, target)
++}
++
++// Exercise the full reconcile entry point, the real GitHub state reader and
++// PlanTransition/label writer, including the poll after keyword closure.
++func TestMergeCompletionClosed(t *testing.T) {
++	tr := config.TrackerConfig{ActiveStates: []string{"queue"}, HandoffState: "handoff",
++		HandoffAliases: []string{"handoff-old"}, TerminalStates: []string{"finished"}}
++	if path := os.Getenv("SORTIE_TEMPLATE_WORKFLOW"); path != "" {
++		t.Setenv("SORTIE_GH_TOKEN", "fixture")
++		wf, err := workflow.Load(path)
++		if err != nil {
++			t.Fatal(err)
++		}
++		cfg, err := config.NewServiceConfig(wf.Config)
++		if err != nil {
++			t.Fatal(err)
++		}
++		tr = cfg.Tracker
++	}
++	for _, tc := range []struct {
++		name                                                                                  string
++		auto, delayed, alias, unmerged, terminal, retry, partial, exhausted, lag, partialOpen bool
++	}{
++		{name: "auto-close-during-merge", auto: true},
++		{name: "auto-close-before-next-poll", auto: true, delayed: true},
++		{name: "manual-merge-closed-before-poll"},
++		{name: "handoff-alias", alias: true},
++		{name: "partial-terminal-label-write", partial: true},
++		{name: "partial-terminal-write-before-native-close", partialOpen: true},
++		{name: "transition-retry-after-close", retry: true},
++		{name: "retry-budget-after-close", exhausted: true},
++		{name: "closed-unmerged-pr", unmerged: true},
++		{name: "open-pr-read-lags-keyword-close", lag: true},
++		{name: "already-terminal", terminal: true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			handoff := tr.HandoffState
++			if tc.alias {
++				handoff = tr.HandoffAliases[0]
++			}
++			labels := []string{"keep", handoff}
++			if tc.terminal {
++				labels = []string{"keep", tr.TerminalStates[0]}
++			}
++			if tc.partial || tc.partialOpen {
++				labels = append(labels, tr.TerminalStates[0])
++			}
++			closed, merged := !tc.auto, !tc.auto && !tc.unmerged
++			if tc.partialOpen {
++				closed = false
++			}
++			nativeWrites := 0
++			base := "/repos/owner/repo/issues/7"
++			labelJSON := func() []map[string]string {
++				result := []map[string]string{}
++				for _, l := range labels {
++					result = append(result, map[string]string{"name": l})
++				}
++				return result
++			}
++			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				w.Header().Set("Content-Type", "application/json")
++				switch {
++				case r.Method == "GET" && r.URL.Path == base:
++					etag := fmt.Sprintf("\"%t-%s\"", closed, strings.Join(labels, ","))
++					w.Header().Set("ETag", etag)
++					if r.Header.Get("If-None-Match") == etag {
++						w.WriteHeader(304)
++						return
++					}
++					state := "open"
++					if closed {
++						state = "closed"
++					}
++					json.NewEncoder(w).Encode(map[string]any{"number": 7, "state": state, "labels": labelJSON()})
++				case r.Method == "GET" && r.URL.Path == base+"/labels":
++					json.NewEncoder(w).Encode(labelJSON())
++				case r.Method == "PATCH" && r.URL.Path == base:
++					var request struct {
++						State string `json:"state"`
++					}
++					json.NewDecoder(r.Body).Decode(&request)
++					if request.State != "closed" {
++						t.Error("transition reopened the issue")
++					}
++					nativeWrites++
++					closed = request.State == "closed"
++					json.NewEncoder(w).Encode(map[string]any{"number": 7, "state": request.State, "labels": labelJSON()})
++				case r.Method == "POST" && r.URL.Path == base+"/labels":
++					var request struct {
++						Labels []string `json:"labels"`
++					}
++					json.NewDecoder(r.Body).Decode(&request)
++					for _, l := range request.Labels {
++						if !slices.Contains(labels, l) {
++							labels = append(labels, l)
++						}
++					}
++					json.NewEncoder(w).Encode(labelJSON())
++				case r.Method == "DELETE" && strings.HasPrefix(r.URL.Path, base+"/labels/"):
++					label := strings.TrimPrefix(r.URL.Path, base+"/labels/")
++					labels = slices.DeleteFunc(labels, func(l string) bool { return l == label })
++					json.NewEncoder(w).Encode(labelJSON())
++				default:
++					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
++					http.Error(w, "unexpected", 400)
++				}
++			}))
++			defer srv.Close()
++			adapter, err := githubscm.NewGitHubAdapter(map[string]any{"api_key": "fixture", "project": "owner/repo", "endpoint": srv.URL,
++				"active_states": tr.ActiveStates, "handoff_state": tr.HandoffState,
++				"handoff_aliases": tr.HandoffAliases, "terminal_states": tr.TerminalStates})
++			if err != nil {
++				t.Fatal(err)
++			}
++			tracker := &closedMergeTracker{GitHubAdapter: adapter.(*githubscm.GitHubAdapter), failOnce: tc.retry, failAlways: tc.exhausted}
++			state := mgcStateWithPending("7", 10)
++			store := newMGCStore()
++			if tc.terminal {
++				state.ReactionAttempts[ReactionKey("7", ReactionKindMergeCompletion)] = 1
++			}
++			now := autoMergeBaseTime
++			mergeReads := 0
++			scm := &controlledSCMAdapter{
++				getMergeabilityFn: func(context.Context, int, string, string) (domain.PRMergeStatus, error) {
++					mergeReads++
++					if tc.lag && mergeReads == 1 {
++						return domain.PRMergeStatus{HeadSHA: "head", Mergeability: domain.MergeabilityClean}, nil
++					}
++					status := domain.PRMergeStatus{Merged: merged, Closed: merged || tc.unmerged, HeadSHA: "head", Mergeability: domain.MergeabilityClean}
++					if merged {
++						status.MergeCommitSHA = "merged"
++					}
++					return status, nil
++				},
++				mergePRFn: func(context.Context, int, string, string, domain.MergeStrategy, string, string, string) (domain.MergeResult, error) {
++					closed, merged = true, true
++					return domain.MergeResult{SHA: "merged"}, nil
++				},
++			}
++			params := mgcParams(store, scm, tracker)
++			params.HandoffState, params.TerminalStates = tr.HandoffState, tr.TerminalStates
++			params.MergeCompletionConfig.TargetState = tr.TerminalStates[0]
++			params.NowFunc = func() time.Time { return now }
++			params.Logger = discardLogger()
++			if tc.exhausted {
++				params.MergeCompletionConfig.Escalation = "none"
++			}
++			if tc.auto {
++				state.PendingReactions[ReactionKey("7", ReactionKindAutoMerge)] = newAutoMergePending("7", 10)
++				params.AutoMergeConfig, params.AutoMergeReactionConfigured = defaultAutoMergeConfig(), true
++			}
++			if tc.delayed {
++				state.PendingReactions[ReactionKey("7", ReactionKindMergeCompletion)].PendingRetryAt = now.Add(time.Minute)
++			}
++			// Ordinary reads retain native closed semantics, never reopening or
++			// dispatching this issue just because merge completion needs labels.
++			if closed {
++				ordinary, err := tracker.FetchIssueStatesByIDs(context.Background(), []string{"7"})
++				if err != nil || ordinary["7"] != tr.TerminalStates[0] {
++					t.Fatalf("ordinary state: %v %v", ordinary, err)
++				}
++			}
++			for range 5 {
++				ReconcileRunningIssues(state, params)
++				state.TrackerOpsWg.Wait()
++				now = now.Add(10 * time.Minute)
++			}
++			if tc.unmerged || tc.terminal {
++				key := ReactionKey("7", ReactionKindMergeCompletion)
++				if _, waiting := state.PendingReactions[key]; waiting {
++					t.Error("cancelled closed PR still has a merge watcher")
++				}
++				if _, retrying := state.ReactionAttempts[key]; retrying {
++					t.Error("completed watcher left a transition retry counter")
++				}
++			}
++			want := 1
++			if tc.unmerged || tc.terminal {
++				want = 0
++			}
++			if tc.retry {
++				want = 2
++			}
++			if tc.exhausted {
++				want = params.MergeCompletionConfig.MaxRetries + 1
++			}
++			if len(tracker.transitions) != want {
++				t.Fatalf("transition calls = %v, want %d", tracker.transitions, want)
++			}
++			for _, target := range tracker.transitions {
++				if target != tr.TerminalStates[0] {
++					t.Fatalf("target = %q", target)
++				}
++			}
++			wantNativeWrites := 0
++			if tc.partialOpen {
++				wantNativeWrites = 1
++			}
++			if nativeWrites != wantNativeWrites {
++				t.Fatalf("native issue writes = %d, want %d", nativeWrites, wantNativeWrites)
++			}
++			if !tc.unmerged && !tc.exhausted && (!closed || !slices.Equal(labels, []string{"keep", tr.TerminalStates[0]})) {
++				t.Fatalf("closed=%v labels=%v", closed, labels)
++			}
++		})
++	}
++}
+diff --git a/internal/orchestrator/merge_completion_reconcile.go b/internal/orchestrator/merge_completion_reconcile.go
+index ab1196b..86368db 100644
+--- a/internal/orchestrator/merge_completion_reconcile.go
++++ b/internal/orchestrator/merge_completion_reconcile.go
+@@ -13,6 +13,13 @@
+ 	"github.com/sortie-ai/sortie/internal/logging"
+ )
+ 
++// mergeCompletionStateReader is an optional label-tracker view. Native state
++// trackers keep FetchIssueStatesByIDs; a forge close must not hide stale handoff
++// labels from the reaction responsible for writing the terminal label.
++type mergeCompletionStateReader interface {
++	FetchMergeCompletionStatesByIDs(context.Context, []string) (map[string]string, map[string]bool, error)
++}
++
+ // mergeCompletionPendingBackoffBase is the floor for the merge-completion
+ // poll interval and, through it, for the per-tick deferral and
+ // fetch-error backoff delays. The exponential backoff itself is computed
+@@ -38,6 +45,7 @@ type mergeCompletionDueEntry struct {
+ 	key     string
+ 	pending *PendingReaction
+ 	data    *MergeCompletionReactionData
++	closed  bool
+ }
+ 
+ // reconcileMergeCompletion observes the merge state of managed pull
+@@ -98,7 +106,14 @@ func reconcileMergeCompletion(state *State, params ReconcileParams, log *slog.Lo
+ 		issueIDs = append(issueIDs, entry.pending.IssueID)
+ 	}
+ 
+-	statesByID, err := params.TrackerAdapter.FetchIssueStatesByIDs(ctx, issueIDs)
++	var statesByID map[string]string
++	var closedByID map[string]bool
++	var err error
++	if reader, ok := params.TrackerAdapter.(mergeCompletionStateReader); ok {
++		statesByID, closedByID, err = reader.FetchMergeCompletionStatesByIDs(ctx, issueIDs)
++	} else {
++		statesByID, err = params.TrackerAdapter.FetchIssueStatesByIDs(ctx, issueIDs)
++	}
+ 	if err != nil {
+ 		for _, entry := range due {
+ 			backoffMergeCompletionReenqueue(state, entry.key, entry.pending, now, pollInterval)
+@@ -112,6 +127,7 @@ func reconcileMergeCompletion(state *State, params ReconcileParams, log *slog.Lo
+ 	terminalSet := stateSet(params.TerminalStates)
+ 
+ 	for _, entry := range due {
++		entry.closed = closedByID[entry.pending.IssueID]
+ 		processMergeCompletionEntry(state, params, entry, statesByID, terminalSet, now, pollInterval, log, ctx)
+ 	}
+ }
+@@ -158,6 +174,13 @@ func processMergeCompletionEntry(
+ 	ctx context.Context,
+ ) {
+ 	key, pending, data := entry.key, entry.pending, entry.data
++	// Terminal cleanup can preserve a retry counter for this pending reaction.
++	// Every drop must release it; only a re-enqueued watcher keeps its budget.
++	defer func() {
++		if _, waiting := state.PendingReactions[key]; !waiting {
++			delete(state.ReactionAttempts, key)
++		}
++	}()
+ 	entryLog := logging.WithIssue(log, pending.IssueID, pending.Identifier)
+ 
+ 	stateName, known := statesByID[pending.IssueID]
+@@ -205,6 +228,12 @@ func processMergeCompletionEntry(
+ 	}
+ 
+ 	if !status.Merged {
++		// Drop a confirmed cancellation. An open PR response can lag the
++		// merge/keyword close, so that response must keep the watcher alive.
++		if entry.closed && status.Closed {
++			clearMergeCompletionMissingSHAObservation(params.Store, pending.IssueID, entryLog, ctx)
++			return
++		}
+ 		clearMergeCompletionMissingSHAObservationForChangedPR(
+ 			params.Store,
+ 			pending.IssueID,
+diff --git a/internal/orchestrator/reconcile.go b/internal/orchestrator/reconcile.go
+index add280c..41e5530 100644
+--- a/internal/orchestrator/reconcile.go
++++ b/internal/orchestrator/reconcile.go
+@@ -638,6 +638,15 @@ func reconcileTrackerState(state *State, params ReconcileParams, log *slog.Logge
+ 				continue
+ 			}
+ 
++			// A GitHub close may precede the terminal label writes. Keep only
++			// merge completion through runtime cleanup so it can inspect labels,
++			// verify the merged PR and finish (or retry) the terminal transition.
++			completionKey := ReactionKey(issueID, ReactionKindMergeCompletion)
++			var completion *PendingReaction
++			completionAttempts := state.ReactionAttempts[completionKey]
++			if _, ok := params.TrackerAdapter.(mergeCompletionStateReader); ok && params.MergeCompletionReactionConfigured {
++				completion = state.PendingReactions[completionKey]
++			}
+ 			var counts issueReleaseCounts
+ 			if entry != nil {
+ 				if entry.CancelFunc != nil {
+@@ -654,6 +663,14 @@ func reconcileTrackerState(state *State, params ReconcileParams, log *slog.Logge
+ 				counts = releaseIssueRuntimeState(ctx, state, params.Store, issueID, entryLog)
+ 			}
+ 
++			if completion != nil {
++				state.PendingReactions[completionKey] = completion
++				counts.PendingReleased--
++				if completionAttempts > 0 {
++					counts.AttemptsReleased--
++					state.ReactionAttempts[completionKey] = completionAttempts
++				}
++			}
+ 			if counts.PendingReleased > 0 || counts.AttemptsReleased > 0 || counts.ClaimReleased || counts.RetryCancelled {
+ 				entryLog.Info("released reaction state for terminal issue",
+ 					slog.String("state", stateName),
+diff --git a/internal/scm/github/tracker.go b/internal/scm/github/tracker.go
+index 3287b48..4ba5adc 100644
+--- a/internal/scm/github/tracker.go
++++ b/internal/scm/github/tracker.go
+@@ -667,12 +667,41 @@ func (a *GitHubAdapter) FetchIssueStatesByIdentifiers(ctx context.Context, ident
+ 	return states, err
+ }
+ 
++// FetchMergeCompletionStatesByIDs preserves carried handoff labels even after
++// GitHub closes an issue through a PR closing keyword. Only merge completion
++// uses this view: ordinary tracker state and candidate admission are unchanged.
++// Native closure is returned separately so completion can recognize cancellation.
++func (a *GitHubAdapter) FetchMergeCompletionStatesByIDs(ctx context.Context, ids []string) (map[string]string, map[string]bool, error) {
++	closed := make(map[string]bool, len(ids))
++	states, err := a.fetchStatesByNumbersForCompletion(ctx, ids, true, closed)
++	return states, closed, err
++}
++
+ func (a *GitHubAdapter) fetchStatesByNumbers(ctx context.Context, numbers []string) (map[string]string, error) {
++	return a.fetchStatesByNumbersForCompletion(ctx, numbers, false, nil)
++}
++
++func (a *GitHubAdapter) fetchStatesByNumbersForCompletion(ctx context.Context, numbers []string, completion bool, closedByID map[string]bool) (map[string]string, error) {
+ 	if len(numbers) == 0 {
+ 		return map[string]string{}, nil
+ 	}
+ 
+ 	snapshot := a.model.Snapshot()
++	derive := func(id string, labels []string, closed bool) string {
++		if closedByID != nil {
++			closedByID[id] = closed
++		}
++		if completion && snapshot.Handoff != "" {
++			for _, label := range labels {
++				for _, handoff := range append([]string{snapshot.Handoff}, snapshot.HandoffAliases...) {
++					if strings.EqualFold(label, handoff) {
++						return snapshot.Handoff
++					}
++				}
++			}
++		}
++		return a.model.Derive(snapshot, id, labels, closed)
++	}
+ 	states := make(map[string]string, len(numbers))
+ 	for _, num := range numbers {
+ 		if ctx.Err() != nil {
+@@ -692,7 +721,7 @@ func (a *GitHubAdapter) fetchStatesByNumbers(ctx context.Context, numbers []stri
+ 
+ 		if notModified && cacheHit {
+ 			a.etagCache.touch(path)
+-			states[num] = a.model.Derive(snapshot, num, cachedLabels, cachedClosed)
++			states[num] = derive(num, cachedLabels, cachedClosed)
+ 			continue
+ 		}
+ 
+@@ -714,7 +743,7 @@ func (a *GitHubAdapter) fetchStatesByNumbers(ctx context.Context, numbers []stri
+ 			a.etagCache.put(path, responseETag, labels, closed)
+ 		}
+ 
+-		states[num] = a.model.Derive(snapshot, num, labels, closed)
++		states[num] = derive(num, labels, closed)
+ 	}
+ 
+ 	return states, nil

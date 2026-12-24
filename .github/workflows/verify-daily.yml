@@ -1,0 +1,259 @@
+name: verify-daily
+
+# The daily layer of scripts/test-layers.json: the run that executes
+# what the required `verify` check deliberately does NOT.
+#
+# The trade this workflow is one half of. The PR-time run executes the `pr` layer of
+# scripts/test-layers.json and defers the rest, printing `scope=tiered` so it never claims to be
+# complete. That deferral is only honest if the deferred files actually run somewhere, within a
+# day, against `main` - "turns main red on failure". This is that run: the whole suite,
+# no narrowing of any kind, once a day, publishing a commit status against `main`'s own tip and
+# failing the Actions run when it is red.
+#
+# verify-weekly.yml (its weekly predecessor) was subsumed by this run and removed.
+#
+# Cost. One full unscoped `scripts/verify.ps1` per day, split into lanes and shards (issue 4058,
+# scripts/test-lanes.json): the main lane as 5 jobs on `verify-main`, the post-merge lane
+# verify-main.yml already uses, and the template lane as 8 jobs on `probe`, one file each; never on a PR
+# `verify` runner. verify-daily-status files one defect list and publishes one status for all.
+# It is the price of every minute the tiered PR run saves - the "the saving is zero by construction"
+# note applies to the mechanism, not to this workflow: the saving appears only once a layout moves
+# real files into the daily layer, and this run is what makes that move legitimate.
+#
+# No unchanged-tip guard (verify-main.yml has one). Reasoning: this workflow exists to prove the full suite passes against a REAL run, and skipping an
+# idle day would skip exactly that proof. A day with no merges is rare on this repository anyway.
+on:
+  schedule:
+    # 02:00 UTC - a quiet-hour slot.
+    - cron: "0 2 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  # issues: read is what scripts/label-dictionary-check.ps1 needs for its
+  # `gh api repos/<owner>/<repo>/labels --paginate` call. Without it that call gets a 403
+  # "Resource not accessible by integration" and the whole daily run goes red on that one
+  # file. verify.yml does not need it because a pull_request run carries `pull-requests: read`,
+  # which satisfies the same endpoint; verify-main.yml grants `issues: read` for the same
+  # reason. A daily run that cannot go green is no place to defer files into.
+  # `write` (a superset of read) because a red run now files/updates its own
+  # defect through the built-in GITHUB_TOKEN - no personal token on the runner.
+  issues: write
+  statuses: write
+
+jobs:
+  # Why shards (issue 4058). The anwisa runners share 4-CPU hosts with about five concurrent
+  # jobs; a job gets about one CPU of them. On 27.11.2026 the main lane (190 files, one job)
+  # finished 86 files in the 4800 s scripts/tests limit at a mean 1-min load of 36.5, and the
+  # template lane (8 files, one job) took 4528 s at 24.8. A job's time is its share of the files
+  # times the host's slowdown, so the lanes are cut into shards small enough to stay inside 80 %
+  # of the limit at that load: the jobs of one lane never share files (scripts/lib/test-lanes.ps1
+  # Select-InfraShardFiles) and together run every file. The single `verify-main` runner takes
+  # the main shards one after another, so the daily adds no concurrent heavy job to its host.
+  verify-daily:
+    name: verify-daily (${{ matrix.shard }}/5)
+    # The `verify-main` lane, as verify-main.yml: a job no PR waits for stays off the PR
+    # `verify` lane. GitHub can delay a scheduled cron by hours, into the working day; on `verify`
+    # the long daily run would take a PR runner and a queued PR verify would wait behind it.
+    runs-on: ${{ github.repository == 'usov-andrey/anwisa' && github.event.repository.visibility == 'public' && 'ubuntu-latest' || 'verify-main' }}
+    strategy:
+      # Every shard runs to the end: one red shard must not hide the verdict of the others.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+
+    # The ceiling must sit above the run it bounds, or a healthy run ends `cancelled` and reads
+    # like a human cancel. Timed from the job's start, so a shard queued behind its siblings on
+    # the one `verify-main` runner spends none of it.
+    timeout-minutes: 120
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 2
+          # No `ref:` override: a `schedule` run checks out the default branch's own tip, which is
+          # exactly what this run must check. A manual `workflow_dispatch` checks out the ref it
+          # was dispatched on - deliberate, and the only way to prove the daily layer green on a
+          # branch before merging a change to it (the daily-layer layout was proven that way).
+
+      - name: verify (full, unscoped - the daily layer, main lane)
+        id: verify
+        # continue-on-error so the log upload below still runs on a red result - same
+        # shape verify-main.yml uses.
+        continue-on-error: true
+        # Explicitly run every infra test. A bare invocation can auto-select by the diff
+        # when a manual dispatch checks out a branch ahead of main. `-InfraLane main` leaves the
+        # files of scripts/test-lanes.json to the verify-daily-template jobs below, and
+        # `-InfraShard k/5` keeps this shard's files of the main lane. Shard 1 also runs the light
+        # gates; the other shards skip them, as they would only repeat the same verdict.
+        # `| tee` keeps the full log in the Actions UI AND leaves the file verify-daily-status
+        # parses; `shell: bash` makes the step fail on verify.ps1's own exit code (pipefail),
+        # not on tee's.
+        #
+        # The step has its own limit (115) below the job's 120, so a kill by it is a
+        # red step the trace step below names, not a job `cancelled` that reads as a manual cancel.
+        # verify.exit is written only when verify.ps1 itself ended; `set +e` keeps bash's -e from
+        # leaving before it is written.
+        timeout-minutes: 115
+        shell: bash
+        run: |
+          set +e
+          python3 -u scripts/sample-template-host.py &
+          sampler_pid=$!
+          trap 'kill "$sampler_pid" 2>/dev/null; wait "$sampler_pid" 2>/dev/null' EXIT
+          mkdir -p "$RUNNER_TEMP/lane"
+          date +%s > "$RUNNER_TEMP/verify.start"
+          gates=-SkipLightGates
+          [ "${{ matrix.shard }}" = 1 ] && gates=
+          pwsh ./scripts/verify.ps1 '-SkipInfraTests:$false' $gates -InfraLane main -InfraShard "${{ matrix.shard }}/5" | tee "$RUNNER_TEMP/lane/verify-daily.log"
+          RC=${PIPESTATUS[0]}
+          echo "$RC" > "$RUNNER_TEMP/lane/verify.exit"
+          exit "$RC"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: name a step-limit kill
+        # continue-on-error keeps failure() false, so this keys on the step's outcome.
+        if: steps.verify.outcome == 'failure'
+        shell: bash
+        run: |
+          pwsh ./scripts/step-timeout-trace.ps1 -Name "verify-daily (${{ matrix.shard }}/5)" -ExitFile "$RUNNER_TEMP/lane/verify.exit" -StartEpoch "$(cat "$RUNNER_TEMP/verify.start")" -LimitMinutes 115
+
+      - name: keep the lane log for verify-daily-status
+        # verify-daily-status reads every shard's log and files one defect list for the run.
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: verify-daily-log-main-${{ matrix.shard }}
+          path: ${{ runner.temp }}/lane/
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: fail the job if verify failed
+        # Makes the run itself show red in the Actions tab, not only the published commit status -
+        # same final step verify-main.yml carries.
+        if: steps.verify.outcome == 'failure'
+        run: exit 1
+
+  verify-daily-template:
+    name: verify-daily-template (${{ matrix.shard }}/6)
+    # The template lane (issue 4058): the remaining rendered-template and update fixtures of
+    # scripts/test-lanes.json, one per shard, run beside the main lane instead of inside it.
+    # One file per job: on 27.11.2026 (run 46012632137) two of these fixtures side by side in one
+    # shard at a mean 1-min load of 23.6 were both force-stopped at the 1800 s file cap with no
+    # failed assertion, while each alone took 201-1161 s in the daily runs of 24.-26.11. A job
+    # holding one fixture has no sibling file to compete with inside it; the shard count equals
+    # the lane's file count (scripts/tests/test-lanes.tests.ps1 checks it).
+    # `probe` runners carry no `gates`, `verify` or `verify-main` label and their units are
+    # CPU-bounded on their host (anwisa-template.yml runs the same fixtures there for PRs),
+    # so these jobs neither wait behind the main lane nor take a PR runner.
+    runs-on: ${{ github.repository == 'usov-andrey/anwisa' && github.event.repository.visibility == 'public' && 'ubuntu-latest' || 'probe' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    timeout-minutes: 120
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+
+      - name: verify (full, unscoped - the daily layer, template lane)
+        id: verify
+        # Same shape and limits as the main lane above; -SkipLightGates because the main lane
+        # already runs the movable gates against the same commit.
+        continue-on-error: true
+        timeout-minutes: 115
+        shell: bash
+        run: |
+          set +e
+          python3 -u scripts/sample-template-host.py &
+          sampler_pid=$!
+          trap 'kill "$sampler_pid" 2>/dev/null; wait "$sampler_pid" 2>/dev/null' EXIT
+          mkdir -p "$RUNNER_TEMP/lane"
+          date +%s > "$RUNNER_TEMP/verify.start"
+          pwsh ./scripts/verify.ps1 '-SkipInfraTests:$false' -SkipLightGates -InfraLane template -InfraShard "${{ matrix.shard }}/6" | tee "$RUNNER_TEMP/lane/verify-daily.log"
+          RC=${PIPESTATUS[0]}
+          echo "$RC" > "$RUNNER_TEMP/lane/verify.exit"
+          exit "$RC"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: name a step-limit kill
+        if: steps.verify.outcome == 'failure'
+        shell: bash
+        run: |
+          pwsh ./scripts/step-timeout-trace.ps1 -Name "verify-daily-template (${{ matrix.shard }}/6)" -ExitFile "$RUNNER_TEMP/lane/verify.exit" -StartEpoch "$(cat "$RUNNER_TEMP/verify.start")" -LimitMinutes 115
+
+      - name: keep the lane log for verify-daily-status
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: verify-daily-log-template-${{ matrix.shard }}
+          path: ${{ runner.temp }}/lane/
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: fail the job if verify failed
+        if: steps.verify.outcome == 'failure'
+        run: exit 1
+
+  verify-daily-status:
+    # One defect list and one commit status for all lane jobs: green only when every shard of
+    # both lanes is green. On `verify-main`, which the main lane has released by then: a `gates`
+    # job would make this a gates-lane workflow for scripts/pr-gates-invariants-check.ps1.
+    needs: [verify-daily, verify-daily-template]
+    if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ${{ github.repository == 'usov-andrey/anwisa' && github.event.repository.visibility == 'public' && 'ubuntu-latest' || 'verify-main' }}
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: collect the lane logs
+        if: needs.verify-daily.result != 'success' || needs.verify-daily-template.result != 'success'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: verify-daily-log-*
+          path: ${{ runner.temp }}/lanes
+
+      - name: file a defect for the red daily
+        # No LLM dispatcher reads the "RED - main is broken" status any more, so the run itself
+        # opens the task: failed tests + run link, `type:defect wave:0`, born with no `status:*`; an open issue
+        # for the same test gets a "repeat" comment instead of a duplicate. One call for the
+        # whole run: every lane log goes in through -LogDir, so an item two shards both report
+        # is filed or commented once.
+        if: needs.verify-daily.result != 'success' || needs.verify-daily-template.result != 'success'
+        run: >-
+          pwsh ./scripts/daily-red-to-issue.ps1
+          -LogDir "${{ runner.temp }}/lanes"
+          -RunUrl "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: publish status (success)
+        if: needs.verify-daily.result == 'success' && needs.verify-daily-template.result == 'success'
+        run: >-
+          pwsh ./scripts/publish-ci-status.ps1
+          -Sha "${{ github.sha }}"
+          -Context "verify-daily-full"
+          -State success
+          -Description "Daily full, unscoped verify.ps1 against main's own tip - the daily layer: green"
+          -TargetUrl "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: publish status (failure)
+        if: needs.verify-daily.result != 'success' || needs.verify-daily-template.result != 'success'
+        run: >-
+          pwsh ./scripts/publish-ci-status.ps1
+          -Sha "${{ github.sha }}"
+          -Context "verify-daily-full"
+          -State failure
+          -Description "Daily full, unscoped verify.ps1 against main's own tip - the daily layer: RED - main is broken"
+          -TargetUrl "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        env:
+          GH_TOKEN: ${{ github.token }}

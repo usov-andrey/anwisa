@@ -1,0 +1,10 @@
+{"install": "game", "issue": "901", "session": "session-0", "role": "implement", "agent": "claude-code", "ts": "2026-10-23T07:00:00Z", "kind": "open", "cmd": "fixture-action"}
+{"install": "game", "issue": "901", "session": "session-1", "role": "implement", "agent": "claude-code", "ts": "2026-10-23T07:05:00Z", "kind": "task", "cmd": "fixture-action"}
+{"install": "game", "issue": "901", "session": "session-2", "role": "implement", "agent": "claude-code", "ts": "2026-10-23T07:10:00Z", "kind": "start", "cmd": "fixture-action"}
+{"install": "game", "issue": "901", "session": "session-3", "role": "review", "agent": "claude-code", "ts": "2026-10-23T13:00:00Z", "kind": "open", "cmd": "fixture-action"}
+{"install": "game", "issue": "901", "session": "session-4", "role": "review", "agent": "claude-code", "ts": "2026-10-23T13:05:00Z", "kind": "start", "cmd": "fixture-action"}
+{"install": "game", "issue": "901", "session": "session-5", "role": "implement", "agent": "claude-code", "ts": "2026-10-26T08:00:00Z", "kind": "open", "cmd": "fixture-action"}
+{"install": "game", "issue": "902", "session": "session-6", "role": "implement", "agent": "claude-code", "ts": "2026-10-24T07:00:00Z", "kind": "open", "cmd": "fixture-action"}
+{"install": "game", "issue": "902", "session": "session-7", "role": "implement", "agent": "claude-code", "ts": "2026-10-24T07:10:00Z", "kind": "task", "cmd": "fixture-action"}
+{"install": "game", "issue": "902", "session": "session-8", "role": "review", "agent": "claude-code", "ts": "2026-10-24T12:00:00Z", "kind": "start", "cmd": "fixture-action"}
+{"install": "other-install", "issue": "902", "session": "session-9", "role": "implement", "agent": "claude-code", "ts": "2026-10-24T07:00:00Z", "kind": "open", "cmd": "fixture-action"}

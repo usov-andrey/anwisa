@@ -1,0 +1,75 @@
+name: Improvement (with forecast)
+description: A factory improvement task. The four forecast fields are filled before the PR merges.
+labels: ["type:task", "improvement", "status:backlog"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Record the forecast before merging. Automated loop verdicts are retired;
+        their historical rules are available at tag `anwisa-2.x-final`.
+
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What must be true when the task is closed. One paragraph.
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Numbered AC-1..N, each a checkable statement.
+      value: |
+        - **AC-1:**
+    validations:
+      required: true
+
+  - type: textarea
+    id: indicator
+    attributes:
+      label: Narrow indicator
+      description: |
+        The indicator of the loss class the improvement fixes, normalised by the number of cases
+        where the problem could occur. First word: the source and the name, `source:column`.
+        Use an auditable data source and measurement window.
+        Then in words: what it is and what it is normalised by.
+      placeholder: "ci:run_median_min - CI run minutes per merged PR"
+    validations:
+      required: true
+
+  - type: input
+    id: expected
+    attributes:
+      label: Expected change
+      description: A signed number, % allowed. The sign is the direction the improvement promises.
+      placeholder: "-20%"
+    validations:
+      required: true
+
+  - type: input
+    id: min-observations
+    attributes:
+      label: Minimum observations
+      description: How many measurement rows after the merge the verdict needs to mean something (an integer from 1). A row without cases does not count.
+      placeholder: "7"
+    validations:
+      required: true
+
+  - type: input
+    id: check-date
+    attributes:
+      label: Check date
+      description: A `YYYY-MM-DD` date, no earlier than the minimum observations can accumulate.
+      placeholder: "2026-10-20"
+    validations:
+      required: true
+
+  - type: textarea
+    id: out-of-scope
+    attributes:
+      label: Out of scope
+      description: What is deliberately NOT done.
+    validations:
+      required: false

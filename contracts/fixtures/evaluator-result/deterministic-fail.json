@@ -1,0 +1,20 @@
+{
+  "schema": "evaluator-result-v1",
+  "evaluator": { "id": "example.gameplay-smoke", "version": "1.0.0" },
+  "target": { "task": "github:example-owner/example-game#N", "run_id": "run-2026-08-30-02", "revision": "d4e5f6a" },
+  "verdict": "FAIL",
+  "kind": "deterministic",
+  "reason_codes": ["assertion-failed.duel-timeout"],
+  "explanation": "2 of 12 gameplay smoke assertions failed: duel round did not resolve within the 30s bound.",
+  "evidence_required": true,
+  "evidence": [
+    { "type": "test-report", "ref": "s3://example-ci-artifacts/run-2026-08-30-02/smoke-report.json", "captured_by": "example.smoke-runner" },
+    { "type": "log", "ref": "s3://example-ci-artifacts/run-2026-08-30-02/server.log", "captured_by": "example.smoke-runner" }
+  ],
+  "retry": { "recommended": true, "max_attempts": 2, "reason_code": "assertion-failed.duel-timeout" },
+  "provenance": {
+    "captured_at": "2026-08-30T04:20:00Z",
+    "evaluated_at": "2026-08-30T04:20:04Z",
+    "evaluated_by": "example.gameplay-smoke@1.0.0"
+  }
+}

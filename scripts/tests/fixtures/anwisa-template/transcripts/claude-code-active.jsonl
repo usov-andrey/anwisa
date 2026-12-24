@@ -1,0 +1,7 @@
+{"timestamp":"2026-10-23T10:00:01Z","type":"user","sessionId":"00000000-0000-4000-8000-000000000042","cwd":"WORKSPACE","message":{"role":"user","content":"SYNTHETIC_SECRET build-example.ps1 -Verify"}}
+{"timestamp":"2026-10-23T10:01:00Z","type":"assistant","sessionId":"00000000-0000-4000-8000-000000000042","cwd":"WORKSPACE","message":{"content":[{"type":"thinking","thinking":"SYNTHETIC_SECRET"},{"type":"tool_use","id":"one","name":"Bash","input":{"command":"pwsh -File scripts/build-example.ps1 -Verify -Token SYNTHETIC_SECRET"}}]}}
+{"timestamp":"2026-10-23T10:02:00Z","type":"assistant","sessionId":"00000000-0000-4000-8000-000000000042","cwd":"WORKSPACE","message":{"content":[{"type":"tool_use","id":"two","name":"Bash","input":{"command":"pwsh scripts/open-example.ps1 -Token SYNTHETIC_SECRET"}}]}}
+{"timestamp":"2026-10-23T10:03:00Z","type":"assistant","sessionId":"00000000-0000-4000-8000-000000000042","cwd":"WORKSPACE","message":{"content":[{"type":"tool_use","id":"three","name":"mcp__preview__start_preview","input":{"ready":true,"token":"SYNTHETIC_SECRET"}}]}}
+{"timestamp":"2026-10-23T10:04:00Z","type":"user","sessionId":"00000000-0000-4000-8000-000000000042","cwd":"WORKSPACE","message":{"content":[{"type":"tool_result","content":"SYNTHETIC_SECRET build-example.ps1 -Verify"}]}}
+{"timestamp":"2026-10-23T10:05:00Z","type":"assistant","sessionId":"00000000-0000-4000-8000-000000000042","cwd":"WORKSPACE","message":{"content":[{"type":"text","text":"SYNTHETIC_SECRET"}]}}
+truncated {

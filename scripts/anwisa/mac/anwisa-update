@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+"""Update caller-selected repositories and Mac installs to one verified anwisa main commit."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import fcntl
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+DEFAULT_SUPPLIER = 'usov-andrey/anwisa'
+# Explicit operator delivery; GitHub required checks gate auto-merge.
+PREFIX = 'anwisa-update/'
+spec = importlib.util.spec_from_file_location('pin_channel', HERE / 'pin-channel.py')
+channel = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(channel)
+
+
+def clone(source, remote, destination):
+    channel.run('git', 'clone', '--quiet', '--no-hardlinks', '--no-checkout', str(source), str(destination))
+    channel.run('git', '-C', str(destination), 'remote', 'set-url', 'origin', remote)
+    channel.run('git', '-C', str(destination), 'fetch', '--quiet', 'origin', 'main')
+    return destination
+
+
+def target_version(client, version):
+    commits = client.git('rev-list', 'origin/main', root=client.supplier).splitlines()
+    if version != 'latest':
+        if not re.fullmatch('[0-9a-f]{7,40}', version):
+            raise RuntimeError('version must be latest or a main commit SHA')
+        matches = [sha for sha in commits if sha.startswith(version)]
+        if len(matches) != 1:
+            raise RuntimeError('version must identify exactly one commit on anwisa main')
+        commits = matches
+    target = next((sha for sha in commits
+                   if client.green(client.repo, sha, channel.MAIN_CHECKS, supplier=True)), None)
+    if target is None:
+        raise RuntimeError('no green required checks for the requested anwisa main version')
+    return target
+
+
+class InvalidSupplier(ValueError):
+    pass
+
+
+class AutoMergeDisabled(RuntimeError):
+    pass
+
+
+class Game(channel.Channel):
+    def deliver(self, target, dry_run):
+        if not self.api('repos/' + self.repo)['allow_auto_merge']:
+            raise AutoMergeDisabled(self.repo + ': auto-merge disabled in repository settings; enable it, then rerun')
+        main = self.git('rev-parse', 'origin/main')
+        login = self.api('user')['login']
+        prs = json.loads(self.gh('pr', 'list', '--repo', self.repo, '--state', 'open', '--limit', '1000',
+                                 '--json', 'number,url,headRefName,headRefOid,author,baseRefName,isCrossRepository'))
+        ours = [pr for pr in prs if pr['headRefName'].startswith(PREFIX)]
+        if any(pr['author']['login'] != login or pr['baseRefName'] != 'main' or
+               pr['isCrossRepository'] for pr in ours):
+            raise RuntimeError('foreign update PR held for ' + self.repo)
+        current = next((pr for pr in ours if pr['headRefName'] == PREFIX + target), None)
+        with self.tree(self.supplier, target) as supplier, self.tree(self.checkout, main) as game:
+            # Use the shared renderer and its changed-files/pin-only predicate.
+            tree = self.generate(game, supplier, target)
+            changed = self.git('diff', '--cached', '--name-only', root=game).splitlines()
+            if dry_run:
+                return (self.repo + ': plan ' + target + ' ' +
+                        ('reuse ' + current['url'] if current else 'open no-issue PR; auto-merge squash'
+                         if changed else 'already pinned') + '; pin files=' + str(len(changed)))
+            if current:
+                # Never enable auto-merge on an edited/unrecognised PR. Rebuild on its own
+                # base and compare the whole tree, not merely a list of allowed file names.
+                self.git('fetch', '--quiet', 'origin', current['headRefOid'])
+                base = self.git('merge-base', main, current['headRefOid'])
+                with self.tree(self.checkout, base) as previous:
+                    expected = self.generate(previous, supplier, target)
+                    if expected != self.git('rev-parse', current['headRefOid'] + '^{tree}'):
+                        raise RuntimeError('update PR differs from generated tree: ' + current['url'])
+            if changed:
+                branch = PREFIX + target
+                head = current['headRefOid'] if current else None
+                if not head or tree != self.git('rev-parse', head + '^{tree}'):
+                    self.git('config', 'user.name', login, root=game)
+                    self.git('config', 'user.email', login + '@users.noreply.github.com', root=game)
+                    self.git('commit', '-m', 'chore: update anwisa pin to ' + target, root=game)
+                    remote = self.git('remote', 'get-url', 'origin')
+                    if not current:
+                        orphan = self.git('ls-remote', '--heads', 'origin', 'refs/heads/' + branch)
+                        if orphan:
+                            head = orphan.split()[0]
+                    # A closed/merged request can leave this installation-owned branch.
+                    # Regenerate on today's game main, protecting concurrent writes with
+                    # the exact observed head, just as for an existing open request.
+                    lease = '--force-with-lease=refs/heads/' + branch + ':' + (head or '')
+                    self.git('push', lease, remote, 'HEAD:refs/heads/' + branch, root=game)
+                    head = self.git('rev-parse', 'HEAD', root=game)
+                if not current:
+                    body = self.state / 'pr-body.md'
+                    body.write_text('Consumer-owned anwisa pin delivery (ADR-007).\n\n'
+                                    'Requested by anwisa-update. Required game checks gate squash auto-merge.\n'
+                                    'No independent pin-review session is requested.\n\n'
+                                    'New pin: ' + target + '\n', encoding='utf-8')
+                    manifest = json.loads((game / channel.MANIFEST).read_text())
+                    if 'pr-body' in manifest.get('gateSets', {}).get('prGates', []):
+                        channel.run('pwsh', '-NoProfile', '-File', str(supplier / 'scripts/pr-body-check.ps1'),
+                                    '-RepoRoot', str(game), '-Repo', self.repo, '-BodyFile', str(body),
+                                    '-Ref', main, '-Labels', 'no-issue')
+                    url = self.gh('pr', 'create', '--repo', self.repo, '--base', 'main', '--head', branch,
+                                  '--label', 'no-issue', '--title', 'chore: update anwisa pin to ' + target,
+                                  '--body-file', str(body))
+                    current = json.loads(self.gh('pr', 'view', url, '--repo', self.repo,
+                                                '--json', 'number,url,headRefOid'))
+                self.gh('pr', 'merge', str(current['number']), '--repo', self.repo, '--auto', '--squash',
+                        '--match-head-commit', head)
+                state = json.loads(self.gh('pr', 'view', str(current['number']), '--repo', self.repo,
+                                           '--json', 'state,mergeStateStatus,reviewDecision,autoMergeRequest'))
+                result = self.repo + ': ' + current['url'] + ' ' + state['state']
+                result += '; ' + state['mergeStateStatus'] + '; auto-merge squash'
+                if state.get('reviewDecision') == 'REVIEW_REQUIRED':
+                    result += '; waiting for existing review'
+            else:
+                result = self.repo + ': installed pin ' + target
+            if changed and current:
+                self.delivery = (current['number'], head)
+            # Keep the previous request alive until its replacement has auto-merge enabled.
+            for old in ours:
+                if changed and current and old['number'] == current['number']:
+                    continue
+                self.gh('pr', 'close', str(old['number']), '--repo', self.repo, '--delete-branch')
+            return result
+
+
+def release(directory, repo, number, head, timeout):
+    """Publish the App check from operator-owned code; GitHub owns the queued merge."""
+    spec = importlib.util.spec_from_file_location('update_policy', HERE / 'review-policy.py')
+    policy = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(policy)
+    # Policy code is this command's release; credentials/receipts belong to that install.
+    policy.ROOT = directory
+    deadline = time.monotonic() + timeout
+    while True:
+        result = policy.auto_check(repo, number, head, merge=False)
+        if result == 'auto':
+            return
+        if result not in ('pending', 'red'):
+            raise RuntimeError('update paths require review under the base policy; install the pin policy first')
+        if time.monotonic() >= deadline:
+            raise RuntimeError('required CI did not become green before the update timeout; rerun to retry')
+        print(directory.name + ': waiting for required CI (' + str(result) + ')', flush=True)
+        time.sleep(min(30, max(0, deadline - time.monotonic())))
+
+
+def install(directory, target, updater=None, supplier=None):
+    # Use this command's updater, even when an older install lacks --version/--wait.
+    command = [sys.executable, '-B', str(updater or HERE / 'install-update.py'), '--install',
+               '--directory', str(directory), '--version', target, '--wait']
+    if supplier is not None:
+        command += ['--supplier', supplier]
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode:
+        return directory.name + ': update failed; inspect .watchdog/install-update/status', False
+    # A lost macOS permission: the one updater line the operator has to act on.
+    notice = [line for line in result.stdout.splitlines() if line.startswith('macOS permissions: ')]
+    return '\n'.join([directory.name + ': installed ' + target] +
+                     [directory.name + ': ' + line for line in notice]), True
+
+
+def execute(directories, supplier_checkout, version, dry_run, ci_timeout=3600, supplier_override=None):
+    # Only explicitly selected install receipts determine the targets.
+    directories = list(dict.fromkeys(Path(directory).resolve() for directory in directories))
+    if not directories:
+        raise ValueError('at least one install directory is required')
+    receipts = [(directory, json.loads((directory / 'render-inputs.json').read_text()))
+                for directory in directories]
+    suppliers = [supplier_override if supplier_override is not None else
+                 inputs.get('anwisa_repo', DEFAULT_SUPPLIER) for _, inputs in receipts]
+    upstream = suppliers[0]
+    if any(not isinstance(repo, str) or not re.fullmatch(r'[A-Za-z0-9-]+/[A-Za-z0-9_.-]+', repo)
+           or repo.split('/')[1] in ('.', '..') for repo in suppliers):
+        raise InvalidSupplier('supplier must be a GitHub owner/name')
+    if any(repo.casefold() != upstream.casefold() for repo in suppliers):
+        raise InvalidSupplier('selected installs must use the same supplier; pass --supplier to switch together')
+    failed = False
+    deliveries = []
+    with tempfile.TemporaryDirectory(prefix='anwisa-update-') as temporary:
+        scratch = Path(temporary)
+        supplier = clone(supplier_checkout, 'https://github.com/' + upstream + '.git',
+                         scratch / 'supplier')
+        client = channel.Channel(upstream, supplier, supplier, scratch)
+        target = target_version(client, version)
+        for index, (directory, inputs) in enumerate(receipts):
+            if not inputs.get('games') and not (directory / 'repo' / channel.MANIFEST).is_file():
+                continue
+            name = directory.name
+            try:
+                # Repository identity is an install input, not platform context in the harness.
+                repo = inputs['repo']
+                if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repo):
+                    raise RuntimeError('invalid install repository')
+                checkout = clone(directory / 'repo', 'https://github.com/' + repo + '.git',
+                                 scratch / ('consumer-' + str(index)))
+                state = scratch / ('state-' + str(index))
+                state.mkdir()
+                game = Game(repo, checkout, supplier, state)
+                game.upstream = upstream
+                print(game.deliver(target, dry_run), flush=True)
+                if not dry_run and getattr(game, 'delivery', None):
+                    deliveries.append((directory, repo, *game.delivery))
+            except AutoMergeDisabled as error:
+                print(str(error), flush=True)
+                failed = True
+            except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+                detail = str(error) if isinstance(error, RuntimeError) else type(error).__name__
+                print(name + ': failed (' + detail + '); rerun to retry', flush=True)
+                failed = True
+        if not dry_run and not failed:
+            for directory, repo, number, head in deliveries:
+                try:
+                    release(directory, repo, number, head, ci_timeout)
+                except Exception:
+                    # Do not relay credential-helper or API exception text.
+                    print(directory.name + ': App check held; inspect base policy and CI, then rerun', flush=True)
+                    failed = True
+        if dry_run and not failed:
+            for directory, inputs in receipts:
+                print(directory.name + ': plan ' + inputs['anwisa_pin'] + ' -> ' + target + '; wait for session drain')
+        elif not failed:
+            # The supplying install may replace/retire this command during a rollback.
+            # Every child must start the same updater, even after that replacement.
+            updater = scratch / 'install-update.py'
+            shutil.copy2(HERE / 'install-update.py', updater)
+            shutil.copy2(HERE / 'sign-sortie.py', scratch / 'sign-sortie.py')
+            # Each install establishes its own admission boundary; a busy install does not
+            # delay another install. The operator command waits for every selected drain.
+            with ThreadPoolExecutor(max_workers=min(32, len(directories))) as executor:
+                for line, success in executor.map(
+                        lambda directory: install(directory, target, updater=updater, supplier=supplier_override),
+                        directories):
+                    print(line, flush=True)
+                    failed |= not success
+        else:
+            for directory in directories:
+                print(directory.name + ': held; game PR setup failed', flush=True)
+    return int(failed)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--directory', type=Path, action='append', required=True,
+                        help='Install to update (repeatable)')
+    parser.add_argument('--supplier', help='GitHub owner/name to record for each selected install')
+    parser.add_argument('--supplier-checkout', type=Path, default=HERE / 'anwisa',
+                        help="Local clone used to seed the supplier fetch (default: this install's anwisa clone)")
+    parser.add_argument('--version', required=True, help='SHA on green anwisa main, or latest')
+    parser.add_argument('--dry-run', action='store_true', help='Read/render the plan without changing GitHub or installs')
+    parser.add_argument('--ci-timeout', type=int, default=3600, help='Seconds to wait for required game CI')
+    args = parser.parse_args()
+    if args.ci_timeout < 0:
+        parser.error('ci-timeout must be nonnegative')
+    if not args.dry_run and (os.environ.get('SORTIE_ISSUE_ID') or os.environ.get('SORTIE_WORKSPACE')):
+        parser.exit(3, 'anwisa-update: refused inside a Sortie agent session; run as the operator\n')
+    try:
+        # The same cross-install lock regardless of which install supplies the entry point.
+        # Dry-run creates only disposable scratch trees, including its lock.
+        with tempfile.TemporaryFile() if args.dry_run else (Path.home() / '.anwisa-update.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            raise SystemExit(execute(args.directory, args.supplier_checkout, args.version, args.dry_run,
+                                     args.ci_timeout, args.supplier))
+    except InvalidSupplier as error:
+        parser.error(str(error))
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+        # Captured command output/remote URLs can contain credentials. Never relay it.
+        parser.exit(1, 'anwisa-update: failed (' + type(error).__name__ + '); no install requested\n')
+
+
+if __name__ == '__main__':
+    main()

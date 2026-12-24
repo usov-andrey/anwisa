@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Reviewer repository input list",
+  "description": "Keys are SHA-256 hex digests of lowercase GitHub owner/name strings, encoded as UTF-8.",
+  "type": "object",
+  "propertyNames": { "pattern": "^[0-9a-f]{64}$" },
+  "additionalProperties": {
+    "type": "object",
+    "properties": {
+      "name": { "type": "string" },
+      "appRequired": { "type": "boolean" },
+      "pairedCutover": { "type": "boolean" },
+      "policy": { "type": "boolean" },
+      "ciHistory": { "type": "boolean" },
+      "ci": { "enum": ["manifest", "protection"] },
+      "requiresGate": { "const": "arch-content-pure" },
+      "canon": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" }
+    },
+    "additionalProperties": false
+  }
+}

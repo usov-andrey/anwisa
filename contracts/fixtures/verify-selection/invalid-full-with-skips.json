@@ -1,0 +1,12 @@
+{
+  "schema": "verify-selection-v1",
+  "mode": "full",
+  "impacted_modules": ["core", "billing"],
+  "selected_checks": [
+    { "check": "core-unit-tests", "modules": ["core"], "reason": "FAIL_CLOSED (UNOWNED_PATH)" }
+  ],
+  "skipped_checks": [
+    { "check": "billing-unit-tests", "reason": "SAFE_NO_IMPACT", "evidence": "check declares module(s) [billing]; none intersect impacted_modules [core]" }
+  ],
+  "fallback_reason": "UNOWNED_PATH"
+}

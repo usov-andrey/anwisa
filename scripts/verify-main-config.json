@@ -1,0 +1,4 @@
+{
+  "_comment": "Settings of the post-merge verify of main (.github/workflows/verify-main.yml, run on every push to main). There is no minimum interval and no cancellation any more - the workflow's concurrency keeps one running verify and at most one pending, the newest push replaces the pending one. raceWindowDays is the reporting window for the informational count of red post-merge runs; the count does not trigger any protection change.",
+  "raceWindowDays": 7
+}

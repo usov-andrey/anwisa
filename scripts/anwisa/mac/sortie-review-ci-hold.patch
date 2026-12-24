@@ -1,0 +1,364 @@
+diff --git a/internal/orchestrator/exit.go b/internal/orchestrator/exit.go
+index d15fdbd..f62526d 100644
+--- a/internal/orchestrator/exit.go
++++ b/internal/orchestrator/exit.go
+@@ -8,6 +8,8 @@
+ 	"fmt"
+ 	"log/slog"
+ 	"math"
++	"os"
++	"path/filepath"
+ 	"strings"
+ 	"time"
+ 	"unicode/utf8"
+@@ -335,6 +337,7 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
+ 	var evidenceWithheld bool
+ 	var evidenceWorkObserved bool
+ 	var evidenceErr error
++	var reviewHeld bool
+ 	if workerResult.ExitKind == WorkerExitNormal {
+ 		issueIsActive = len(params.ActiveStates) == 0 || isActiveState(entry.Issue.State, params.ActiveStates)
+ 		blockedSoftStop = workerResult.SoftStop && workerResult.SoftStopReason == string(workspace.StatusBlocked)
+@@ -342,6 +345,12 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
+ 		handoffPath = params.HandoffState != "" && issueIsActive && !blockedSoftStop && drivesIssue
+ 		observation, observationSource = resolveTerminalObservation(entry, workerResult)
+ 		terminal = isTerminalState(observation, params.TerminalStates)
++		// A stage run that recorded a CI-pending deferral keeps its stage
++		// instead of the handoff; neither evidence nor the handoff applies.
++		if handoffPath && !terminal {
++			reviewHeld = takeReviewDeferral(params.Dispatch, entry.RuleName, workerResult.WorkspacePath, log)
++			handoffPath = !reviewHeld
++		}
+ 
+ 		policy := workerResult.HandoffEvidencePolicy.Effective()
+ 		if handoffPath && !terminal && policy != config.HandoffEvidenceOff {
+@@ -689,6 +698,32 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
+ 			delete(state.Claimed, workerResult.IssueID)
+ 			resetStageHop(ctx, state, params.Store, workerResult.IssueID, stageResetTerminal, log)
+ 
++		case reviewHeld:
++			// The same rule runs again through before_run, whose CI hold
++			// spends no session until the PR head's CI completes; the fresh
++			// session then reviews whatever head the PR has by then.
++			if incumbent := retrySlotIncumbent(state, workerResult.IssueID); incumbent != nil {
++				logRetrySlotDeferral(log, triggerContinuation, incumbent)
++				retryDeferred = true
++			} else {
++				ScheduleRetry(state, ScheduleRetryParams{
++					IssueID:             workerResult.IssueID,
++					Identifier:          workerResult.Identifier,
++					DisplayID:           entry.Issue.DisplayID,
++					Attempt:             normalizeAttempt(entry.RetryAttempt),
++					DelayMS:             60_000,
++					LastSSHHost:         workerResult.SSHHost,
++					AgentKind:           entry.AgentKind,
++					RuleName:            entry.RuleName,
++					StageLineage:        entry.StageLineage,
++					RuleSettingsApplied: entry.RuleSettingsApplied,
++					TemplateID:          entry.TemplateID,
++					Logger:              log,
++				}, params.OnRetryFire)
++				metrics.IncRetries(triggerContinuation)
++				retryScheduled = true
++			}
++
+ 		case handoffPath && evidenceWithheld && absenceParked:
+ 			// Parking already cancelled the sequence, deleted any persisted
+ 			// retry, released the claim, and installed the durable runtime gate.
+@@ -959,7 +994,8 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
+ 		}
+ 		// A made hop leaves the issue active on its next stage, which owns any
+ 		// reaction from here on, so the run that hopped seeds none.
+-		reactionEnqueueAllowed := claimedAtExit && (handoffPath || stillClaimed) && !terminalSuppressed && !hopMade
++		// A held review likewise owns its PR until its verdict hands it off.
++		reactionEnqueueAllowed := claimedAtExit && (handoffPath || stillClaimed) && !terminalSuppressed && !hopMade && !reviewHeld
+ 
+ 		// Seed a pending CI check when CI provider and SCM adapter are both
+ 		// configured and the workspace carries PR identity: the reaction
+@@ -1631,3 +1667,31 @@ func removeControlBytes(text string) string {
+ 	}
+ 	return kept.String()
+ }
++
++// reviewDeferralFile is the workspace record of a review stage deferred
++// until CI completes: the reviewer writes the head SHA it could not judge.
++const reviewDeferralFile = ".sortie/review-ci-pending"
++
++// takeReviewDeferral reports whether this stage run deferred its verdict to
++// CI, consuming the record so that only one exit holds for it. A rule
++// without a stage never holds, so an implementer run always hands off.
++func takeReviewDeferral(dispatch config.DispatchConfig, ruleName, workspacePath string, log *slog.Logger) bool {
++	rule, ok := dispatch.RuleByName(ruleName)
++	if !ok || rule.Stage == "" || workspacePath == "" {
++		return false
++	}
++	path := filepath.Join(workspacePath, reviewDeferralFile)
++	data, err := os.ReadFile(path)
++	if err != nil {
++		return false
++	}
++	// A record that survives would hold the later decisive verdict too.
++	if err := os.Remove(path); err != nil {
++		log.Warn("review deferral not consumed, handing off", slog.Any("error", err))
++		return false
++	}
++	head, _, _ := strings.Cut(strings.TrimSpace(string(data)), "\n")
++	log.Info("review held on its stage until CI completes",
++		slog.String("rule", ruleName), slog.String("deferred_head", head))
++	return true
++}
+diff --git a/internal/orchestrator/review_hold_test.go b/internal/orchestrator/review_hold_test.go
+new file mode 100644
+index 0000000..60810be
+--- /dev/null
++++ b/internal/orchestrator/review_hold_test.go
+@@ -0,0 +1,249 @@
++package orchestrator
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/sortie-ai/sortie/internal/config"
++	"github.com/sortie-ai/sortie/internal/domain"
++	"github.com/sortie-ai/sortie/internal/persistence"
++	"github.com/sortie-ai/sortie/internal/prompt"
++	"github.com/sortie-ai/sortie/internal/workspace"
++)
++
++// A review that finds CI pending again after setup (a rerun it started)
++// records the deferral and ends. With SORTIE_TEMPLATE_* this runs the rendered
++// before_run hook and the review prompt's deferral and approval commands.
++func TestReviewDeferredUntilCIDispatchesOnce(t *testing.T) {
++	ctx := context.Background()
++	root := t.TempDir()
++	store, err := persistence.Open(ctx, filepath.Join(root, "sortie.db"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = store.Close() })
++	if err := store.Migrate(ctx); err != nil {
++		t.Fatal(err)
++	}
++	issue := candidateIssue("42", "42", "To Do")
++	issue.Labels = []string{"anwisa:sortie", "anwisa:stage-review"}
++	stateFile := os.Getenv("SORTIE_FIXTURE_STATE")
++	if stateFile == "" {
++		stateFile = filepath.Join(root, "ci.json")
++		t.Setenv("SORTIE_FIXTURE_STATE", stateFile)
++	}
++	const oldHead, newHead = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
++	setCI := func(bucket, head string) {
++		t.Helper()
++		checks := []map[string]string{
++			{"name": "verify", "bucket": bucket}, {"name": "review-required", "bucket": "pending"},
++		}
++		data, _ := json.Marshal(map[string]any{"labels": issue.Labels, "checks": checks, "head": head})
++		if err := os.WriteFile(stateFile, data, 0o600); err != nil {
++			t.Fatal(err)
++		}
++	}
++	readCI := func() (bucket, head string) {
++		var snapshot struct {
++			Checks []map[string]string `json:"checks"`
++			Head   string              `json:"head"`
++		}
++		data, _ := os.ReadFile(stateFile)
++		_ = json.Unmarshal(data, &snapshot)
++		return snapshot.Checks[0]["bucket"], snapshot.Head
++	}
++	beforeRun := os.Getenv("SORTIE_TEMPLATE_BEFORE_RUN")
++	if beforeRun == "" {
++		beforeRun = `if grep -q '"bucket":"pending","name":"verify"\|"name":"verify","bucket":"pending"' "$SORTIE_FIXTURE_STATE"; then exit 75; fi`
++	}
++	deferral := os.Getenv("SORTIE_TEMPLATE_DEFERRAL")
++	if deferral == "" {
++		deferral = `printf '%s\n' <head SHA> > .sortie/review-ci-pending && printf 'needs-human-review\nreview deferred\n' > .sortie/status`
++	}
++	approval := os.Getenv("SORTIE_TEMPLATE_APPROVAL")
++	if approval == "" {
++		approval = `printf 'verdict: APPROVED\n'`
++	}
++	cfg := defaultWorkerConfig(filepath.Join(root, "worktrees"))
++	if configured := os.Getenv("SORTIE_TEMPLATE_WORKSPACE_ROOT"); configured != "" {
++		cfg.Workspace.Root = configured
++	}
++	cfg.Hooks.BeforeRun = beforeRun
++	cfg.Agent.MaxTurns = 10
++	wsPath := filepath.Join(cfg.Workspace.Root, issue.Identifier)
++	shell := func(ctx context.Context, command, head string) error {
++		command = strings.ReplaceAll(command, "<head SHA>", head)
++		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
++		cmd.Dir = wsPath
++		if output, err := cmd.CombinedOutput(); err != nil {
++			return errors.New(string(output))
++		}
++		return nil
++	}
++	var started, turns atomic.Int32
++	var approvedHead atomic.Value
++	agent := &mockAgentAdapter{
++		startSessionFn: func(_ context.Context, _ domain.StartSessionParams) (domain.Session, error) {
++			started.Add(1)
++			return domain.Session{ID: "reviewer"}, nil
++		},
++		runTurnFn: func(ctx context.Context, session domain.Session, _ domain.RunTurnParams) (domain.TurnResult, error) {
++			turns.Add(1)
++			if err := os.MkdirAll(filepath.Join(wsPath, ".sortie"), 0o755); err != nil {
++				return domain.TurnResult{}, err
++			}
++			bucket, head := readCI()
++			switch {
++			case bucket == "pending":
++				return domain.TurnResult{}, errors.New("reviewer started before CI completed")
++			case started.Load() == 1:
++				// The completed run had a cancelled job; the reviewer reruns it,
++				// publishes its content review and defers the verdict to CI.
++				setCI("pending", head)
++				if err := shell(ctx, deferral, head); err != nil {
++					return domain.TurnResult{}, err
++				}
++			default:
++				if err := shell(ctx, approval, head); err != nil {
++					return domain.TurnResult{}, err
++				}
++				approvedHead.Store(head)
++				writeStatusFile(t, wsPath, "needs-human-review\nreview published")
++			}
++			return domain.TurnResult{SessionID: session.ID, ExitReason: domain.EventTurnCompleted}, nil
++		},
++	}
++	results := make(chan WorkerResult, 1)
++	deps := WorkerDeps{
++		TrackerAdapter: &mockTrackerAdapter{}, AgentAdapter: agent,
++		ConfigFunc:             func() config.ServiceConfig { return cfg },
++		PromptTemplateByIDFunc: func(string) *prompt.Template { return mustParseTemplate(t, "independent review") },
++		OnExit:                 func(_ string, result WorkerResult) { results <- result }, Logger: discardLogger(),
++		OnEvent: func(string, domain.AgentEvent) {},
++	}
++	state := NewState(5000, 1, 0, nil, AgentTotals{})
++	state.Claimed[issue.ID] = struct{}{}
++	state.Running[issue.ID] = &RunningEntry{Issue: issue, Identifier: issue.Identifier, RuleName: "review", AgentKind: "mock", StartedAt: time.Now()}
++	handoff := &mockTrackerAdapter{}
++	exitParams := HandleWorkerExitParams{Store: store, Logger: discardLogger(), OnRetryFire: noopRetryFire,
++		TrackerAdapter: handoff, ActiveStates: cfg.Tracker.ActiveStates, HandoffState: "anwisa:sortie-review",
++		Dispatch: config.DispatchConfig{Rules: []config.DispatchRule{
++			{Name: "review", Stage: "anwisa:stage-review"}, {Name: "implement", Next: "review"},
++		}}}
++	retryParams := HandleRetryTimerParams{Store: store, TrackerAdapter: &mockRetryTracker{fetchedIssue: issue},
++		ActiveStates: cfg.Tracker.ActiveStates, MaxSessions: 28, Logger: discardLogger(), Ctx: ctx,
++		OnRetryFire:            noopRetryFire,
++		AgentAdapterByKind:     func(string) (domain.AgentAdapter, error) { return agent, nil },
++		ResolveAttemptSettings: func(DispatchResolution, string) AttemptSettings { return AttemptSettings{} },
++		MakeWorkerFn: func(_, _, _, _, _ string, _ domain.AgentAdapter, _ AttemptSettings) WorkerFunc {
++			return func(ctx context.Context, issue domain.Issue, attempt *int) {
++				RunWorkerAttempt(ctx, issue, attempt, deps)
++			}
++		},
++	}
++	t.Cleanup(func() { CancelRetry(state, issue.ID) })
++	exit := func(step string) WorkerResult {
++		t.Helper()
++		var result WorkerResult
++		select {
++		case result = <-results:
++		case <-time.After(10 * time.Second):
++			t.Fatalf("%s: no worker result", step)
++		}
++		HandleWorkerExit(state, result, exitParams)
++		return result
++	}
++	// Fire the actual scheduled retry through production budget admission.
++	fire := func(step string) {
++		t.Helper()
++		retry := state.RetryAttempts[issue.ID]
++		if retry == nil || retry.RuleName != "review" {
++			t.Fatalf("%s: review in state %s with no session: transitions=%+v started=%d",
++				step, exitParams.HandoffState, handoff.transitionCalls, started.Load())
++		}
++		retry.TimerHandle.Stop()
++		retry.DueAtMS = time.Now().Add(-time.Second).UnixMilli()
++		retry.scheduledAt = time.Now().Add(-2 * time.Minute)
++		HandleRetryTimer(state, issue.ID, retryParams)
++	}
++
++	// The implementer ended with pending CI: setup holds without a session.
++	setCI("pending", oldHead)
++	RunWorkerAttempt(ctx, issue, nil, deps)
++	if result := exit("implementer handoff"); !errors.Is(result.Error, workspace.ErrSetupDeferred) {
++		t.Fatalf("pending CI not held: %+v", result)
++	}
++	// CI completes with a cancelled job; the reviewer reruns it and defers.
++	setCI("fail", oldHead)
++	fire("completed CI")
++	exit("deferred review")
++	if started.Load() != 1 || len(handoff.transitionCalls) != 0 {
++		t.Fatalf("deferred review in state %s with no session: started=%d transitions=%+v",
++			exitParams.HandoffState, started.Load(), handoff.transitionCalls)
++	}
++	if _, err := os.Stat(filepath.Join(wsPath, reviewDeferralFile)); !errors.Is(err, os.ErrNotExist) {
++		t.Fatalf("deferral record not consumed: %v", err)
++	}
++	// The implementer's new head arrives while CI is pending: still no session.
++	setCI("pending", newHead)
++	fire("pending CI on the new head")
++	if result := exit("pending CI on the new head"); !errors.Is(result.Error, workspace.ErrSetupDeferred) || started.Load() != 1 {
++		t.Fatalf("pending CI started a reviewer: %+v started=%d", result, started.Load())
++	}
++	// Green CI dispatches the deferred review exactly once, at the new head.
++	setCI("pass", newHead)
++	fire("green CI")
++	final := exit("green CI")
++	if final.Error != nil || started.Load() != 2 || turns.Load() != 2 {
++		t.Fatalf("green CI did not dispatch one review: %+v started=%d turns=%d", final, started.Load(), turns.Load())
++	}
++	if head, _ := approvedHead.Load().(string); head != newHead {
++		t.Fatalf("reviewed head %q, want %q", head, newHead)
++	}
++	if len(handoff.transitionCalls) != 1 || handoff.transitionCalls[0].TargetState != "anwisa:sortie-review" {
++		t.Fatalf("verdict not handed off once: %+v", handoff.transitionCalls)
++	}
++	if retry := state.RetryAttempts[issue.ID]; retry != nil {
++		t.Fatalf("second review queued after the verdict: %+v", retry)
++	}
++	count, err := store.CountRunHistoryByIssue(ctx, issue.ID)
++	if err != nil || count != 2 {
++		t.Fatalf("sessions recorded=%d err=%v, want the deferred and the final review", count, err)
++	}
++}
++
++// Only a stage rule holds: an implementer run that leaves a stray record
++// hands off as before, and a review without a record is not dispatched again.
++func TestReviewDeferralNeedsStageRuleAndRecord(t *testing.T) {
++	dispatch := config.DispatchConfig{Rules: []config.DispatchRule{
++		{Name: "review", Stage: "anwisa:stage-review"}, {Name: "implement", Next: "review"},
++	}}
++	ws := t.TempDir()
++	if takeReviewDeferral(dispatch, "review", ws, discardLogger()) {
++		t.Fatal("review without a deferral record held")
++	}
++	record := filepath.Join(ws, reviewDeferralFile)
++	if err := os.MkdirAll(filepath.Dir(record), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(record, []byte("abc\n"), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	if takeReviewDeferral(dispatch, "implement", ws, discardLogger()) {
++		t.Fatal("implementer run held on a review deferral")
++	}
++	if !takeReviewDeferral(dispatch, "review", ws, discardLogger()) {
++		t.Fatal("recorded review deferral not held")
++	}
++	if takeReviewDeferral(dispatch, "review", ws, discardLogger()) {
++		t.Fatal("one deferral record held twice")
++	}
++}

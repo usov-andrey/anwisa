@@ -1,0 +1,7 @@
+[infra-live] [verify-progress] start example-gate.tests.ps1 at 10:00:00Z
+[infra-live] [verify-progress] example-gate.tests.ps1 exit=1 timedOut=False: last output follows
+[infra-live] [verify-progress] example-gate.tests.ps1| ::error::[-] the example gate accepts a well-formed input 40ms[0m
+[infra-live] [verify-progress] example-gate.tests.ps1| ::error::[-] the example gate rejects a malformed input 20ms[0m
+[infra-live] [verify-progress] example-gate.tests.ps1| ::error::/runner/work/example/example/scripts/tests/example-gate.tests.ps1 Pester reported failed containers: 0, failed blocks: 0, result: Failed - part of the file did not run (discovery or setup error), not a green run.
+[infra-live] [verify-progress] finish example-gate.tests.ps1 exit=1 seconds=5.0 timedOut=False at 10:00:05Z
+[infra-live] [verify-progress] finish example-other.tests.ps1 exit=0 seconds=3.0 timedOut=False at 10:00:08Z

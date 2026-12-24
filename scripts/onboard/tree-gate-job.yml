@@ -1,0 +1,44 @@
+jobs:
+  __GATE_ID__:
+    needs: environment-contract
+    if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}
+    runs-on: __RUNS_ON__
+    timeout-minutes: 10
+    steps:
+      - name: checkout this repository
+        uses: actions/checkout@v5
+        with:
+          # The PR merge tree and its base parent are sufficient for the language baseline.
+          fetch-depth: 2
+      - name: checkout anwisa@pin
+        uses: actions/checkout@v5
+        with:
+          repository: __ANWISA_REPO__
+          ref: __PIN__
+          token: ${{ secrets.__SECRET_NAME__ }}
+          persist-credentials: false
+          path: anwisa-canon
+      - name: pending
+        run: |
+          pwsh -NoProfile -File ./anwisa-canon/scripts/publish-ci-status.ps1 -Repo "${{ github.repository }}" -Sha "${{ github.event.pull_request.head.sha }}" -Context __GATE_ID__ -State pending -Description "running __GATE_SCRIPT__ (anwisa onboarding)"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: __GATE_ID__
+        id: gate
+        # The gate script lives in anwisa-canon but judges THIS repository's tree (-RepoRoot).
+        run: |
+          set +e
+          pwsh ./anwisa-canon/__GATE_SCRIPT__ -RepoRoot "$GITHUB_WORKSPACE"
+          code=$?
+          exit "$code"
+      - name: publish verdict
+        if: ${{ !cancelled() }}
+        run: |
+          if [ "${{ steps.gate.outcome }}" = "success" ]; then
+            state=success; desc="__GATE_SCRIPT__ passed (anwisa onboarding)"
+          else
+            state=failure; desc="__GATE_SCRIPT__ failed - see run log (anwisa onboarding)"
+          fi
+          pwsh -NoProfile -File ./anwisa-canon/scripts/publish-ci-status.ps1 -Repo "${{ github.repository }}" -Sha "${{ github.event.pull_request.head.sha }}" -Context __GATE_ID__ -State "$state" -Description "$desc"
+        env:
+          GH_TOKEN: ${{ github.token }}

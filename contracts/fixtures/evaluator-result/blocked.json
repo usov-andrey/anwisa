@@ -1,0 +1,18 @@
+{
+  "schema": "evaluator-result-v1",
+  "evaluator": { "id": "example.visual-diff", "version": "0.3.0" },
+  "target": { "task": "github:example-owner/example-game#N", "run_id": "run-2026-08-30-03", "revision": "9f8e7d6" },
+  "verdict": "BLOCKED",
+  "kind": "deterministic",
+  "reason_codes": ["environment.capture-unreachable"],
+  "explanation": "The fixture capture service did not respond within the capture window; no screenshot was produced. This is a tool/environment failure, not a product outcome - never counted as PASS or silently skipped.",
+  "evidence_required": false,
+  "evidence": [
+    { "type": "log", "ref": "s3://example-ci-artifacts/run-2026-08-30-03/probe.log", "captured_by": "example.visual-diff-probe" }
+  ],
+  "retry": { "recommended": true, "max_attempts": 1, "reason_code": "environment.capture-unreachable" },
+  "provenance": {
+    "captured_at": "2026-08-30T04:31:00Z",
+    "evaluated_at": "2026-08-30T04:31:01Z"
+  }
+}

@@ -1,0 +1,49 @@
+#!/bin/sh
+# Lefthook's pre-push "verify" job launcher.
+#
+# Why this file exists: lefthook.yml's pre-push job used to hardcode
+# `powershell.exe` directly in its `run:` line. That interpreter does not exist on
+# PATH on macOS (only `pwsh` does), so `lefthook run pre-push` died immediately with
+# `sh: powershell.exe: command not found` (exit 127) - scripts/verify.ps1 itself
+# never even started. This launcher picks a real interpreter first, the same way
+# .githooks/pre-push already does, then hands off to it.
+#
+# Candidate order (mirrors .githooks/pre-push's order exactly, not a
+# fresh choice): `powershell.exe` first, `pwsh` only as a fallback when
+# `powershell.exe` is genuinely absent. That keeps Windows behavior byte-identical to
+# what it always was - every Windows host has `powershell.exe`, so the loop stops at
+# the first candidate there, same binary, same flags, no change to what the earlier
+# Windows proof already measured. `pwsh` is only reached on hosts (macOS, this issue)
+# where `powershell.exe` genuinely is not on PATH.
+#
+# Why a separate file instead of an inline shell conditional in lefthook.yml's
+# `run:` string: lefthook.yml's own comment block above the pre-push job documents a
+# MEASURED hazard - Lefthook execs a job's `run:` string through git-bash's sh.exe on
+# Windows via Go's own Windows command-line escaping, which does not round-trip
+# embedded double quotes / a `;` the way a real POSIX shell would (a prior
+# `-Command "...; exit $LASTEXITCODE"` attempt silently split into two commands and
+# reported success on a red run). A bare, unquoted script path in `run:` has nothing
+# for that escaping bug to corrupt; the actual candidate-picking logic (which DOES
+# need quotes and conditionals) lives here instead, in a real POSIX shell, invoked as
+# its own process rather than pasted inline.
+#
+# Missing tool = failure, not a silent skip (dev-process skill §1 item 4): if
+# neither interpreter is found, this exits 1 with a clear message rather than
+# reporting success for a check that never ran.
+set -e
+
+ps_exe=""
+for candidate in powershell.exe pwsh; do
+	if command -v "$candidate" >/dev/null 2>&1; then
+		ps_exe="$candidate"
+		break
+	fi
+done
+
+if [ -z "$ps_exe" ]; then
+	echo "lefthook-verify: neither powershell.exe nor pwsh found on PATH, but scripts/verify.ps1 is PowerShell." >&2
+	echo "Missing tool is a failure, not a skip (dev-process skill §1 item 4)." >&2
+	exit 1
+fi
+
+exec "$ps_exe" -NoProfile -ExecutionPolicy Bypass -File ./scripts/verify.ps1

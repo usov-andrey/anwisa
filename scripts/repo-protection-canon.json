@@ -1,0 +1,38 @@
+{
+  "_comment": [
+    "The settings the owner applies to the new repository, audited by scripts/repo-protection-audit-check.ps1. The checklist is in docs/decisions/ADR-014-how-anwisa-opens.md.",
+    "A deliberate settings change lands together with a PR that edits this file, so a changed canon and a violated canon are never the same fact.",
+    "branchProtection: the required contexts are every `required: true` name of scripts/required-checks-manifest.json, published by GitHub Actions (App id 15368), plus additionalContexts. A context with publisherAppId null is red: any account could satisfy it.",
+    "Copy this baseline to the repository input directory and set publisherAppId for the reviewer App before auditing.",
+    "actions.secrets: names only. The Apps' private keys stay in the owner's secret store on the Mac (O12, O13); public CI needs no secret."
+  ],
+  "security": {
+    "secretScanning": true,
+    "secretScanningPushProtection": true,
+    "dependabotAlerts": true,
+    "privateVulnerabilityReporting": true
+  },
+  "actions": {
+    "forkPrApprovalPolicy": "all_external_contributors",
+    "defaultWorkflowPermissions": "read",
+    "canApprovePullRequestReviews": false,
+    "secrets": []
+  },
+  "branchProtection": {
+    "branch": "main",
+    "manifestContextsPublisherAppId": 15368,
+    "additionalContexts": [
+      { "context": "anwisa/review-required", "publisherAppId": null }
+    ],
+    "enforceAdmins": true,
+    "allowForcePushes": false,
+    "allowDeletions": false,
+    "requireCodeOwnerReviews": false
+  },
+  "tagRuleset": {
+    "include": ["~ALL"],
+    "exclude": [],
+    "rules": ["deletion", "update", "non_fast_forward"],
+    "noBypass": true
+  }
+}

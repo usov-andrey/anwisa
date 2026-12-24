@@ -1,0 +1,339 @@
+name: verify-main
+
+# Publish a post-merge verify status against main's own tip. Per-PR checks run on PR heads and
+# merge-refs, never on the merge commit that actually lands, so two PRs that are each green can
+# still give a red main once both merge. This workflow is detection, not a gate: nothing
+# requires it, branch protection is untouched.
+#
+# Log diagnosability: the publish-status steps below always attach `target_url` to the Actions
+# run, so a red commit status is a clickable link to the actual log, not a bare state.
+#
+# Cost. A full unscoped run is long and a runner lane runs one at a time, so the shape of the
+# trigger decides how much of a runner this workflow takes:
+# - An unchanged tip is free: the guard step below reads the latest `verify-main-hourly` status
+#   for the tip and cancels a no-op run.
+# - A changed tip is narrowed: the "find last green tip" step locates the newest ancestor
+#   commit that already carries a successful `verify-main-hourly` status and passes it to
+#   `scripts/verify.ps1 -AutoScopeBaseRef` - the SAME `Get-VerifyAutoScope` function every
+#   other caller uses, given a different base to diff against instead of `origin/main`. That
+#   does not touch `Get-VerifyAutoScope`'s own HEAD==merge-base(-BaseRef) guard: a changed
+#   tip's HEAD is never equal to an ancestor commit, so the guard never fires here. If no prior
+#   green tip can be found (first run, or the search window runs out), the step emits nothing
+#   and `scripts/verify.ps1` runs unscoped - the same safe fallback `Get-VerifyAutoScope` uses
+#   for every other "cannot prove it" case. On a busy main the union diff stays wide, so
+#   narrowing cuts a run to a share of the suite, not to minutes.
+# - The 12-hour `schedule` is only a backstop: verify-daily.yml runs the whole un-narrowed suite
+#   against main's tip every day, and this job protects no merge. See
+#   docs/process/verify-main-schedule.md for the reasoning and the accepted residual cost.
+#
+# Strict merge protection stays off, because it would make every open PR update and re-run
+# verify after each merge, which stalls an unattended queue. Two green branches can give a red main after both merge, so every push to main also
+# leads to a run of this workflow - the `schedule` above stays as the backstop.
+#
+# No timer and no cancellation on main. The push trigger is on this workflow itself, so no job
+# waits on a runner for time to pass. `concurrency` has `cancel-in-progress: false`: GitHub
+# keeps one running verify and at most one pending, and a newer push replaces only the pending
+# one - a burst of merges costs one extra verify on the newest tip, a running verify is never
+# thrown away, and the 12-hour `schedule` run cannot cancel it either. The job runs on its own
+# `verify-main` runner label, not on a PR `verify` runner. A cancelled or skipped run is never
+# green: the only thing that makes a tip green is a `verify-main-hourly` `success` status, which
+# only a finished verify publishes (the guard step below cancels a no-op run instead of
+# letting it report success). The one exception: on a red main the first step runs only the
+# failed test files of the red run (scripts/main-fast-recheck.ps1) and, when they pass, publishes
+# the green status that releases the red-main merge hold before the normal scoped verify runs; a final
+# `always()` step turns that status into `failure` if the full verify then does not finish green.
+# A red run files ONE defect (or comments on the open one) through
+# `scripts/daily-red-to-issue.ps1 -Kind main` and prints the race counter
+# (`scripts/main-race-guard.ps1 -Action RaceCount`) as plain information only; the count
+# does not trigger any protection change. Settings: scripts/verify-main-config.json.
+#
+# The re-run of a red verify repeats only the failed test files of the first run
+# (scripts/main-fast-recheck.ps1 -Action Decide/Run), never a second full verify - two full
+# runs do not fit the job limit, the job would end `cancelled` and the red verdict would wait
+# for the next scheduled run. Each long step
+# has its own `timeout-minutes` and the budgets sum below the job limit, so a verify that overruns is a red
+# verdict published by this run, not a silent job-limit cancel. scripts/lib/main-fix.ps1 also reads a cancelled
+# run that lasted the job limit as red.
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 */12 * * *"
+  workflow_dispatch: {}
+
+concurrency:
+  group: verify-main
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+  issues: write
+  statuses: write
+
+jobs:
+  verify-main:
+    # Its own label, so a post-merge verify never takes a PR `verify` runner.
+    # Other projects' runner units sharing the host should get a lower CPU weight than this one,
+    # so a post-merge verify of main is not starved by a neighbour's run.
+    runs-on: ${{ github.repository == 'usov-andrey/anwisa' && github.event.repository.visibility == 'public' && 'ubuntu-latest' || 'verify-main' }}
+
+    # A hard ceiling so a stuck or contended run releases the runner by itself, with no human
+    # cancellation needed; without one a job inherits GitHub's ~6h default. The ceiling must sit
+    # above every healthy run, or it fires on healthy runs: GitHub marks a job killed by
+    # `timeout-minutes` as `cancelled`, which is indistinguishable from a human cancel, and main
+    # goes unverified while the runs read as "someone keeps cancelling main's verify". So the
+    # ceiling is the sum of the step budgets plus headroom: the 8-minute fast check, the
+    # 85-minute verify (the same cap as the PR lane, including its 80-minute infra watchdog,
+    # because main's run can take longer than a PR's scoped run on the same tree) and the
+    # 10-minute retry total 103; 120 leaves 17 minutes for checkout, API calls, artifact upload
+    # and verdict/intake publication. It is a ceiling for a stuck run; making the run itself
+    # short is separate work.
+    timeout-minutes: 120
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          # The status search walks at most 100 ancestors plus this tip.
+          fetch-depth: 101
+          # No `ref:` override. For `schedule`/`workflow_dispatch` the default checkout ref is
+          # the default branch's own current tip - not a PR merge-ref. That default is the
+          # entire point: verify.yml never checks main's own tip, this step does.
+
+      - name: skip if this tip was already checked
+        id: guard
+        # The published `verify-main-hourly` status IS the "last checked SHA" record (see the
+        # header comment above) - it is keyed to the sha of the run that published it. Only a
+        # successful status proves this exact tip was verified; a failure is retried, while a
+        # success cancels this no-op run so `gh run list` cannot present it as another check.
+        # The exact run block is executed by behavioral tests in
+        # scripts/tests/verify-scope.tests.ps1 with a mocked gh.
+        run: |
+          STATE=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/status" \
+            --jq '[.statuses[] | select(.context == "verify-main-hourly")] | sort_by(.created_at) | last // {} | .state // ""')
+          if [ "$STATE" = "success" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "main's tip ${GITHUB_SHA} already has a successful verify-main-hourly status - cancelling this no-op run so it is not mistaken for a check"
+            gh run cancel "$GITHUB_RUN_ID"
+          elif [ "$STATE" = "failure" ]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "main's tip ${GITHUB_SHA} has a failed verify-main-hourly status - rerunning verify-main"
+          elif [ -n "$STATE" ]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "main's tip ${GITHUB_SHA} has verify-main-hourly status '$STATE', not success - running verify-main"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "main's tip ${GITHUB_SHA} has no verify-main-hourly status - running verify-main"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: find the failed test files of a red main
+        id: recheck
+        if: steps.guard.outputs.skip != 'true'
+        run: pwsh ./scripts/main-fast-recheck.ps1 -Action Find -CurrentRunId "${{ github.run_id }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+
+      - name: fast re-check - only the failed test files on this tip
+        id: fastcheck
+        if: steps.guard.outputs.skip != 'true' && steps.recheck.outputs.files != ''
+        # A red re-check changes nothing: the normal verify below still decides.
+        continue-on-error: true
+        # Every long step has its own budget, and the budgets sum below the job's 120 minutes, so the
+        # job limit never ends a run as `cancelled` (indistinguishable from a manual cancel).
+        timeout-minutes: 8
+        run: pwsh ./scripts/main-fast-recheck.ps1 -Action Run -Files "${{ steps.recheck.outputs.files }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: publish status (success of the fast re-check, releases the red-main hold)
+        if: steps.guard.outputs.skip != 'true' && steps.fastcheck.outcome == 'success'
+        run: >-
+          pwsh ./scripts/publish-ci-status.ps1
+          -Sha "${{ github.sha }}"
+          -Context "verify-main-hourly"
+          -State success
+          -Description "Fast re-check of the failed tests of the red main on this tip: green (full scoped verify follows)"
+          -TargetUrl "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: find last green tip for range narrowing
+        id: lastgreen
+        if: steps.guard.outputs.skip != 'true'
+        # Walks HEAD's own ancestry (excluding HEAD itself, which the guard step above already
+        # proved carries no status yet - that is what got this run past it), newest-first, and
+        # stops at the first commit whose combined status already has a SUCCESS
+        # `verify-main-hourly` entry - the same endpoint and context the guard step reads, so
+        # this can never disagree with it about what "green" means. Bounded to 100 commits: this
+        # workflow's own guard already makes a merge-quiet window free, so 100 covers a busy
+        # shift many times over without an unbounded API loop; not finding one inside that
+        # window is treated as "cannot prove a base" - `sha=` stays empty and the next step falls
+        # back to today's unscoped full run, the same safe direction `Get-VerifyAutoScope` itself
+        # uses for every other undeterminable case.
+        run: |
+          SHA=""
+          echo "Search up to 100 ancestors of ${{ github.sha }} for verify-main-hourly"
+          for CANDIDATE in $(git log --format=%H --skip=1 -n 100 "${{ github.sha }}"); do
+            STATE=$(gh api "repos/${{ github.repository }}/commits/$CANDIDATE/status" \
+              --jq '.statuses[] | select(.context == "verify-main-hourly" and .state == "success") | .state' | head -n1)
+            if [ -n "$STATE" ]; then
+              SHA="$CANDIDATE"
+              break
+            fi
+          done
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          if [ -n "$SHA" ]; then
+            echo "last green verify-main-hourly tip: $SHA - narrowing scripts/verify.ps1's auto-scope to ${SHA}..${{ github.sha }}"
+          else
+            echo "no prior green verify-main-hourly tip found in the last 100 commits - scripts/verify.ps1 runs with no override (today's full-run fallback)"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: verify
+        id: verify
+        # continue-on-error: this job's own final step (below) decides pass/fail for Actions'
+        # UI; a status must still be PUBLISHED either way, which needs the steps after this one
+        # to run even when verify itself failed.
+        if: steps.guard.outputs.skip != 'true'
+        continue-on-error: true
+        # Same 85-minute verify budget as the PR lane (.github/workflows/verify.yml).
+        # A step killed by it fails and the job goes on to publish the red verdict; only a manual cancel of the
+        # whole job skips the steps below.
+        timeout-minutes: 85
+        # `| tee` leaves the log scripts/daily-red-to-issue.ps1 parses for the failed items;
+        # `shell: bash` makes the step fail on verify.ps1's exit code (pipefail).
+        # verify-main.exit is written only when verify.ps1 itself ended: its absence tells the next step that
+        # the step limit killed it.
+        shell: bash
+        run: |
+          python3 -u scripts/sample-template-host.py &
+          sampler_pid=$!
+          trap 'kill "$sampler_pid" 2>/dev/null || true; wait "$sampler_pid" 2>/dev/null || true' EXIT
+          RC=0
+          if [ -n "${{ steps.lastgreen.outputs.sha }}" ]; then
+            pwsh ./scripts/verify.ps1 -AutoScopeBaseRef "${{ steps.lastgreen.outputs.sha }}" | tee "$RUNNER_TEMP/verify-main.log" || RC=$?
+          else
+            pwsh ./scripts/verify.ps1 | tee "$RUNNER_TEMP/verify-main.log" || RC=$?
+          fi
+          echo "$RC" > "$RUNNER_TEMP/verify-main.exit"
+          exit "$RC"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: plan the re-run of a red verify
+        id: decide
+        # Timed out (no verify-main.exit) = red, no re-run. Otherwise the failed test files of the first run;
+        # none (a gate or lint failed) = red, no re-run.
+        if: steps.guard.outputs.skip != 'true' && steps.verify.outcome == 'failure'
+        run: pwsh ./scripts/main-fast-recheck.ps1 -Action Decide -LogPath "$RUNNER_TEMP/verify-main.log" -ExitFile "$RUNNER_TEMP/verify-main.exit"
+
+      - name: re-run only the failed test files on the same sha
+        id: retry
+        # A red first run's failed test files run once more on the SAME sha - minutes, not a second full verify
+        # (two full runs do not fit the job limit). Red twice = a real failure (red main, as
+        # before); red then green = a flaky test: reported as a task below, main stays green.
+        if: steps.guard.outputs.skip != 'true' && steps.verify.outcome == 'failure' && steps.decide.outputs.files != ''
+        continue-on-error: true
+        timeout-minutes: 10
+        shell: bash
+        run: pwsh ./scripts/main-fast-recheck.ps1 -Action Run -Files "${{ steps.decide.outputs.files }}" | tee "$RUNNER_TEMP/verify-main-retry.log"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: file tasks for non-code findings and flaky tests
+        # Date checks (GOALS.md), the run-time budget and a test green on the re-run are not a
+        # verdict on the code at this sha: one task per check, `main` is not touched. The findings
+        # are read from the full first run (the re-run covers only the failed test files).
+        if: steps.guard.outputs.skip != 'true' && (steps.verify.outcome == 'success' || steps.decide.outputs.timedout == 'false')
+        shell: bash
+        run: |
+          LOG="$RUNNER_TEMP/verify-main.log"
+          if [ "${{ steps.retry.outcome }}" = "success" ]; then
+            pwsh ./scripts/non-code-findings-to-issue.ps1 -LogPath "$LOG" -FlakyLogPath "$RUNNER_TEMP/verify-main.log" -RunUrl "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          else
+            pwsh ./scripts/non-code-findings-to-issue.ps1 -LogPath "$LOG" -RunUrl "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: keep the verify log for the next fast re-check
+        if: always() && steps.guard.outputs.skip != 'true' && steps.verify.outcome == 'failure'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: verify-main-log
+          path: ${{ runner.temp }}/verify-main.log
+          retention-days: 14
+
+      - name: publish status (success)
+        if: steps.guard.outputs.skip != 'true' && (steps.verify.outcome == 'success' || steps.retry.outcome == 'success')
+        run: >-
+          pwsh ./scripts/publish-ci-status.ps1
+          -Sha "${{ github.sha }}"
+          -Context "verify-main-hourly"
+          -State success
+          -Description "Post-merge verify.ps1 against main's own tip (scoped to last-green..tip): green"
+          -TargetUrl "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      # Red = the first verify failed and its re-run did not pass - re-run red, timed out, skipped
+      # (no failed test file to repeat: a gate failed, or the verify step hit its limit) or itself failed.
+      - name: publish status (failure)
+        if: steps.guard.outputs.skip != 'true' && steps.verify.outcome == 'failure' && steps.retry.outcome != 'success'
+        run: >-
+          pwsh ./scripts/publish-ci-status.ps1
+          -Sha "${{ github.sha }}"
+          -Context "verify-main-hourly"
+          -State failure
+          -Description "${{ steps.decide.outputs.timedout == 'true' && 'Post-merge verify.ps1 did not finish within its 85-min step limit: RED - main is not verified' || 'Post-merge verify.ps1 against main''s own tip (scoped to last-green..tip): RED - main is broken' }}"
+          -TargetUrl "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: file or update one defect for the red main
+        # One open issue per failed item: a repeat becomes a comment, never a duplicate.
+        if: steps.guard.outputs.skip != 'true' && steps.verify.outcome == 'failure' && steps.retry.outcome != 'success'
+        run: >-
+          pwsh ./scripts/daily-red-to-issue.ps1
+          -Kind main
+          -QueueLabel anwisa:sortie
+          -HeadSha "${{ github.sha }}"
+          ${{ steps.decide.outputs.timedout == 'true' && '-TimedOut' || '' }}
+          -LogPath "$RUNNER_TEMP/verify-main.log"
+          -RunUrl "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: red post-merge count (information only)
+        if: steps.guard.outputs.skip != 'true' && steps.verify.outcome == 'failure' && steps.retry.outcome != 'success'
+        run: pwsh ./scripts/main-race-guard.ps1 -Action RaceCount
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+
+      - name: retract the early green when the full verify did not finish green
+        # The fast re-check publishes success before the full verify. A run that dies after that
+        # (timeout, runner loss, manual cancel, a failed API call) must not leave the tip green. A first run that
+        # was red only on a flaky test (re-run green) is green and keeps its status.
+        if: always() && steps.guard.outputs.skip != 'true' && steps.fastcheck.outcome == 'success' && steps.verify.outcome != 'success' && steps.retry.outcome != 'success'
+        run: >-
+          pwsh ./scripts/publish-ci-status.ps1
+          -Sha "${{ github.sha }}"
+          -Context "verify-main-hourly"
+          -State failure
+          -Description "Fast re-check was green but the full scoped verify did not finish green: tip is not verified"
+          -TargetUrl "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: fail the job if verify failed
+        # Makes the run itself show red in the Actions tab (not just the published commit
+        # status), so anyone scanning Actions history - not only whoever thinks to check
+        # main's commit status - sees it too. The commit status above is already published by
+        # this point regardless of this step's outcome.
+        if: steps.guard.outputs.skip != 'true' && steps.verify.outcome == 'failure' && steps.retry.outcome != 'success'
+        run: exit 1

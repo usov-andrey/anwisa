@@ -1,0 +1,8 @@
+# Synthetic obsolete workflow, deleted by the migration.
+name: \u0073tudio-live-check
+on: workflow_dispatch
+jobs:
+  example:
+    runs-on: [self-hosted, linux]
+    steps:
+      - run: echo synthetic

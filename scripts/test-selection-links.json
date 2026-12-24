@@ -1,0 +1,1364 @@
+{
+  "description": "Data for scripts/lib/test-selection-links.ps1, read by the PR selection (Get-IncrementalTestSelection, verify.ps1) and by scripts/test-changed.ps1. invariantTests run on every PR: repo-wide scanners that no diff selection reaches (measured 11.10.2026: 3-18 s each, ~55 s together). links: a changed path (exact, or a -like glob) selects the named tests; a red main on test T after a PR changed file F adds the F -> T link here in the same fix PR.",
+  "invariantTests": [
+    {
+      "test": "ci-history-check.tests.ps1",
+      "reason": "Exercises the CI history scanner and the shipped consumer tree gate."
+    },
+    {
+      "test": "claim-holder.tests.ps1",
+      "reason": "only scripts/lib/claim-holder.ps1 carries the marker literals; scans scripts/"
+    },
+    {
+      "test": "no-window-launch.tests.ps1",
+      "reason": "every Start-Process / ProcessStartInfo in scripts/ is windowless (a red main)"
+    },
+    {
+      "test": "pr-gates-invariants-check.tests.ps1",
+      "reason": "workflow shape of the required contexts (a red main)"
+    },
+    {
+      "test": "context-size.tests.ps1",
+      "reason": "role/router size ceilings, e.g. docs/roles/pm.md over 6600 chars"
+    },
+    {
+      "test": "culture-invariant-dates.tests.ps1",
+      "reason": "dated ToString in any script (a red main)"
+    },
+    {
+      "test": "issue-intake.tests.ps1",
+      "reason": "scans every script string for an instruction to file an issue with status:next (a red main)"
+    },
+    {
+      "test": "interactive-submit.tests.ps1",
+      "reason": "Scans tracked production scripts for hard-coded supplier repository values."
+    },
+    {
+      "test": "gate-callers.tests.ps1",
+      "reason": "Removing any script/workflow/hook call must not leave an orphan gate."
+    }
+  ],
+  "links": [
+    {
+      "path": "scripts/ci-history-check.py",
+      "tests": ["gh-reviewer-app.tests.ps1", "hosted-runner-check.tests.ps1"]
+    },
+    {
+      "path": "scripts/lib/workflow_yaml/*",
+      "tests": ["gh-reviewer-app.tests.ps1", "hosted-runner-check.tests.ps1"]
+    },
+    {
+      "path": "scripts/test-lanes.json",
+      "tests": ["test-lanes.tests.ps1", "anwisa-go-scope.tests.ps1"],
+      "source": "The scripts/tests lane split (issue 4058) and the optional workflow's non-overlap with the template lane (issue 4067)."
+    },
+    {
+      "path": "scripts/lib/test-lanes.ps1",
+      "tests": ["test-lanes.tests.ps1"],
+      "source": "Issue 4058: the lane selector verify.ps1 -InfraLane uses."
+    },
+    {
+      "path": "scripts/sample-template-host.py",
+      "tests": ["test-lanes.tests.ps1"],
+      "source": "Issue 4058: host load samples and summary in the verify logs."
+    },
+    {
+      "path": ".github/workflows/verify-daily.yml",
+      "tests": ["test-lanes.tests.ps1", "step-timeout-trace.tests.ps1"],
+      "source": "Issue 4058: both daily lanes run, one status covers both, and each shard names its own step-limit kill."
+    },
+    {
+      "path": ".github/workflows/verify.yml",
+      "tests": ["test-lanes.tests.ps1", "expedite.tests.ps1", "verify-scope.tests.ps1", "verify-profile.tests.ps1"],
+      "source": "Issue 4058: PR lane jobs report load, keep selection inside verify.ps1, and feed the required check; the weekly profile reads timings from the main job."
+    },
+    {
+      "path": "scripts/verify.ps1",
+      "tests": ["test-lanes.tests.ps1"],
+      "source": "Issue 4058: verify.ps1 -InfraLane narrows the selection to one lane."
+    },
+    {
+      "path": "scripts/prepare-pr-verify-scope.sh",
+      "tests": ["verify-scope.tests.ps1"],
+      "source": "Both required PR verify lanes prepare a bounded diff base for the merge checkout."
+    },
+    {
+      "path": "scripts/lib/github-revisions.ps1",
+      "tests": ["pr-body-check.tests.ps1", "gate-removal-notice-check.tests.ps1", "pin-reachability-check.tests.ps1"],
+      "source": "The gates read exact GitHub revisions when their workspaces have shallow or absent history."
+    },
+    {
+      "path": "scripts/onboard/pr-body.yml",
+      "tests": ["onboard.tests.ps1"],
+      "source": "The generated PR-body workflow checks policy and live metadata without a consumer checkout."
+    },
+    {
+      "path": "scripts/consumer-language.py",
+      "tests": ["ci-history-check.tests.ps1", "anwisa-pin-channel.tests.ps1"],
+      "source": "The consumer language rule and baseline ship through onboarding and run in the existing tree job."
+    },
+    {
+      "path": "scripts/onboard/tree-gate-job.yml",
+      "tests": ["ci-history-check.tests.ps1"],
+      "source": "The existing tree job enforces the consumer language baseline with a bounded PR checkout."
+    },
+    {
+      "path": ".github/workflows/verify-main.yml",
+      "tests": ["step-timeout-trace.tests.ps1", "main-race-guard.tests.ps1", "test-lanes.tests.ps1"],
+      "source": "Main verify budget, timeout diagnostic and job-limit reader must agree (issue 3947); its verify step samples host load (issue 4067)."
+    },
+    {
+      "path": "scripts/lib/main-fix.ps1",
+      "tests": ["main-race-guard.tests.ps1"],
+      "source": "Issue 3947: the cancelled-run classifier follows the workflow job limit."
+    },
+    {
+      "path": "scripts/verify.ps1",
+      "tests": [
+        "canon-gates.tests.ps1"
+      ],
+      "source": "Issue 3965: run the daily canon runtime probe when its production entry point changes."
+    },
+    {
+      "path": "scripts/lib/canon-gates.ps1",
+      "tests": [
+        "canon-gates.tests.ps1"
+      ],
+      "source": "Issue 3965: run the canon runtime probe when its production library changes."
+    },
+    {
+      "path": ".github/ISSUE_TEMPLATE/*",
+      "tests": [
+        "issue-body-requirements.tests.ps1"
+      ],
+      "source": "Issue 3908: the task template's Acceptance section and English issue templates."
+    },
+    {
+      "path": "scripts/required-checks-manifest.json",
+      "tests": [
+        "target-required-contexts.tests.ps1"
+      ],
+      "source": "Issue 3949: required gate membership changes must run the target manifest reader contract locally and in PR verify."
+    },
+    {
+      "path": "scripts/anwisa/mac/trust-report.py",
+      "tests": [
+        "trust-report.tests.ps1"
+      ],
+      "source": "The installed weekly report classifies only active form contexts."
+    },
+    {
+      "path": "scripts/tests/fixtures/trust-report/*",
+      "tests": [
+        "trust-report.tests.ps1"
+      ],
+      "source": "Recorded report inputs and assertions run through the installed CLI."
+    },
+    {
+      "path": "scripts/lib/issue-intake.ps1",
+      "tests": [
+        "issue-create-milestone.tests.ps1",
+        "daily-red-to-issue.tests.ps1",
+        "non-code-findings-to-issue.tests.ps1",
+        "issue-intake.tests.ps1"
+      ],
+      "source": "Shared intake resolves milestones and defect sources on manual and automatic filing paths."
+    },
+    {
+      "path": "scripts/issue-intake.ps1",
+      "tests": [
+        "issue-create-milestone.tests.ps1"
+      ],
+      "source": "Issue 3878: source milestone options reach the common intake."
+    },
+    {
+      "path": "scripts/anwisa/mac/issue_milestone.py",
+      "tests": [
+        "sortie-autonomy.tests.ps1"
+      ],
+      "source": "Issue 3878: shared resolution protects both process and source creation paths."
+    },
+    {
+      "path": "scripts/anwisa/mac/sortie-credential-probe.patch",
+      "tests": [
+        "credential-probe.tests.ps1"
+      ],
+      "source": "Issue 3872: production credential deadline, isolation and refusal classification through the CI runner."
+    },
+    {
+      "path": "scripts/anwisa/ci.py",
+      "tests": [
+        "credential-probe.tests.ps1"
+      ],
+      "source": "Issue 3872: production credential deadline, isolation and refusal classification through the CI runner."
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/test_credential_probe.py",
+      "tests": [
+        "credential-probe.tests.ps1"
+      ],
+      "source": "Issue 3872: production credential deadline, isolation and refusal classification through the CI runner."
+    },
+    {
+      "path": "scripts/anwisa/**",
+      "tests": [
+        "sortie-setup-slots.tests.ps1"
+      ],
+      "source": "Setup retry slots share the production patch loader and install update path."
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/test_setup_slots.py",
+      "tests": [
+        "sortie-setup-slots.tests.ps1"
+      ],
+      "source": "Select the real scheduler regression when its fixture changes."
+    },
+    {
+      "path": "scripts/anwisa/**",
+      "tests": [
+        "sortie-autonomy.tests.ps1"
+      ],
+      "source": "Autonomous blocker resume and rendered child creation share the installed admission and update path."
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/test_autonomy.py",
+      "tests": [
+        "sortie-autonomy.tests.ps1"
+      ],
+      "source": "Run the real poll and child creation regressions through verify."
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/test_admission.py",
+      "tests": [
+        "sortie-admission.tests.ps1"
+      ],
+      "source": "Issue 4141: the admission fixture runs only through its own runner."
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/pre-channel-onboard.tar",
+      "tests": [
+        "anwisa-pin-channel.tests.ps1",
+        "anwisa-game-main-red.tests.ps1"
+      ],
+      "source": "Issue 4141: the baked pre-channel generator of the pin-channel fixture."
+    },
+    {
+      "path": "scripts/tests/fixtures/onboard-before-app-access.tar",
+      "tests": [
+        "onboard.tests.ps1"
+      ],
+      "source": "Issue 4141: the baked generator from before App access."
+    },
+    {
+      "path": "scripts/anwisa/mac/hooks/*",
+      "tests": [
+        "trusted-comments.tests.ps1"
+      ],
+      "source": "Authorized acceptance evidence and trusted discussion boundary"
+    },
+    {
+      "path": "scripts/anwisa/mac/WORKFLOW.md",
+      "tests": [
+        "pr-draft-workflow.tests.ps1",
+        "trusted-comments.tests.ps1"
+      ],
+      "source": "Authorized acceptance evidence and trusted discussion boundary"
+    },
+    {
+      "path": "scripts/anwisa/mac/prompts/*",
+      "tests": [
+        "trusted-comments.tests.ps1"
+      ],
+      "source": "Authorized acceptance evidence and trusted discussion boundary"
+    },
+    {
+      "path": "scripts/anwisa/mac/render.py",
+      "tests": [
+        "trusted-comments.tests.ps1"
+      ],
+      "source": "Authorized acceptance evidence and trusted discussion boundary"
+    },
+    {
+      "path": "scripts/tests/fixtures/trusted-comments/*",
+      "tests": [
+        "trusted-comments.tests.ps1"
+      ],
+      "source": "Authorized acceptance evidence and trusted discussion boundary"
+    },
+    {
+      "path": "scripts/anwisa/*merge-terminal*",
+      "tests": [
+        "sortie-merge-terminal.tests.ps1"
+      ],
+      "source": "Closed-merge engine patch and label-only backfill"
+    },
+    {
+      "path": "scripts/anwisa/mac/sortie-merge-terminal.patch",
+      "tests": [
+        "sortie-merge-terminal.tests.ps1"
+      ],
+      "source": "Patched engine regression under both rendered label sets"
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/test_merge_terminal.py",
+      "tests": [
+        "sortie-merge-terminal.tests.ps1"
+      ],
+      "source": "Dedicated merge completion and historical repair runner"
+    },
+    {
+      "path": "scripts/anwisa/**",
+      "tests": [
+        "sortie-admission.tests.ps1"
+      ],
+      "source": "Admission patch, renderer, health report and build must keep autonomous WIP admission working."
+    },
+    {
+      "path": "scripts/lib/cyrillic.ps1",
+      "tests": [
+        "comment-language-check.tests.ps1",
+        "label-dictionary-check.tests.ps1"
+      ],
+      "source": "Shared Unicode ranges must be exercised through both production language gates"
+    },
+    {
+      "path": ".gitignore",
+      "tests": [
+        "sortie-template.tests.ps1",
+        "anwisa-install-update.tests.ps1",
+        "anwisa-template.tests.ps1",
+        "anwisa-pin-channel.tests.ps1",
+        "anwisa-game-main-red.tests.ps1"
+      ],
+      "source": "The installed clone uses repository ignore rules to admit self-updates"
+    },
+    {
+      "path": "scripts/verify-budget.md",
+      "tests": [
+        "verify-budget.tests.ps1"
+      ],
+      "source": "Validate machine-read budgets against the retained stage inventory"
+    },
+    {
+      "path": "scripts/gates.json",
+      "tests": [
+        "verify-budget.tests.ps1"
+      ],
+      "source": "Stage retirement must also remove its budget record"
+    },
+    {
+      "path": "scripts/publish-scan.json",
+      "tests": [
+        "publish-scan.tests.ps1"
+      ],
+      "source": "The scanner reads its allowlists from this file (ADR-014)"
+    },
+    {
+      "path": "scripts/standalone-docs.json",
+      "tests": [
+        "standalone-docs-check.tests.ps1"
+      ],
+      "source": "The standalone docs gate reads its archive and allowlist from this file"
+    },
+    {
+      "path": "scripts/lib/verify-log-failures.ps1",
+      "tests": [
+        "sortie-template.tests.ps1",
+        "anwisa-template.tests.ps1",
+        "anwisa-pin-channel.tests.ps1",
+        "anwisa-game-main-red.tests.ps1",
+        "daily-red-to-issue.tests.ps1",
+        "non-code-findings-to-issue.tests.ps1"
+      ],
+      "source": "Game runner summaries through generated same-SHA retry and intake"
+    },
+    {
+      "path": "scripts/non-code-findings-to-issue.ps1",
+      "tests": [
+        "non-code-findings-to-issue.tests.ps1",
+        "anwisa-pin-channel.tests.ps1",
+        "anwisa-game-main-red.tests.ps1"
+      ],
+      "source": "Issue 3896: a game file green only on the same-SHA retry files its flaky task through the generated workflow"
+    },
+    {
+      "path": "scripts/tests/fixtures/game-main-red/*",
+      "tests": [
+        "anwisa-pin-channel.tests.ps1",
+        "anwisa-game-main-red.tests.ps1"
+      ],
+      "source": "Issue 3896: deployed game verify-main snapshots through the production pin channel"
+    },
+    {
+      "path": "scripts/onboard/*",
+      "tests": [
+        "sortie-template.tests.ps1",
+        "anwisa-template.tests.ps1",
+        "anwisa-pin-channel.tests.ps1",
+        "anwisa-game-main-red.tests.ps1"
+      ],
+      "source": "Generated consumer body workflow"
+    },
+    {
+      "path": "scripts/onboard/generated-workflows.json",
+      "tests": [
+        "onboard.tests.ps1",
+        "factory-config-check.tests.ps1"
+      ],
+      "source": "Issue 3897: consumer-owned generated workflows"
+    },
+    {
+      "path": "tests/fixtures/pr-body-consumers/*",
+      "tests": [
+        "pr-body-check.tests.ps1",
+        "sortie-template.tests.ps1",
+        "anwisa-template.tests.ps1",
+        "anwisa-pin-channel.tests.ps1",
+        "anwisa-game-main-red.tests.ps1"
+      ],
+      "source": "Synthetic policy profiles and migration shapes"
+    },
+    {
+      "path": "scripts/onboard.ps1",
+      "tests": [
+        "sortie-template.tests.ps1",
+        "anwisa-template.tests.ps1",
+        "anwisa-pin-channel.tests.ps1",
+        "anwisa-game-main-red.tests.ps1"
+      ],
+      "source": "Channel renders and compares a synthetic consumer tree through onboard generation"
+    },
+    {
+      "path": "scripts/migrations/*",
+      "tests": [
+        "sortie-template.tests.ps1",
+        "anwisa-template.tests.ps1",
+        "anwisa-pin-channel.tests.ps1",
+        "anwisa-game-main-red.tests.ps1",
+        "pr-body-check.tests.ps1"
+      ],
+      "source": "Declared migration paths and idempotence through the production pin channel; body gates run on migrated game copies"
+    },
+    {
+      "path": "scripts/anwisa/mac/WORKFLOW.md",
+      "tests": [
+        "linked-issue-check.tests.ps1",
+        "daily-red-to-issue.tests.ps1"
+      ],
+      "source": "Pinned worker contract; the issue-closing form lives in the Sortie prompt; priority_labels ranks the red-main label daily-red-to-issue.ps1 files"
+    },
+    {
+      "path": "scripts/anwisa/mac/render.py",
+      "tests": [
+        "daily-red-to-issue.tests.ps1"
+      ],
+      "source": "The red-main intake test renders the example receipt and checks the generated dispatch priority"
+    },
+    {
+      "path": ".github/workflows/pr-gates.yml",
+      "tests": [
+        "pr-body-check.tests.ps1"
+      ],
+      "source": "API body job and edited-event wiring"
+    },
+    {
+      "path": "scripts/repo-protection-canon*.json",
+      "tests": [
+        "repo-protection-audit-check.tests.ps1",
+        "sortie-template.tests.ps1",
+        "anwisa-template.tests.ps1"
+      ],
+      "source": "The shipped canons are read by the audit test"
+    },
+    {
+      "path": "scripts/tests/fixtures/pr-body-check/*",
+      "tests": [
+        "pr-body-check.tests.ps1"
+      ],
+      "source": "Accepted reviewer body snapshots"
+    },
+    {
+      "path": "scripts/tests/fixtures/blind-read/*",
+      "tests": [
+        "blind-read.tests.ps1"
+      ],
+      "source": "Blind-read producer and synthetic migration fixtures remain selected"
+    },
+    {
+      "path": "scripts/lib/blind_read.py",
+      "tests": [
+        "blind-read.tests.ps1"
+      ],
+      "source": "Python collector and reader boundary are reached through the PowerShell entry point"
+    },
+    {
+      "path": "scripts/tests/_harness.ps1",
+      "tests": [
+        "harness-host-slots.tests.ps1"
+      ],
+      "source": "Red main: nested verify must not wait on parent host slots"
+    },
+    {
+      "path": "scripts/verify.ps1",
+      "tests": [
+        "infra-tests-watchdog.tests.ps1",
+        "non-code-findings-to-issue.tests.ps1"
+      ],
+      "source": "Progress before cancellation; retired goals must not emit findings"
+    },
+    {
+      "path": "scripts/lib/infra-tests-watchdog.ps1",
+      "tests": [
+        "infra-tests-watchdog.tests.ps1"
+      ],
+      "source": "Red main: live progress and bounded process observation"
+    },
+    {
+      "path": "scripts/anwisa/mac/*",
+      "tests": [
+        "sortie-template.tests.ps1",
+        "anwisa-install-update.tests.ps1",
+        "anwisa-template.tests.ps1"
+      ],
+      "source": "Rendered install contracts; pin-generation dependencies have their own links below."
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/*",
+      "tests": [
+        "sortie-template.tests.ps1",
+        "anwisa-install-update.tests.ps1",
+        "anwisa-template.tests.ps1"
+      ],
+      "source": "Rendered install contracts; pin-generation dependencies have their own links below."
+    },
+    {
+      "path": "scripts/tests/_template-fixtures.ps1",
+      "tests": [
+        "anwisa-install-update.tests.ps1",
+        "anwisa-template.tests.ps1",
+        "sortie-template.tests.ps1"
+      ],
+      "source": "Shared template fixture entry point and scratch isolation"
+    },
+    {
+      "path": "scripts/lib/fixture-process-guard.ps1",
+      "tests": [
+        "anwisa-install-update.tests.ps1",
+        "anwisa-template.tests.ps1",
+        "sortie-template.tests.ps1"
+      ],
+      "source": "Shared template fixture process cleanup"
+    },
+    {
+      "path": "scripts/anwisa/ci.py",
+      "tests": [
+        "sortie-template.tests.ps1",
+        "anwisa-template.tests.ps1",
+        "anwisa-pin-channel.tests.ps1",
+        "anwisa-game-main-red.tests.ps1",
+        "anwisa-signing.tests.ps1",
+        "anwisa-go-scope.tests.ps1"
+      ],
+      "source": "Pinned build and rendered validation"
+    },
+    {
+      "path": ".github/workflows/anwisa-template.yml",
+      "tests": [
+        "sortie-template.tests.ps1",
+        "anwisa-update.tests.ps1",
+        "anwisa-install-update.tests.ps1",
+        "anwisa-template.tests.ps1",
+        "anwisa-pin-channel.tests.ps1",
+        "anwisa-game-main-red.tests.ps1",
+        "anwisa-go-scope.tests.ps1"
+      ],
+      "source": "Changes to the template CI entry point exercise the template lane handoff and Sortie toolchain contracts (issue 4067)."
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/test_go_scope.py",
+      "tests": [
+        "anwisa-go-scope.tests.ps1"
+      ],
+      "source": "Issue 3933: Sortie Go tests only for PRs that can change Sortie Go code"
+    },
+    {
+      "path": ".anwisa/factory.json",
+      "tests": [
+        "factory-config-check.tests.ps1"
+      ],
+      "source": "A red main on this test after a change to this file"
+    },
+    {
+      "path": "scripts/daily-red-to-issue.ps1",
+      "tests": [
+        "main-race-guard.tests.ps1",
+        "daily-red-to-issue.tests.ps1"
+      ],
+      "source": "A red main on this test after a change to this file"
+    },
+    {
+      "path": ".github/workflows/verify.yml",
+      "tests": [
+        "pr-gates-invariants-check.tests.ps1"
+      ],
+      "source": "A red main on this test after a change to this file"
+    },
+    {
+      "path": "docs/roles/pm.md",
+      "tests": [
+        "pr-overlap-gate.tests.ps1"
+      ],
+      "source": "Red main after the PM reading chain was removed"
+    },
+    {
+      "path": "docs/roles/worker.md",
+      "tests": [
+        "pr-overlap-gate.tests.ps1",
+        "external-blocker.tests.ps1",
+        "linked-issue-check.tests.ps1",
+        "verify-coverage.tests.ps1"
+      ],
+      "source": "Red main (run 38351146038); CI/review caught role contracts omitted from local selection"
+    },
+    {
+      "path": "docs/roles/reviewer.md",
+      "tests": [
+        "test-layers.tests.ps1",
+        "verify-coverage.tests.ps1"
+      ],
+      "source": "Review: role contract assertions were deferred by CI and absent from local selection"
+    },
+    {
+      "path": "scripts/linked-issue-check.ps1",
+      "tests": [
+        "issue-intake.tests.ps1"
+      ],
+      "source": "A red main on this test after a change to this file"
+    },
+    {
+      "path": ".github/workflows/*.yml",
+      "tests": [
+        "factory-config-check.tests.ps1",
+        "hosted-runner-check.tests.ps1",
+        "public-ci-workflows.tests.ps1"
+      ],
+      "source": "Workflow lanes and the public/private hosted-runner boundary"
+    },
+    {
+      "path": "scripts/verify-main-config.json",
+      "tests": [
+        "main-race-guard.tests.ps1"
+      ],
+      "source": "Post-merge reporting and owner policy are covered at the counter and defect-body boundaries"
+    },
+    {
+      "path": "scripts/data/daily-red-strings.json",
+      "tests": [
+        "main-race-guard.tests.ps1"
+      ],
+      "source": "Post-merge reporting and owner policy are covered at the counter and defect-body boundaries"
+    },
+    {
+      "path": ".github/workflows/verify-main.yml",
+      "tests": [
+        "main-race-guard.tests.ps1"
+      ],
+      "source": "Post-merge reporting and owner policy are covered at the counter and defect-body boundaries"
+    },
+    {
+      "path": "scripts/main-fast-recheck.ps1",
+      "tests": [
+        "main-race-guard.tests.ps1"
+      ],
+      "source": "Fast recheck entry point is covered in the existing main guard suite"
+    },
+    {
+      "path": ".github/workflows/verify-profile-weekly.yml",
+      "tests": [
+        "verify-profile.tests.ps1"
+      ],
+      "source": "CI exposed an unmapped workflow runner assertion"
+    },
+    {
+      "path": ".github/workflows/verify-daily.yml",
+      "tests": [
+        "test-layers.tests.ps1"
+      ],
+      "source": "Red main after a change reshaped the run step"
+    },
+    {
+      "path": "scripts/anwisa/onboard.ps1",
+      "tests": [
+        "anwisa-onboard.tests.ps1",
+        "anwisa-signing.tests.ps1"
+      ],
+      "source": "Public install and receipt commands are exercised through their real CLI entry points"
+    },
+    {
+      "path": "scripts/anwisa/ci.py",
+      "tests": [
+        "anwisa-onboard.tests.ps1",
+        "anwisa-signing.tests.ps1"
+      ],
+      "source": "Public install and receipt commands are exercised through their real CLI entry points"
+    },
+    {
+      "path": "scripts/anwisa/mac/*",
+      "tests": [
+        "anwisa-onboard.tests.ps1"
+      ],
+      "source": "Public install and receipt commands are exercised through their real CLI entry points"
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-onboard/*",
+      "tests": [
+        "anwisa-onboard.tests.ps1"
+      ],
+      "source": "Public install and receipt commands are exercised through their real CLI entry points"
+    },
+    {
+      "path": "examples/consumer/*",
+      "tests": [
+        "anwisa-onboard.tests.ps1"
+      ],
+      "source": "Public install and receipt commands are exercised through their real CLI entry points"
+    },
+    {
+      "path": "README.md",
+      "tests": [
+        "anwisa-onboard.tests.ps1",
+        "sortie-template.tests.ps1",
+        "anwisa-template.tests.ps1"
+      ],
+      "source": "Public install commands and the shipped patch count"
+    },
+    {
+      "path": "LICENSE",
+      "tests": [
+        "anwisa-onboard.tests.ps1"
+      ],
+      "source": "Public install and receipt commands are exercised through their real CLI entry points"
+    },
+    {
+      "path": "NOTICE",
+      "tests": [
+        "anwisa-onboard.tests.ps1",
+        "sortie-template.tests.ps1",
+        "anwisa-template.tests.ps1"
+      ],
+      "source": "Public install documentation and the shipped Sortie notice"
+    },
+    {
+      "path": "SECURITY.md",
+      "tests": [
+        "anwisa-onboard.tests.ps1"
+      ],
+      "source": "Public install and receipt commands are exercised through their real CLI entry points"
+    },
+    {
+      "path": "CONTRIBUTING.md",
+      "tests": [
+        "anwisa-onboard.tests.ps1"
+      ],
+      "source": "Public install and receipt commands are exercised through their real CLI entry points"
+    },
+    {
+      "path": ".github/workflows/anwisa-template.yml",
+      "tests": [
+        "anwisa-onboard.tests.ps1"
+      ],
+      "source": "Public install and receipt commands are exercised through their real CLI entry points"
+    },
+    {
+      "path": "scripts/anwisa/mac/*",
+      "tests": [
+        "pwsh-startup.tests.ps1"
+      ],
+      "source": "Issue 3733: real startup profile and bounded launcher retries"
+    },
+    {
+      "path": "scripts/gh-reviewer.sh",
+      "tests": [
+        "pwsh-startup.tests.ps1"
+      ],
+      "source": "Issue 3733: real startup profile and bounded launcher retries"
+    },
+    {
+      "path": "scripts/tests/fixtures/pwsh-startup/*",
+      "tests": [
+        "pwsh-startup.tests.ps1"
+      ],
+      "source": "Issue 3733: real startup profile and bounded launcher retries"
+    },
+    {
+      "path": "scripts/anwisa/mac/ci-recovery.py",
+      "tests": [
+        "ci-recovery.tests.ps1"
+      ],
+      "source": "Issue 3737: rendered watchdog cancellation recovery and real Sortie merge boundary."
+    },
+    {
+      "path": "scripts/anwisa/mac/watchdog.sh",
+      "tests": [
+        "ci-recovery.tests.ps1"
+      ],
+      "source": "Issue 3737: rendered watchdog cancellation recovery and real Sortie merge boundary."
+    },
+    {
+      "path": "scripts/tests/fixtures/ci-recovery/*",
+      "tests": [
+        "ci-recovery.tests.ps1"
+      ],
+      "source": "Issue 3737: rendered watchdog cancellation recovery and real Sortie merge boundary."
+    },
+    {
+      "path": "scripts/anwisa/mac/*",
+      "tests": [
+        "repository-paths.tests.ps1"
+      ],
+      "source": "Issue 3738: both repository locations through installed readers and real entry points"
+    },
+    {
+      "path": "scripts/anwisa/mac/*",
+      "tests": [
+        "repository-paths.tests.ps1"
+      ],
+      "source": "Issue 3738: both repository locations through installed readers and real entry points"
+    },
+    {
+      "path": "scripts/anwisa/onboard.ps1",
+      "tests": [
+        "repository-paths.tests.ps1",
+        "anwisa-signing.tests.ps1"
+      ],
+      "source": "Issue 3738: both repository locations through installed readers and real entry points"
+    },
+    {
+      "path": "scripts/onboard.ps1",
+      "tests": [
+        "repository-paths.tests.ps1"
+      ],
+      "source": "Issue 3738: both repository locations through installed readers and real entry points"
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/test_repository_paths.py",
+      "tests": [
+        "repository-paths.tests.ps1"
+      ],
+      "source": "Issue 3738: both repository locations through installed readers and real entry points"
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/test_install_update.py",
+      "tests": [
+        "repository-paths.tests.ps1"
+      ],
+      "source": "Issue 3738: both repository locations through installed readers and real entry points"
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/test_pin_channel.py",
+      "tests": [
+        "repository-paths.tests.ps1"
+      ],
+      "source": "Issue 3738: both repository locations through installed readers and real entry points"
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-onboard/*",
+      "tests": [
+        "repository-paths.tests.ps1"
+      ],
+      "source": "Issue 3738: both repository locations through installed readers and real entry points"
+    },
+    {
+      "path": "scripts/sortie/mac/WORKFLOW.md",
+      "tests": [
+        "linked-issue-check.tests.ps1"
+      ],
+      "source": "Pinned worker contract; the issue-closing form lives in the Sortie prompt"
+    },
+    {
+      "path": "scripts/sortie/mac/*",
+      "tests": [
+        "sortie-template.tests.ps1",
+        "anwisa-install-update.tests.ps1",
+        "anwisa-template.tests.ps1"
+      ],
+      "source": "Rendered install contracts; pin-generation dependencies have their own links below."
+    },
+    {
+      "path": "scripts/anwisa/mac/*workflow.md",
+      "tests": [
+        "sortie-template.tests.ps1"
+      ],
+      "source": "Issue 4084: the rendered implementer handoff and remainder rules."
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/test_template.py",
+      "tests": [
+        "sortie-template.tests.ps1"
+      ],
+      "source": "Python fixture run by the Sortie template test entry point."
+    },
+    {
+      "path": "scripts/tests/fixtures/sortie-template/*",
+      "tests": [
+        "sortie-template.tests.ps1",
+        "anwisa-install-update.tests.ps1",
+        "anwisa-template.tests.ps1"
+      ],
+      "source": "Rendered install contracts; pin-generation dependencies have their own links below."
+    },
+    {
+      "path": "scripts/sortie/ci.py",
+      "tests": [
+        "sortie-template.tests.ps1",
+        "anwisa-template.tests.ps1",
+        "anwisa-pin-channel.tests.ps1",
+        "anwisa-game-main-red.tests.ps1"
+      ],
+      "source": "Pinned build and rendered validation"
+    },
+    {
+      "path": ".github/workflows/sortie-template.yml",
+      "tests": [
+        "sortie-template.tests.ps1",
+        "anwisa-install-update.tests.ps1",
+        "anwisa-template.tests.ps1",
+        "anwisa-pin-channel.tests.ps1",
+        "anwisa-game-main-red.tests.ps1",
+        "anwisa-go-scope.tests.ps1"
+      ],
+      "source": "Template CI entry point"
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/test_go_scope.py",
+      "tests": [
+        "anwisa-go-scope.tests.ps1"
+      ],
+      "source": "Issue 3933: Sortie Go tests only for PRs that can change Sortie Go code"
+    },
+    {
+      "path": "scripts/sortie/onboard.ps1",
+      "tests": [
+        "anwisa-onboard.tests.ps1"
+      ],
+      "source": "Public install and receipt commands are exercised through their real CLI entry points"
+    },
+    {
+      "path": "scripts/sortie/ci.py",
+      "tests": [
+        "anwisa-onboard.tests.ps1"
+      ],
+      "source": "Public install and receipt commands are exercised through their real CLI entry points"
+    },
+    {
+      "path": "scripts/sortie/mac/*",
+      "tests": [
+        "anwisa-onboard.tests.ps1"
+      ],
+      "source": "Public install and receipt commands are exercised through their real CLI entry points"
+    },
+    {
+      "path": "scripts/tests/fixtures/sortie-onboard/*",
+      "tests": [
+        "anwisa-onboard.tests.ps1"
+      ],
+      "source": "Public install and receipt commands are exercised through their real CLI entry points"
+    },
+    {
+      "path": ".github/workflows/sortie-template.yml",
+      "tests": [
+        "anwisa-onboard.tests.ps1"
+      ],
+      "source": "Public install and receipt commands are exercised through their real CLI entry points"
+    },
+    {
+      "path": "scripts/sortie/mac/*",
+      "tests": [
+        "pwsh-startup.tests.ps1"
+      ],
+      "source": "Issue 3733: real startup profile and bounded launcher retries"
+    },
+    {
+      "path": "scripts/sortie/mac/ci-recovery.py",
+      "tests": [
+        "ci-recovery.tests.ps1"
+      ],
+      "source": "Issue 3737: rendered watchdog cancellation recovery and real Sortie merge boundary."
+    },
+    {
+      "path": "scripts/sortie/mac/watchdog.sh",
+      "tests": [
+        "ci-recovery.tests.ps1"
+      ],
+      "source": "Issue 3737: rendered watchdog cancellation recovery and real Sortie merge boundary."
+    },
+    {
+      "path": "scripts/sortie/mac/*",
+      "tests": [
+        "repository-paths.tests.ps1"
+      ],
+      "source": "Issue 3738: both repository locations through installed readers and real entry points"
+    },
+    {
+      "path": "scripts/sortie/mac/*",
+      "tests": [
+        "repository-paths.tests.ps1"
+      ],
+      "source": "Issue 3738: both repository locations through installed readers and real entry points"
+    },
+    {
+      "path": "scripts/sortie/onboard.ps1",
+      "tests": [
+        "repository-paths.tests.ps1"
+      ],
+      "source": "Issue 3738: both repository locations through installed readers and real entry points"
+    },
+    {
+      "path": "scripts/tests/fixtures/sortie-template/test_repository_paths.py",
+      "tests": [
+        "repository-paths.tests.ps1"
+      ],
+      "source": "Issue 3738: both repository locations through installed readers and real entry points"
+    },
+    {
+      "path": "scripts/tests/fixtures/sortie-template/test_install_update.py",
+      "tests": [
+        "repository-paths.tests.ps1"
+      ],
+      "source": "Issue 3738: both repository locations through installed readers and real entry points"
+    },
+    {
+      "path": "scripts/tests/fixtures/sortie-template/test_pin_channel.py",
+      "tests": [
+        "repository-paths.tests.ps1"
+      ],
+      "source": "Issue 3738: both repository locations through installed readers and real entry points"
+    },
+    {
+      "path": "scripts/tests/fixtures/sortie-onboard/*",
+      "tests": [
+        "repository-paths.tests.ps1"
+      ],
+      "source": "Issue 3738: both repository locations through installed readers and real entry points"
+    },
+    {
+      "path": "scripts/anwisa/*",
+      "tests": [
+        "repository-cutover.tests.ps1"
+      ],
+      "source": "Repository cutover selection and A-installed regression."
+    },
+    {
+      "path": "scripts/sortie/*",
+      "tests": [
+        "repository-cutover.tests.ps1"
+      ],
+      "source": "Repository cutover selection and A-installed regression."
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/*",
+      "tests": [
+        "repository-cutover.tests.ps1"
+      ],
+      "source": "Repository cutover selection and A-installed regression."
+    },
+    {
+      "path": ".github/workflows/anwisa-template.yml",
+      "tests": [
+        "repository-cutover.tests.ps1"
+      ],
+      "source": "Repository cutover selection and A-installed regression."
+    },
+    {
+      "path": "scripts/onboard.ps1",
+      "tests": [
+        "repository-cutover.tests.ps1"
+      ],
+      "source": "Repository cutover selection and A-installed regression."
+    },
+    {
+      "path": "scripts/gh-reviewer.ps1",
+      "tests": [
+        "gh-reviewer.tests.ps1",
+        "gh-reviewer-app.tests.ps1",
+        "gh-reviewer-bodyfile.tests.ps1"
+      ],
+      "source": "Reviewer launcher, App and verdict publication boundary, including body-file handling (issue 4102)."
+    },
+    {
+      "path": "scripts/lib/repository-inputs.ps1",
+      "tests": [
+        "gh-reviewer-bodyfile.tests.ps1"
+      ],
+      "source": "Issue 4102: the reviewer reads repository inputs before review publication."
+    },
+    {
+      "path": "examples/consumer/repository-inputs/reviewer-repositories.json",
+      "tests": [
+        "gh-reviewer-bodyfile.tests.ps1"
+      ],
+      "source": "Issue 4102: synthetic repository profiles supply the body-file suite."
+    },
+    {
+      "path": "scripts/lib/reviewer-app-check.ps1",
+      "tests": [
+        "gh-reviewer-app.tests.ps1"
+      ],
+      "source": "O13 production reviewer launcher, mint and verdict publication boundary"
+    },
+    {
+      "path": "scripts/anwisa/mac/reviewer-app.py",
+      "tests": [
+        "gh-reviewer-app.tests.ps1"
+      ],
+      "source": "O13 production reviewer launcher, mint and verdict publication boundary"
+    },
+    {
+      "path": "scripts/anwisa/mac/app-token.py",
+      "tests": [
+        "gh-reviewer-app.tests.ps1"
+      ],
+      "source": "O13 production reviewer launcher, mint and verdict publication boundary"
+    },
+    {
+      "path": "scripts/anwisa/mac/pwsh-startup.py",
+      "tests": [
+        "gh-reviewer-app.tests.ps1"
+      ],
+      "source": "O13 production reviewer launcher, mint and verdict publication boundary"
+    },
+    {
+      "path": "scripts/anwisa/mac/render.py",
+      "tests": [
+        "gh-reviewer-app.tests.ps1"
+      ],
+      "source": "O13 production reviewer launcher, mint and verdict publication boundary"
+    },
+    {
+      "path": "scripts/anwisa/mac/install-drift.py",
+      "tests": [
+        "gh-reviewer-app.tests.ps1"
+      ],
+      "source": "O13 production reviewer launcher, mint and verdict publication boundary"
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/test_reviewer_app.py",
+      "tests": [
+        "gh-reviewer-app.tests.ps1"
+      ],
+      "source": "O13 production reviewer launcher, mint and verdict publication boundary"
+    },
+    {
+      "path": "scripts/reviewer-token-access-check.ps1",
+      "tests": [
+        "gh-reviewer-app.tests.ps1"
+      ],
+      "source": "O13 non-secret reviewer issuance audit boundary"
+    },
+    {
+      "path": "scripts/anwisa/mac/sign-sortie.py",
+      "tests": [
+        "anwisa-signing.tests.ps1"
+      ],
+      "source": "Persistent signing entry points and native opt-in rebuild"
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/test_sortie_signing.py",
+      "tests": [
+        "anwisa-signing.tests.ps1"
+      ],
+      "source": "Signing fixture through the CI runner"
+    },
+    {
+      "path": "scripts/anwisa/mac/install-update.py",
+      "tests": [
+        "anwisa-signing.tests.ps1"
+      ],
+      "source": "Persistent signing through cache, rollback and installed health entry points"
+    },
+    {
+      "path": "scripts/anwisa/mac/check.sh",
+      "tests": [
+        "anwisa-signing.tests.ps1"
+      ],
+      "source": "Persistent signing through cache, rollback and installed health entry points"
+    },
+    {
+      "path": "review-policy.json",
+      "tests": [
+        "review-policy.tests.ps1"
+      ],
+      "source": "Issue 3951: automatic App check through rendered review setup."
+    },
+    {
+      "path": "scripts/anwisa/mac/review-policy.py",
+      "tests": [
+        "review-policy.tests.ps1"
+      ],
+      "source": "Issue 3951: automatic App check through rendered review setup."
+    },
+    {
+      "path": "scripts/anwisa/mac/review-ready.py",
+      "tests": [
+        "sortie-template.tests.ps1",
+        "review-policy.tests.ps1"
+      ],
+      "source": "Issue 3951: automatic App check through rendered review setup."
+    },
+    {
+      "path": "scripts/anwisa/mac/review_run_hold.py",
+      "tests": [
+        "sortie-template.tests.ps1"
+      ],
+      "source": "Issue 4115: installed reviewer run deferral through publication and review setup."
+    },
+    {
+      "path": "scripts/anwisa/mac/reviewer-app.py",
+      "tests": [
+        "review-policy.tests.ps1"
+      ],
+      "source": "Issue 3951: automatic App check through rendered review setup."
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/test_review_policy.py",
+      "tests": [
+        "review-policy.tests.ps1"
+      ],
+      "source": "Issue 3951: automatic App check through rendered review setup."
+    },
+    {
+      "path": "scripts/anwisa/mac/*",
+      "tests": [
+        "anwisa-update.tests.ps1"
+      ],
+      "source": "Issue 3953: on-demand CLI and explicit installed version/drain."
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/test_anwisa_update.py",
+      "tests": [
+        "anwisa-update.tests.ps1"
+      ],
+      "source": "Issue 3953: on-demand CLI and explicit installed version/drain."
+    },
+    {
+      "path": "scripts/anwisa/mac/repository_inputs.py",
+      "tests": [
+        "gh-reviewer-app.tests.ps1",
+        "review-policy.tests.ps1",
+        "repo-protection-audit-check.tests.ps1"
+      ],
+      "source": "Reviewer deployment metadata drives App refusal, policy routing and protection canon selection."
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/repository-inputs/*",
+      "tests": [
+        "anwisa-install-update.tests.ps1",
+        "gh-reviewer-app.tests.ps1",
+        "review-policy.tests.ps1",
+        "repo-protection-audit-check.tests.ps1"
+      ],
+      "source": "Fixture lists and canons exercise the external repository input path."
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/reviewer_profiles.py",
+      "tests": [
+        "gh-reviewer-app.tests.ps1",
+        "review-policy.tests.ps1",
+        "repo-protection-audit-check.tests.ps1"
+      ],
+      "source": "Synthetic profile keys used by the reviewer, policy and audit entry-point tests."
+    },
+    {
+      "path": "scripts/anwisa/mac/*",
+      "tests": [
+        "anwisa-update-switch.tests.ps1"
+      ],
+      "source": "Issue 3954: watchdog/check and generated install retirement contracts."
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/test_update_switch.py",
+      "tests": [
+        "anwisa-update-switch.tests.ps1"
+      ],
+      "source": "Issue 3954: rendered entry point fixture."
+    },
+    {
+      "path": "scripts/anwisa/mac/pin-channel.py",
+      "tests": [
+        "anwisa-pin-channel.tests.ps1",
+        "anwisa-game-main-red.tests.ps1"
+      ],
+      "source": "Pin-generation entry point, its PowerShell launch/render helpers and shared fixture; unrelated template files do not drive this pipeline."
+    },
+    {
+      "path": "scripts/anwisa/mac/pwsh-startup.py",
+      "tests": [
+        "anwisa-pin-channel.tests.ps1",
+        "anwisa-game-main-red.tests.ps1"
+      ],
+      "source": "Pin-generation entry point, its PowerShell launch/render helpers and shared fixture; unrelated template files do not drive this pipeline."
+    },
+    {
+      "path": "scripts/anwisa/mac/pin-render-legacy.ps1",
+      "tests": [
+        "anwisa-pin-channel.tests.ps1",
+        "anwisa-game-main-red.tests.ps1"
+      ],
+      "source": "Pin-generation entry point, its PowerShell launch/render helpers and shared fixture; unrelated template files do not drive this pipeline."
+    },
+    {
+      "path": "scripts/sortie/mac/pin-channel.py",
+      "tests": [
+        "anwisa-pin-channel.tests.ps1",
+        "anwisa-game-main-red.tests.ps1"
+      ],
+      "source": "Pin-generation entry point, its PowerShell launch/render helpers and shared fixture; unrelated template files do not drive this pipeline."
+    },
+    {
+      "path": "scripts/sortie/mac/pwsh-startup.py",
+      "tests": [
+        "anwisa-pin-channel.tests.ps1",
+        "anwisa-game-main-red.tests.ps1"
+      ],
+      "source": "Pin-generation entry point, its PowerShell launch/render helpers and shared fixture; unrelated template files do not drive this pipeline."
+    },
+    {
+      "path": "scripts/sortie/mac/pin-render-legacy.ps1",
+      "tests": [
+        "anwisa-pin-channel.tests.ps1",
+        "anwisa-game-main-red.tests.ps1"
+      ],
+      "source": "Pin-generation entry point, its PowerShell launch/render helpers and shared fixture; unrelated template files do not drive this pipeline."
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/test_pin_channel.py",
+      "tests": [
+        "anwisa-pin-channel.tests.ps1",
+        "anwisa-game-main-red.tests.ps1"
+      ],
+      "source": "Pin-generation entry point, its PowerShell launch/render helpers and shared fixture; unrelated template files do not drive this pipeline."
+    },
+    {
+      "path": "scripts/tests/fixtures/sortie-template/test_pin_channel.py",
+      "tests": [
+        "anwisa-pin-channel.tests.ps1",
+        "anwisa-game-main-red.tests.ps1"
+      ],
+      "source": "Pin-generation entry point, its PowerShell launch/render helpers and shared fixture; unrelated template files do not drive this pipeline."
+    },
+    {
+      "path": "scripts/anwisa/mac/*",
+      "tests": [
+        "send-to-work.tests.ps1"
+      ],
+      "source": "Rendered hand-over contracts and install wiring."
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-template/test_send_to_work.py",
+      "tests": [
+        "send-to-work.tests.ps1"
+      ],
+      "source": "Hand-over CLI fixtures."
+    }
+  ]
+}

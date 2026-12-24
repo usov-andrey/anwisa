@@ -1,0 +1,3 @@
+# Example consumer documentation
+
+Synthetic input for the pr-body migrations. Consumer policy comes from the manifest.

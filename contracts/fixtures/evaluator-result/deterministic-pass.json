@@ -1,0 +1,18 @@
+{
+  "schema": "evaluator-result-v1",
+  "evaluator": { "id": "example.gameplay-smoke", "version": "1.0.0" },
+  "target": { "task": "github:example-owner/example-game#N", "run_id": "run-2026-08-30-01", "revision": "a1b2c3d" },
+  "verdict": "PASS",
+  "kind": "deterministic",
+  "reason_codes": ["all-checks-satisfied"],
+  "explanation": "All 12 scripted gameplay smoke assertions passed against the built place file.",
+  "evidence_required": true,
+  "evidence": [
+    { "type": "test-report", "ref": "s3://example-ci-artifacts/run-2026-08-30-01/smoke-report.json", "captured_by": "example.smoke-runner" }
+  ],
+  "provenance": {
+    "captured_at": "2026-08-30T04:12:00Z",
+    "evaluated_at": "2026-08-30T04:12:05Z",
+    "evaluated_by": "example.gameplay-smoke@1.0.0"
+  }
+}

@@ -1,0 +1,262 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/usov-andrey/anwisa/contracts/factory-config-v2.schema.json",
+  "title": "Anwisa Factory Config v2",
+  "description": "Consumer configuration file `.anwisa/factory.json`, format v2 (stage E7). Every process and its code live in anwisa; a consumer changes VALUES only and keeps just the tools of its own product. This schema is the whole surface a consumer may touch. It carries no consumer vocabulary: check ids come from anwisa's own scripts/gates.json, label names and resource ids are opaque strings the consumer chooses. Cross-field facts a JSON Schema cannot express (a check id exists, a rule names a declared check, a domain label does not shadow an anwisa label) are enforced by scripts/factory-config-check.ps1. v2 supersedes the v1 manifest written by scripts/onboard.ps1 (schemaVersion 1): the v1 keys targetRepo/anwisaRepo/pin/maxPinAgeDays/projectId/secretName keep their meaning; gateSets is replaced by requiredChecks + pathRules.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "targetRepo", "anwisaRepo", "pin", "projectId", "requiredChecks", "merge"],
+  "properties": {
+    "schemaVersion": { "const": 2, "description": "Format discriminator. A breaking change ships as 3, never as a silent shape change under 2." },
+    "targetRepo": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", "description": "owner/name of the consumer repository this file lives in." },
+    "anwisaRepo": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", "description": "owner/name of the anwisa repository the pin points into." },
+    "archiveRepo": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", "description": "Fixed destination of Anwisa's private archive audits, independent of the active supplier." },
+    "pin": { "type": "string", "pattern": "^[0-9a-f]{40}$", "description": "Pinned anwisa commit SHA (ADR-007 Decision 1): a SHA, never a branch." },
+    "maxPinAgeDays": { "type": "integer", "minimum": 1, "maximum": 365, "description": "Age past which the pin itself counts as stale (ADR-007 Decision 3)." },
+    "projectId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]*$", "description": "Namespace for runtime state (lease keys); lowercase." },
+    "secretName": { "type": "string", "minLength": 1, "description": "Name of the repository's read-only PAT secret when anwisaAccess is absent." },
+    "anwisaAccess": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "appIdVariable", "privateKeySecret", "readRepositories"],
+      "properties": {
+        "mode": { "const": "app" },
+        "appIdVariable": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+        "privateKeySecret": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+        "readRepositories": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$" }
+        }
+      },
+      "description": "Implementer App access for thin gate jobs. The jobs read the variable and secret by name and scope each token to anwisaRepo and readRepositories in one installation."
+    },
+    "ownedWorkflows": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string" },
+      "description": "Generated workflows the consumer extended with its own steps, by repository path (scripts/onboard/generated-workflows.json lists the names). scripts/onboard.ps1 then moves only their anwisa pin references. scripts/factory-config-check.ps1 names any entry that is not a generated workflow."
+    },
+
+    "requiredChecks": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/checkId" },
+      "description": "Anwisa checks that must be green on every PR, by the id used in scripts/gates.json. Becomes the consumer's required status contexts. An empty list is allowed only for a consumer being onboarded and is reported by the validator as a warning."
+    },
+    "checkClasses": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/checkId" },
+      "additionalProperties": { "enum": ["waiting", "formatting", "code"] },
+      "description": "Class of each required check for the daily red-run summary: `waiting` (red until someone acts: review, overlap), `formatting` (style/format only), `code` (the change itself is wrong). Every required check has exactly one entry and every key is in requiredChecks (validator), so the map cannot drift from requiredChecks; a repository with no checkClasses at all counts its red jobs as `unclassified` in the summary. Read by scripts/lib/shift-velocity-checks.ps1."
+    },
+    "pathRules": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/pathRule" },
+      "description": "Rules 'changed paths -> checks to run'. The SAME table feeds CI (which jobs run on a PR) and the agent's local verify (which checks to run before pushing). A changed file matching no rule runs ALL requiredChecks and productChecks (fallback: when in doubt, run everything)."
+    },
+    "productSetup": { "type": "string", "minLength": 1, "description": "Command CI and agents run once before any check to install the consumer's own toolchain (exit 0 = ready). Absent = nothing to install." },
+    "mainCheck": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+\\.ya?ml$", "description": "Workflow file of the consumer's main check; the harness's repos entry (scripts/gates.json factoryLoop.repos[].mainCheck) carries it, which switches on the red-main rules. Absent = those rules are off." },
+    "runnerLabels": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 }, "description": "Labels a CI job of this consumer must carry to land on the consumer's own runners." },
+    "baselines": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/checkId" },
+      "additionalProperties": { "$ref": "#/$defs/glob" },
+      "description": "Per-check baseline file of the consumer's own accepted debt, keyed by anwisa check id, repository-relative path. A check listed in requiredChecks with a baseline mechanism reads THIS file, never a baseline that ships inside anwisa. A check without an entry runs against an empty baseline (every finding counts)."
+    },
+    "productChecks": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/productCheck" },
+      "description": "Checks that exist only in the consumer's own product tooling. anwisa runs them as opaque commands and never reads their meaning; an id must not collide with an anwisa check id."
+    },
+    "domainLabels": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/domainLabel" },
+      "description": "Labels of the consumer's own domain, in addition to anwisa's label dictionary. A domain label must not redefine an anwisa label (validator)."
+    },
+    "machineResources": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/machineResource" },
+      "description": "Scarce resources of the machine that runs agents (a GUI session, a licence seat, a port range). The dispatcher and the loop count them like a WIP cap."
+    },
+    "evidence": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/evidencePath" },
+      "description": "Where the consumer keeps proof artifacts (captures, logs, manifests) and what binds them to a commit."
+    },
+    "ciHosts": { "$ref": "#/$defs/ciHosts" },
+    "privateRunners": { "$ref": "#/$defs/privateRunners" },
+    "merge": { "$ref": "#/$defs/merge" },
+    "shiftRules": { "$ref": "#/$defs/shiftRules" },
+
+    "onboardedBy": { "type": "string", "description": "v1 carry-over, written by scripts/onboard.ps1; informational." },
+    "lastOnboardRunUtc": { "type": "string", "format": "date-time", "description": "v1 carry-over, written by scripts/onboard.ps1; informational." }
+  },
+  "$defs": {
+    "checkId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "maxLength": 80 },
+    "glob": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "^[^/\\\\:][^\\\\:]*$",
+      "not": { "pattern": "(^|/)\\.\\.(/|$)" },
+      "description": "Repository-relative forward-slash glob (`*`, `**`, `?`). No leading slash, no drive letter, no backslash, no `..` segment."
+    },
+    "pathRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "paths", "checks"],
+      "properties": {
+        "id": { "$ref": "#/$defs/checkId" },
+        "paths": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/glob" } },
+        "checks": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/checkId" }, "description": "Each id must be in requiredChecks or be a productChecks id (validator)." },
+        "appliesTo": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["ci", "agent"] },
+          "description": "Default: both ci and agent."
+        },
+        "reason": { "type": "string", "description": "Why these paths need these checks; free text for the reader, not read by code." }
+      }
+    },
+    "productCheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "command"],
+      "properties": {
+        "id": { "$ref": "#/$defs/checkId" },
+        "command": { "type": "string", "minLength": 1, "description": "Command run from the repository root; exit code 0 = pass." },
+        "purpose": { "type": "string" },
+        "schedule": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["pr", "main", "daily"] },
+          "description": "When it runs: on every PR, after every merge to main, once a day on main. Default [pr, main]. `daily` is for a check too slow for every PR (the daily full run)."
+        }
+      }
+    },
+    "domainLabel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "purpose"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9:_.-]*$" },
+        "purpose": { "type": "string", "minLength": 1 },
+        "requiresResource": { "type": "string", "description": "id of a machineResources entry a task with this label needs (validator checks it exists)." }
+      }
+    },
+    "machineResource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "capacity"],
+      "properties": {
+        "id": { "$ref": "#/$defs/checkId" },
+        "capacity": { "type": "integer", "minimum": 1, "maximum": 64, "description": "How many holders at once." },
+        "exclusive": { "type": "boolean", "description": "true = the whole machine session is consumed by one holder at a time regardless of capacity accounting elsewhere." },
+        "purpose": { "type": "string" }
+      }
+    },
+    "evidencePath": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "path", "boundTo"],
+      "properties": {
+        "id": { "$ref": "#/$defs/checkId" },
+        "path": { "$ref": "#/$defs/glob" },
+        "boundTo": { "enum": ["commit", "issue", "none"], "description": "What the artifact is tied to: the PR head commit, the issue, or nothing." },
+        "requiredForLabels": { "type": "array", "uniqueItems": true, "items": { "type": "string" }, "description": "Domain labels whose PRs must carry this evidence (validator checks they are declared)." }
+      }
+    },
+    "privateRunners": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["labels"],
+      "description": "Instead of ciHosts, for a repository whose runner inventory is private ops data kept in another, private repository (ADR-014): anwisa's own manifest, whose tree becomes public. The validator then judges the workflows against `labels` only; hosts, runners and lanes are checked in the ops repository.",
+      "properties": {
+        "opsRepo": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", "description": "Optional identifier of the private repository that holds the hosts and runners." },
+        "labels": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$" }, "description": "Self-hosted runner labels the workflows may name, as the ops inventory's runners carry them. Never a GitHub-hosted label (ubuntu-*, macos-*, windows-*)." }
+      }
+    },
+    "ciHosts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hosts", "runners", "workflowLanes"],
+      "description": "CI hosts and self-hosted runners: the single source of truth for which machines run CI, which runners live on them and which workflow goes to which runner labels. A host's address is NEVER stored here: `addressFile` points at the file that holds it. The validator checks the section against itself and, given a repository root, against the real workflow files. Reconciliation with the live GitHub API is out of scope.",
+      "properties": {
+        "repos": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" }, "description": "Repositories of the pipeline. Each needs at least one runner in `runners` and no GitHub-hosted runs-on; targetRepo is always checked." },
+        "heavyLabels": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 }, "description": "Runner labels that take a heavy check. With a host's heavyCeiling it caps the heavy checks one server runs at once; the factory loop compares the declared runners with the live labels of every repository named in runners." },
+        "hosts": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "cores", "memoryGb", "addressFile"],
+            "properties": {
+              "heavyCeiling": { "type": "integer", "minimum": 0, "maximum": 64, "description": "Most runners of all repositories on this host that may carry a heavy label (heavyLabels)." },
+              "id": { "$ref": "#/$defs/checkId" },
+              "cores": { "type": "integer", "minimum": 1, "maximum": 256, "description": "vCPU count." },
+              "memoryGb": { "type": "integer", "minimum": 1, "maximum": 4096 },
+              "addressFile": { "$ref": "#/$defs/glob", "description": "Repository-relative file that holds this host's address, port and user. The address itself is never copied into this section." },
+              "purpose": { "type": "string" }
+            }
+          }
+        },
+        "runners": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "host", "repo", "labels"],
+            "properties": {
+              "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$", "description": "Runner name as GitHub registers it." },
+              "host": { "$ref": "#/$defs/checkId", "description": "id of a hosts entry the runner lives on." },
+              "repo": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", "description": "Repository the runner is registered to." },
+              "labels": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 }, "description": "Labels the runner carries, exactly as `gh api repos/<repo>/actions/runners` lists them." }
+            }
+          }
+        },
+        "workflowLanes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["workflow", "runsOn"],
+            "properties": {
+              "workflow": { "$ref": "#/$defs/glob", "description": "Repository-relative workflow file." },
+              "expression": { "type": "boolean", "description": "The workflow routes `runs-on` by a ${{ }} expression (verify.yml expedite routing); the validator then requires every `runsOn` label as a quoted literal in it instead of comparing an inline list." },
+              "runsOn": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 }, "description": "The `runs-on` labels of the workflow's jobs; the validator compares them with the file." }
+            }
+          }
+        }
+      }
+    },
+    "merge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["executor"],
+      "properties": {
+        "executor": { "enum": ["github-auto"], "description": "Who performs the merge. `github-auto` = GitHub native auto-merge (`gh pr merge --auto`). A gitolite executor is added later as a new enum value with its own executor code in anwisa, never by rewriting the process." },
+        "method": { "enum": ["squash", "merge", "rebase"], "default": "squash" },
+        "deleteBranch": { "type": "boolean", "default": true }
+      }
+    },
+    "shiftRules": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Numeric and named values of shift rules. Anwisa owns the rules; the consumer owns only these numbers. Every key is optional; an absent key means anwisa's default.",
+      "properties": {
+        "wipCap": { "type": "integer", "minimum": 1, "maximum": 64, "description": "Maximum tasks in work at once." },
+        "tickMaxMinutes": { "type": "integer", "minimum": 1, "maximum": 240, "description": "Longest allowed gap between dispatcher/loop ticks." },
+        "staleClaimMinutes": { "type": "integer", "minimum": 5, "maximum": 1440, "description": "A claim with no progress for this long is released." },
+        "queueDepthMin": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Minimum number of ready tasks the planner keeps queued." },
+        "workerModel": { "type": "string", "minLength": 1, "description": "Default worker model name." },
+        "reviewerModel": { "type": "string", "minLength": 1, "description": "Default reviewer model name." },
+        "escalateModelFromRound": { "type": "integer", "minimum": 1, "maximum": 20, "description": "Review round from which the worker moves to the stronger model." }
+      }
+    }
+  }
+}

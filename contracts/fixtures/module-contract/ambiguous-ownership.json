@@ -1,0 +1,12 @@
+{
+  "schema": "module-contract-v1",
+  "roots": ["modules/**"],
+  "modules": {
+    "billing": {
+      "paths": ["modules/billing/**"]
+    },
+    "payments": {
+      "paths": ["modules/billing/**"]
+    }
+  }
+}

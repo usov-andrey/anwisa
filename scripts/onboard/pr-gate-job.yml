@@ -1,0 +1,49 @@
+jobs:
+  __GATE_ID__:
+    # ADR-007 AC-1 item 2: environment-contract must run "before invoking a single gate
+    # script", so a red environment-contract is the only required context to read - not
+    # seven candidates to rule out first. `needs:` enforces that ordering structurally.
+    # A body edit skips environment-contract; these jobs still read the new body.
+    needs: environment-contract
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: __RUNS_ON__
+    timeout-minutes: 10
+    steps:
+      - name: checkout anwisa@pin
+        uses: actions/checkout@v5
+        with:
+          repository: __ANWISA_REPO__
+          ref: __PIN__
+          token: ${{ secrets.__SECRET_NAME__ }}
+          persist-credentials: false
+          path: anwisa-canon
+      - name: pending
+        run: |
+          pwsh -NoProfile -File ./anwisa-canon/scripts/publish-ci-status.ps1 -Repo "${{ github.repository }}" -Sha "${{ github.event.pull_request.head.sha }}" -Context __GATE_ID__ -State pending -Description "running __GATE_SCRIPT__ (anwisa onboarding)"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: __GATE_ID__
+        id: gate
+        # Deliberately simpler than anwisa's own pr-gates.yml jobs (M5):
+        # this step does not separate a gate's own exit-1 "no" from an exit-2 usage/config
+        # error the way those jobs do - both land on the same "failed" verdict
+        # below. Acceptable for a generated, generic template; a consumer that needs the
+        # finer distinction can hand-edit this job after generation.
+        run: |
+          set +e
+          pwsh ./anwisa-canon/__GATE_SCRIPT__ -PRNumber "${{ github.event.pull_request.number }}" -Repo "${{ github.repository }}"__GATE_ARGS__
+          code=$?
+          exit "$code"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: publish verdict
+        if: ${{ !cancelled() }}
+        run: |
+          if [ "${{ steps.gate.outcome }}" = "success" ]; then
+            state=success; desc="__GATE_SCRIPT__ passed (anwisa onboarding)"
+          else
+            state=failure; desc="__GATE_SCRIPT__ failed - see run log (anwisa onboarding)"
+          fi
+          pwsh -NoProfile -File ./anwisa-canon/scripts/publish-ci-status.ps1 -Repo "${{ github.repository }}" -Sha "${{ github.event.pull_request.head.sha }}" -Context __GATE_ID__ -State "$state" -Description "$desc"
+        env:
+          GH_TOKEN: ${{ github.token }}

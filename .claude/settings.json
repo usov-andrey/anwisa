@@ -1,0 +1,161 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "permissions": {
+    "allow": [
+      "Bash(gh run cancel:*)",
+      "Bash(gh run rerun:*)",
+      "Bash(gh run watch:*)",
+      "Bash(gh workflow run:*)",
+      "Bash(gh pr update-branch:*)",
+      "Bash(gh pr create:*)",
+      "Bash(gh pr edit:*)",
+      "Bash(gh pr comment:*)",
+      "Bash(gh pr merge:*)",
+      "Bash(gh issue create:*)",
+      "Bash(gh issue edit:*)",
+      "Bash(gh issue comment:*)",
+      "Bash(gh label:*)",
+      "Bash(git commit:*)",
+      "Bash(git push:*)",
+      "Bash(git fetch:*)",
+      "Bash(git checkout:*)",
+      "Bash(git restore:*)",
+      "Bash(git worktree:*)",
+      "Bash(ssh:*)",
+      "Bash(scp:*)",
+      "PowerShell(gh run cancel:*)",
+      "PowerShell(gh run rerun:*)",
+      "PowerShell(gh run watch:*)",
+      "PowerShell(gh workflow run:*)",
+      "PowerShell(gh pr update-branch:*)",
+      "PowerShell(gh pr create:*)",
+      "PowerShell(gh pr edit:*)",
+      "PowerShell(gh pr comment:*)",
+      "PowerShell(gh pr merge:*)",
+      "PowerShell(gh issue create:*)",
+      "PowerShell(gh issue edit:*)",
+      "PowerShell(gh issue comment:*)",
+      "PowerShell(gh label:*)",
+      "PowerShell(git commit:*)",
+      "PowerShell(git push:*)",
+      "PowerShell(git fetch:*)",
+      "PowerShell(git checkout:*)",
+      "PowerShell(git restore:*)",
+      "PowerShell(git worktree:*)",
+      "PowerShell(ssh:*)",
+      "PowerShell(scp:*)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(./**/.env)",
+      "Read(~/AppData/Local/agent-secrets/**)",
+      "Read(~/Library/Application Support/agent-secrets/**)",
+      "Bash(cat .env*)",
+      "Bash(cat ./.env*)",
+      "Bash(type .env*)",
+      "Bash(head .env*)",
+      "Bash(tail .env*)",
+      "Bash(more .env*)",
+      "Bash(grep * .env*)",
+      "Bash(Get-Content .env*)",
+      "PowerShell(Get-Content .env*)",
+      "PowerShell(Get-Content ./.env*)",
+      "PowerShell(cat .env*)",
+      "PowerShell(type .env*)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "credentials": {
+      "files": [
+        { "path": "./.env", "mode": "deny" },
+        { "path": "~/AppData/Local/agent-secrets", "mode": "deny" },
+        { "path": "~/Library/Application Support/agent-secrets", "mode": "deny" }
+      ],
+      "envVars": [
+      ]
+    },
+    "filesystem": {
+      "denyRead": [
+        "./.env",
+        "~/AppData/Local/agent-secrets",
+        "~/Library/Application Support/agent-secrets"
+      ]
+    },
+    "network": {
+      "allowedDomains": [
+        "api.github.com",
+        "github.com",
+        "raw.githubusercontent.com",
+        "release-assets.githubusercontent.com"
+      ]
+    }
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Monitor|ScheduleWakeup|Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pwsh -NoProfile -File \"${CLAUDE_PROJECT_DIR}/scripts/hooks/deny-ci-wait.ps1\"",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pwsh -NoProfile -File \"${CLAUDE_PROJECT_DIR}/scripts/hooks/deny-part-of-closing-commit.ps1\"",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pwsh -NoProfile -File \"${CLAUDE_PROJECT_DIR}/scripts/hooks/deny-pr-body-gates.ps1\"",
+            "timeout": 60
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pwsh -NoProfile -File \"${CLAUDE_PROJECT_DIR}/scripts/hooks/deny-main-checkout-writes.ps1\"",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pwsh -NoProfile -File \"${CLAUDE_PROJECT_DIR}/scripts/hooks/stop-guard.ps1\"",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pwsh -NoProfile -File \"${CLAUDE_PROJECT_DIR}/scripts/hooks/stop-guard.ps1\"",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  }
+}

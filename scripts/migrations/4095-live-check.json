@@ -1,0 +1,15 @@
+{
+  "policyKey": "\u0073tudio",
+  "evidenceLine": "\u0053tudio-Live-Check:",
+  "alternateEvidenceLine": "World-Text-Readback:",
+  "alternateEvidenceFlag": "worldTextReadback",
+  "unavailablePattern": "(?i)(mcp\\s+\\u043d\\u0435\\u0434\\u043e\\u0441\\u0442\\u0443\\u043f|\u0073tudio\\s+(mcp\\s+)?\\u043d\\u0435\\u0434\\u043e\\u0441\\u0442\\u0443\\u043f\\u043d|\u0073tudio\\s+\\u043d\\u0435\\s+\\u0431\\u044b\\u043b|\\u043d\\u0435\\u0434\\u043e\\u0441\\u0442\\u0443\\u043f\\u043d\\w*\\s+\\u0432\\s+\\u043f\\u0440\\u043e\\u0433\\u043e\\u043d|\u0073tudio\\s+(mcp\\s+)?(is\\s+)?(not\\s+available|unavailable)|no\\s+\u0073tudio\\s+(mcp|access|available|in\\s+(the\\s+)?run)|unavailable\\s+in\\s+(the\\s+|this\\s+)?run|\\u0431\\u0435\\u0437\\s+\u0073tudio|without\\s+(a\\s+)?\u0073tudio|\\u043f\\u0443\\u0441\\u0442\\w*\\s+\\u0441\\u043f\\u0438\\u0441\\u043e\\u043a|empty\\s+(\u0073tudio\\s+)?list|list_[a-z]+_\u0073tudios|\\u0434\\u0440\\u0443\\u0433\\w+\\s+(\\u0440\\u0430\\u0431\\u043e\\u0442\\u043d\\u0438\\u043a|\\u0432\\u043e\\u0440\\u043a\\u0435\\u0440)|(another|other)\\s+worker)",
+  "carryOver": [
+    "**/*.spec.\u006cuau",
+    "tests/**",
+    "docs/**",
+    "**/*.md",
+    "scripts/tests/**",
+    "scripts/**/*.tests.ps1"
+  ]
+}

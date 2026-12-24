@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "default": "reviewer",
+  "rules": [
+    { "glob": "/GOALS.md", "mode": "auto" },
+    { "glob": "/proposals/**", "mode": "auto" },
+    { "glob": "/docs/metrics/**", "mode": "auto" }
+  ]
+}

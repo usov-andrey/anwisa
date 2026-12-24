@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 2,
+  "targetRepo": "example-org/example-product",
+  "anwisaRepo": "usov-andrey/anwisa",
+  "pin": "9c19d098c0ffee0000000000000000000000dead",
+  "maxPinAgeDays": 14,
+  "projectId": "example-product",
+  "secretName": "ANWISA_READ_TOKEN",
+  "requiredChecks": ["link-check", "mojibake", "ps1-bom-check", "comment-language", "exec-bit-check"],
+  "pathRules": [
+    { "id": "docs-only", "paths": ["docs/**", "*.md"], "checks": ["link-check", "mojibake"], "reason": "prose changes cannot break scripts" },
+    { "id": "scripts", "paths": ["scripts/**"], "checks": ["ps1-bom-check", "comment-language", "exec-bit-check", "product-unit-tests"], "appliesTo": ["ci", "agent"] }
+  ],
+  "productSetup": "pwsh -NoProfile -File scripts/install-toolchain.ps1",
+  "runnerLabels": ["self-hosted", "linux"],
+  "baselines": { "link-check": ".anwisa/baselines/link-check.json" },
+  "productChecks": [
+    { "id": "product-unit-tests", "command": "pwsh -NoProfile -File scripts/product-tests.ps1", "purpose": "the product's own tests", "schedule": ["pr", "main", "daily"] }
+  ],
+  "domainLabels": [
+    { "name": "needs:gui-session", "purpose": "task needs an interactive desktop session", "requiresResource": "gui-session" }
+  ],
+  "machineResources": [
+    { "id": "gui-session", "capacity": 1, "exclusive": true, "purpose": "one interactive desktop session per machine" }
+  ],
+  "evidence": [
+    { "id": "captures", "path": "docs/evidence/**", "boundTo": "commit", "requiredForLabels": ["needs:gui-session"] }
+  ],
+  "ciHosts": {
+    "hosts": [
+      { "id": "ci-1", "cores": 4, "memoryGb": 8, "addressFile": ".anwisa/host-address.json", "purpose": "the consumer's CI machine" }
+    ],
+    "runners": [
+      { "name": "ci-1-runner-a", "host": "ci-1", "repo": "example-org/example-product", "labels": ["self-hosted", "linux", "verify"] },
+      { "name": "ci-1-runner-b", "host": "ci-1", "repo": "example-org/example-product", "labels": ["gates"] }
+    ],
+    "workflowLanes": [
+      { "workflow": ".github/workflows/verify.yml", "runsOn": ["verify"] },
+      { "workflow": ".github/workflows/pr-gates.yml", "runsOn": ["gates"] }
+    ]
+  },
+  "merge": { "executor": "github-auto", "method": "squash", "deleteBranch": true },
+  "shiftRules": { "wipCap": 8, "tickMaxMinutes": 40, "staleClaimMinutes": 45, "queueDepthMin": 6 }
+}

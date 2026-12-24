@@ -1,0 +1,18 @@
+{
+  "schema": "module-contract-v1",
+  "roots": ["modules/**"],
+  "modules": {
+    "core": {
+      "paths": ["modules/core/**"],
+      "public": ["modules/core/api/**"],
+      "internal": ["modules/core/internal/**"]
+    },
+    "billing": {
+      "paths": ["modules/billing/**", "tests/billing/**"],
+      "dependencies": ["core"],
+      "public": ["modules/billing/api/**"],
+      "internal": ["modules/billing/internal/**"]
+    }
+  },
+  "shared": ["build.gradle"]
+}

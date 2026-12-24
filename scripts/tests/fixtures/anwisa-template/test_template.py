@@ -762,10 +762,6 @@ else:
             ('trust count reads the install directory', dict(good, hooks={'trust_counts': ['count.json']}),
              dict(files, **{'count.json': json.dumps({'label': 'Runs', 'unit': 'runs', 'events': '.', 'limit': 3})}),
              'events must be an install-relative file path'),
-            # \z compiles from Python 3.14 on; the install's /usr/bin/python3 must accept the pattern too.
-            ('call pattern the install interpreter rejects', dict(good, hooks={'transcript_calls': ['calls.json']}),
-             dict(files, **{'calls.json': json.dumps({'commands': [{'kind': 'run', 'pattern': 'run\\z', 'command': 'run'}]})}),
-             'bad escape \\z'),
             ('session command without processes', dict(good, hooks={'session_commands': ['commands.json']}),
              dict(files, **{'commands.json': json.dumps({'processes': []})}),
              'session commands need a nonempty processes list'),
@@ -825,6 +821,50 @@ else:
         self.assertEqual(proc.returncode, 2)
         self.assertIn('--profile-dir must be outside the template', proc.stderr)
         self.assertFalse((self.base / 'bad-out').exists())
+
+    def test_profile_patterns_are_checked_with_the_install_interpreter(self):
+        """A pattern the render's Python accepts but the install's interpreter rejects fails the render."""
+        # Host Pythons differ in version, so the stand-in runs the render's check and rejects one marked pattern.
+        interpreter = self.base / 'install-python'
+        interpreter.write_text('#!' + sys.executable + '''
+import re, sys
+real = re.compile
+def compile_pattern(pattern, *args):
+    if pattern == 'newer':
+        raise re.error('syntax newer than this interpreter')
+    return real(pattern, *args)
+re.compile = compile_pattern
+exec(sys.argv[sys.argv.index('-c') + 1])
+''')
+        interpreter.chmod(0o755)
+        sources = {
+            'transcript_calls': lambda pattern: {'commands': [{'kind': 'run', 'pattern': pattern, 'command': 'run'}]},
+            'session_commands': lambda pattern: {'processes': [pattern]},
+        }
+        for point, source in sources.items():
+            for pattern, accepted in (('older', True), ('newer', False)):
+                with self.subTest(point=point, pattern=pattern):
+                    name = point + '-' + pattern
+                    profile = self.make_profile(name, {'hooks': {point: ['data.json']}},
+                                                {'data.json': json.dumps(source(pattern))})
+                    output = self.base / (name + '-out')
+                    argv = ['render.py', '--repo', 'owner/host', '--dir', str(output), '--name', 'host',
+                            '--slots', '1', '--output', str(output), '--anwisa-pin', 'a' * 40, *OWNER_ARGS,
+                            '--profile-dir', str(profile)]
+                    with mock.patch.object(renderer, 'INSTALL_PYTHON', str(interpreter)), \
+                            mock.patch.object(sys, 'argv', argv), \
+                            mock.patch('sys.stdout', new_callable=io.StringIO), \
+                            mock.patch('sys.stderr', new_callable=io.StringIO) as stderr:
+                        try:
+                            renderer.main()
+                            code = 0
+                        except SystemExit as stopped:
+                            code = stopped.code
+                    self.assertEqual(code, 0 if accepted else 2, stderr.getvalue())
+                    self.assertEqual(output.exists(), accepted)
+                    if not accepted:
+                        self.assertIn(point + ' has a pattern ' + str(interpreter) + ' rejects: ', stderr.getvalue())
+                        self.assertIn('syntax newer than this interpreter', stderr.getvalue())
 
     def test_profiles_collide_on_names_apfs_treats_as_one(self):
         """Two profiles naming the same file in composed and decomposed form would overwrite each other."""

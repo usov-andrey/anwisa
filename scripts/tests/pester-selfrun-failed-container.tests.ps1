@@ -21,14 +21,14 @@ if (-not $env:ANWISA_PESTER_SELFRUN) {
 
 '@
 $utf8Bom = [System.Text.UTF8Encoding]::new($true)
-# The reported shape: two BeforeAll in one Context -> Discovery error, the It blocks found before
-# it still pass.
-[System.IO.File]::WriteAllText((Join-Path $testsDir "dup-beforeall.tests.ps1"), $preamble + @'
+# A block that throws during Discovery, after an It block was found. The throw is explicit: whether
+# a construct such as a second BeforeAll in one block is a Discovery error depends on the Pester
+# version (6.1.0 throws; 5.9.0 keeps the last one and stays green).
+[System.IO.File]::WriteAllText((Join-Path $testsDir "discovery-error.tests.ps1"), $preamble + @'
 Describe 'ok' { It 'passes' { $true | Should -BeTrue } }
 Describe 'broken' {
-    Context 'dup' {
-        BeforeAll { $a = 1 }
-        BeforeAll { $b = 2 }
+    Context 'discovery error' {
+        throw 'discovery failed'
         It 'never runs' { $true | Should -BeTrue }
     }
 }
@@ -62,7 +62,7 @@ function Invoke-Fixture([string]$Name) {
 
 try {
     Write-Case "a Discovery error in one block fails the file"
-    $r = Invoke-Fixture "dup-beforeall.tests.ps1"
+    $r = Invoke-Fixture "discovery-error.tests.ps1"
     Test-Case "exit is 1, not the old silent 0" ($r.Exit -eq 1) "exit $($r.Exit); output: $($r.Output)"
     Test-Case "the summary line reports at least one failure" ($r.Output -match '(?m)^\S+ \d+, \S+ [1-9]') "output: $($r.Output)"
     Test-Case "the output names the failed container" ($r.Output -match 'failed containers: [1-9]') "output: $($r.Output)"

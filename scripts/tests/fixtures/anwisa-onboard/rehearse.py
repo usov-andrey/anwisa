@@ -92,10 +92,12 @@ def rehearse(root):
             if not onboarded and installed.exists():
                 raise RuntimeError('README command created the final install path before onboarding')
             if index == 0:
-                # The README explicitly asks the reader to edit this one input field.
+                # The README asks the reader to set both paths. The other fields it names keep
+                # the example's values, which the GitHub fixture and the URL rewrite expect.
                 inputs = checkout / 'build/install.json'
                 data = json.loads(inputs.read_text())
                 data['directory'] = str(installed)
+                data['repository_inputs'] = str(checkout / 'examples/consumer/repository-inputs')
                 inputs.write_text(json.dumps(data))
         for relative in ('repo/AGENTS.md', 'anwisa/.git/HEAD', 'bin/sortie', 'render-inputs.json'):
             if not (installed / relative).is_file():

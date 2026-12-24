@@ -62,6 +62,29 @@ jobs:
       - name: PowerShell on macOS
         shell: bash
         run: command -v pwsh || brew install --cask powershell
+      - name: prepare a throwaway signing keychain
+        # A new key makes codesign wait for a Keychain prompt that nobody answers here.
+        # Only this disposable runner may change its default keychain and partition list;
+        # sign-sortie.py never does that on a user's Mac.
+        shell: bash
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/readme-signing.keychain-db"
+          password="$(openssl rand -hex 24)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings "$keychain"  # no auto-lock during the build
+          security unlock-keychain -p "$password" "$keychain"
+          security list-keychains -d user -s "$keychain"
+          security default-keychain -d user -s "$keychain"
+          python3 -I -B - scripts/anwisa/mac/sign-sortie.py <<'PY'
+          import importlib.util, sys
+          spec = importlib.util.spec_from_file_location('sign_sortie', sys.argv[1])
+          signer = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(signer)
+          signer.identity()
+          PY
+          # The command lists key attributes; keep them out of the log.
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
       - name: follow every README command in a scratch repository
         shell: bash
         run: python3 -B scripts/tests/fixtures/anwisa-onboard/rehearse.py .

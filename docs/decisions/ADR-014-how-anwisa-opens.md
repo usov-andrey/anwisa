@@ -75,19 +75,26 @@ tracker.** The tree is cleaned once and a gate keeps it clean (below).
 
 - **The archive:** the earlier repository, renamed and read-only after the cut-over, with its
   history, tags (`anwisa-2.x-final`, `factory-v1.7`), branches and PR refs.
-- **Its tracker:** issues, PRs, comments, reviews, labels, milestones and workflow-run logs. Still
-  wanted open issues are re-filed in English in the new repository (plan O10); none move.
+- **Its tracker:** issues, PRs, comments, reviews, labels, milestones and workflow-run logs. None
+  move. Amended 2026-12-25, owner decision: none is re-filed either. The archive's open issues
+  were closed there, and an issue in this repository is opened only with the owner's consent.
 - **Plans, metrics, journals and operational receipts:** these stay in the private archive's
   history. Before the cut-over, remove the records from `main` and empty the `archive` list in
   `scripts/standalone-docs.json`. The cut-over copies the resulting `main` tree as-is. That tree
   must read without the tracker:
   `scripts/standalone-docs-check.ps1` is red on a tracker reference, and on an owner quote
   outside `docs/decisions/`.
-- **Private ops data:** host addresses and SSH users (scripts/ci-host*.json), scripts/vps/,
-  `ciHosts` of `.anwisa/factory.json`, runner registrations, branch protection snapshots,
-  install paths and accounts, and where secrets live. Operations data describes where anwisa
-  runs, not what it is, so it moves to a private ops repository (plan O2, O5, O6) before the
-  cut-over.
+- **Private ops data:** host addresses, SSH users and ports, `ciHosts` of a consumer's
+  `.anwisa/factory.json`, runner registrations, branch protection snapshots, install paths and
+  accounts, and where secrets live. Operations data describes where anwisa runs, not what it is,
+  so it stays out of this tree. Amended 2026-12-25, owner decisions "the repository must be one"
+  and "the VPS must be reachable from every device": there is no separate ops repository. The
+  CI host tooling (`scripts/vps/` with its runbook, and `scripts/ci-host-diagnose.ps1`) is in this
+  tree and names hosts only by SSH alias. Every device keeps the host addresses, SSH users and
+  ports in its own SSH configuration, with its own key. The reviewer repository list and the
+  protection canons live in a local directory of the machine that runs the installs (the
+  install receipt's `repository_inputs`), outside this tree and outside any repository. This repository runs
+  on GitHub-hosted runners only; no self-hosted runner is registered to it.
 - **Consuming repositories:** each one owns its visibility, runners and delivery of its own code.
   The public tree names none of them.
 

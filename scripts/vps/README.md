@@ -76,11 +76,11 @@ Every device that operates the hosts (a Mac, a Windows PC) has its own key and i
        IdentitiesOnly yes
    ```
 
-   The private values come from a device that already has access: copy its two blocks, and the
-   hosts' lines of its `~/.ssh/known_hosts`, over a private channel between the two devices.
-   `ssh-keygen -F <address>` prints a host's lines when it listens on port 22, and
-   `ssh-keygen -F '[<address>]:<port>'` on any other port. They never go into this repository, an issue, a PR,
-   a commit message or a log.
+   A device that already has a key keeps it: its `IdentityFile` names that file. The private values
+   come from a device that already has access: copy its two blocks, and the hosts' lines of its
+   `~/.ssh/known_hosts`, over a private channel. `ssh-keygen -F <address>` prints a host's lines on
+   port 22, `ssh-keygen -F '[<address>]:<port>'` on any other port. They never go into this
+   repository, an issue, a PR, a commit message or a log.
 4. **Verify** from the new device:
 
    ```
@@ -88,16 +88,12 @@ Every device that operates the hosts (a Mac, a Windows PC) has its own key and i
    pwsh -NoProfile -File scripts/ci-host-diagnose.ps1 -Section load
    ```
 
-A device that already has a key under another file name keeps it: only its `IdentityFile` line
-names the file.
-
 Revoke a device by deleting its line (named by its `-C` comment) from both hosts' `authorized_keys`.
 
 **On Windows**, run the commands that feed a script with `< file` from Git Bash (part of Git for
 Windows; it reads the same `~/.ssh/config` and key), since PowerShell has no `<` redirection. The
-rest, `scripts/ci-host-diagnose.ps1` included, run from PowerShell 7 too: they write the key path as
-`$HOME/...`, which both shells expand. `.gitattributes` keeps
-the scripts LF on every device.
+rest, `scripts/ci-host-diagnose.ps1` included, run from PowerShell 7 too (both shells expand
+`$HOME/...`). `.gitattributes` keeps the scripts LF on every device.
 
 ## Bootstrapping a host
 
@@ -238,9 +234,9 @@ Start it again only after fixing the cause; a deleted registration needs a new o
 ## Diagnostics
 
 `scripts/ci-host-diagnose.ps1` runs fixed read-only commands over `ssh -o BatchMode=yes <alias>`
-and masks IPv4 addresses in its output. Unit names in the `runners` and `logs` sections name the
-consuming repositories, so share that output only where those repositories are visible. It is advisory: an unreachable host is reported, and the
-exit code stays 0.
+and masks IPv4 addresses, SSH users and ports in its output. Unit names in the `runners` and
+`logs` sections name the consuming repositories: share that output only where they are visible.
+It is advisory: an unreachable host is reported, and the exit code stays 0.
 
 ```
 pwsh -NoProfile -File scripts/ci-host-diagnose.ps1                                   # both hosts, every section

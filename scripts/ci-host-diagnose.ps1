@@ -69,6 +69,15 @@ function Hide-Ipv4Address([string]$Text) {
     return [regex]::Replace($Text, '(?<!\d)\d{1,3}(?:[.-]\d{1,3}){3,}(?!\d)', '<ipv4>')
 }
 
+# Masks what ssh's own messages add to an address: the SSH user in `<user>@<host>` and the port in
+# `port <n>` (for example "Permission denied (publickey)" or "connect to host ... port 22").
+function Hide-HostDetails([string]$Text) {
+    if (-not $Text) { return $Text }
+    $masked = Hide-Ipv4Address $Text
+    $masked = [regex]::Replace($masked, '[A-Za-z0-9._-]+@(?=<ipv4>|anwisa-vps[12]\b)', '<user>@')
+    return [regex]::Replace($masked, '\b[Pp]ort \d{1,5}\b', 'port <port>')
+}
+
 function Invoke-SshCommand {
     [CmdletBinding()]
     param(
@@ -146,13 +155,13 @@ function Invoke-CiHostDiagnoseMain {
                 if ($result.ExitCode -ne 0) {
                     Write-Host "!! ssh exited $($result.ExitCode) for section '$name' on $alias - the host may be unreachable, the alias missing from ~/.ssh/config, or the command failed remotely." -ForegroundColor Red
                 }
-                Write-Host (Hide-Ipv4Address ([string]$result.Output))
+                Write-Host (Hide-HostDetails ([string]$result.Output))
             }
         }
     }
     catch {
         # Advisory diagnostics, not a gate: it never throws out to a caller.
-        Write-Host "SKIPPED: $(Hide-Ipv4Address $_.Exception.Message)" -ForegroundColor DarkYellow
+        Write-Host "SKIPPED: $(Hide-HostDetails $_.Exception.Message)" -ForegroundColor DarkYellow
     }
 
     return 0

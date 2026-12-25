@@ -31,7 +31,8 @@ function Invoke-ScriptPrefix([string]$Relative, [string]$GuardPattern, [hashtabl
         [Environment]::SetEnvironmentVariable($name, $Vars[$name])
     }
     try {
-        $output = & $script:BashExe (ConvertTo-BashPath $file) 2>&1 | Out-String
+        # Forward slashes: Git Bash on Windows accepts C:/... as a script path, and POSIX paths stay as they are.
+        $output = & $script:BashExe ($file -replace '\\', '/') 2>&1 | Out-String
         $code = $LASTEXITCODE
     }
     finally {

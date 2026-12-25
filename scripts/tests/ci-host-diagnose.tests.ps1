@@ -79,7 +79,8 @@ Describe "ci-host-diagnose.ps1" {
             $invoker = { param($alias, $cmd, $timeout) @{ ExitCode = 255; Output = "ssh: connect to host 203.0.113.77 port 2222: Connection refused" } }
             $output = Invoke-CiHostDiagnoseMain -Section "load" -HostAlias "anwisa-vps1" -ConnectTimeoutSec 5 -SshInvoker $invoker 6>&1 | Out-String
             $output | Should -Not -Match '203\.0\.113\.77'
-            $output | Should -Match 'connect to host <ipv4> port 2222'
+            $output | Should -Match 'connect to host <ipv4> port <port>'
+            $output | Should -Not -Match '2222'
         }
 
         It "leaves three-part version numbers alone" {
@@ -90,6 +91,16 @@ Describe "ci-host-diagnose.ps1" {
             Hide-Ipv4Address "v1.203.0.113.5 and 203.0.113.5.1" | Should -Be "v<ipv4> and <ipv4>"
             Hide-Ipv4Address "host ip-203-0-113-5.example" | Should -Be "host ip-<ipv4>.example"
             Hide-Ipv4Address "on 2026-12-25 at 10:20" | Should -Be "on 2026-12-25 at 10:20"
+        }
+
+        It "masks the SSH user and port that ssh's own messages print" {
+            $invoker = { param($alias, $cmd, $timeout) @{ ExitCode = 255; Output = "ops-user@203.0.113.77: Permission denied (publickey).`nssh: connect to host anwisa-vps1 port 2201: Connection timed out`nops-user@anwisa-vps1: Permission denied" } }
+            $output = Invoke-CiHostDiagnoseMain -Section "load" -HostAlias "anwisa-vps1" -ConnectTimeoutSec 5 -SshInvoker $invoker 6>&1 | Out-String
+            $output | Should -Not -Match 'ops-user'
+            $output | Should -Not -Match '2201'
+            $output | Should -Match '<user>@<ipv4>: Permission denied'
+            $output | Should -Match 'connect to host anwisa-vps1 port <port>'
+            $output | Should -Match '<user>@anwisa-vps1: Permission denied'
         }
     }
 

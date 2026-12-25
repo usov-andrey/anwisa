@@ -98,7 +98,7 @@ class Autonomy(unittest.TestCase):
                 result = subprocess.run(['go', 'test', './internal/orchestrator', '-count=1',
                                          '-timeout=90s', '-v', '-run', '^TestNativeBlockerResume$'],
                                         cwd=output, capture_output=True, text=True, timeout=120,
-                                        env=dict(os.environ, SORTIE_TEMPLATE_WORKFLOW=str(install / 'WORKFLOW.md')))
+                                        env=ci.go_test_env(SORTIE_TEMPLATE_WORKFLOW=str(install / 'WORKFLOW.md')))
                 self.assertEqual(result.returncode, 0, written + '\n' + result.stdout + result.stderr)
                 self.assertIn('--- PASS: TestNativeBlockerResume', result.stdout)
 

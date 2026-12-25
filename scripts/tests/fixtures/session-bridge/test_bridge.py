@@ -369,6 +369,11 @@ class Owner(Case):
         for _ in range(3):
             self.mac.cli(A, 'tell', 'news')
         self.assertIn('Too many posts', self.mac.cli(A, 'tell', 'news', ok=False))
+        others = [f'eeeeeeee-0000-4000-8000-00000000000{number}' for number in range(4)]
+        for number in range(9):                                         # 12 from the whole machine
+            self.mac.cli(others[number % 3], 'tell', 'news')
+        self.assertIn('Too many posts', self.mac.cli(others[3], 'tell', 'news', ok=False))
+        self.assertEqual(self.mac.rows("SELECT COUNT(*) FROM mail WHERE box='owner'"), [(12,)])
 
 
 class Failures(Case):

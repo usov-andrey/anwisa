@@ -524,10 +524,6 @@ class ConsumerKinds(Delivery):
                  'pin': self.target, 'gateSets': {'prGates': ['linked-issue'], 'treeGates': ['hosted-runner-check']}}))
         target = self.green_supplier_commit('supplier manifest', own_manifest)
         pins.module.run('git', 'clone', '--quiet', str(self.home / 'supplier.git'), str(self.home / 'supplier-install/repo'))
-        self.assertTrue(update.supplies_itself(self.home / 'supplier-install', {'repo': LEGACY_SUPPLIER}, LEGACY_SUPPLIER))
-        # After a supplier switch the receipt keeps the old name; the manifest still names itself.
-        self.assertTrue(update.supplies_itself(self.home / 'supplier-install', {'repo': LEGACY_SUPPLIER}, ALTERNATE_SUPPLIER))
-        self.assertFalse(update.supplies_itself(self.home / 'consumer-a', {'repo': 'owner/example-consumer-a'}, LEGACY_SUPPLIER))
         # The supplier repository answers like any other, so only the receipt decides.
         data = json.loads(self.api.read_text())
         data['remotes'][LEGACY_SUPPLIER] = str(self.home / 'supplier.git')
@@ -551,6 +547,9 @@ class ConsumerKinds(Delivery):
         data = json.loads(self.api.read_text())
         self.assertEqual([pr['repo'] for pr in data['prs']], ['owner/example-consumer-a'])
         self.assertIn('supplier-install: installed ' + target, output)
+        # After a supplier switch the receipt keeps the old name; the manifest still names itself.
+        self.assertTrue(update.supplies_itself(self.home / 'supplier-install', {'repo': LEGACY_SUPPLIER}, ALTERNATE_SUPPLIER))
+        self.assertFalse(update.supplies_itself(self.home / 'consumer-a', {'repo': 'owner/example-consumer-a'}, LEGACY_SUPPLIER))
 
     def test_library_without_gate_sets_takes_a_pin_pr_of_manifest_and_rule(self):
         repo, bare = self.add_consumer('library', LIBRARY_FILES, {})

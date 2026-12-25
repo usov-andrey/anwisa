@@ -5,7 +5,7 @@ One file, standard library only, Python 3.9+. README.md next to it explains the 
 
 Each machine runs one bot and one background process (`run`). A message to a session on the
 same machine goes through the local database and is copied to the group; a message to another
-machine travels through the group. A second group is for the owner: questions and notices.
+machine travels through the group. The owner gets questions and notices in the bot's private chat.
 """
 import argparse
 import contextlib
@@ -520,8 +520,6 @@ class Bridge:
         if where and message.get('migrate_to_chat_id'):
             return self.moved(where, message['migrate_to_chat_id'])
         if sender.get('is_bot'):
-            if where == 'owner' and sender['id'] != self.conf['bot_id']:
-                put(db, 'owner_last', '')
             if where == 'factory' and sender['id'] != self.conf['bot_id'] and self.peer(sender):
                 return self.from_peer(db, message)
             return None
@@ -589,6 +587,8 @@ class Bridge:
         text = (message.get('text') or message.get('caption') or '').strip()
         if re.match(r'^/who(@\w+)?$', text):
             return self.roster(db, where)
+        if text.startswith('/start'):   # Telegram's own button
+            return None
         replied, row, mail = message.get('reply_to_message'), None, None
         address = re.match(r'^/?([a-z0-9-]+)/(\S+)\s+(.+)', text, re.S)
         if address and address[1] != self.conf['machine'] and not get(db, f'roster:{address[1]}'):
@@ -598,6 +598,8 @@ class Bridge:
                 return None   # the bot that wrote the message answers for it
             mail = db.execute('SELECT * FROM mail WHERE tg=? AND chat=? ORDER BY created DESC',
                               (replied['message_id'], message['chat']['id'])).fetchone()
+        elif address and address[1] != self.conf['machine'] and where == 'owner':
+            return queue(db, 'text', where, f'{BAD} {address[1]} does not read this chat. Write it in the factory group.')
         elif address and address[1] == self.conf['machine']:
             text = address[3]
             try:
@@ -714,7 +716,7 @@ class Bridge:
         """One message, not faster than Telegram allows for a group."""
         self.stop.wait(max(0, self.last.get(chat, 0) + self.conf.get('gap', GROUP_GAP) - time.time()))
         self.last[chat] = time.time()
-        common = {'chat_id': self.conf[chat], 'reply_markup': markup}
+        common = {'chat_id': self.conf[chat], 'reply_markup': markup, 'disable_notification': chat == 'factory' or None}
         if not file:
             return self.telegram.call('sendMessage', text=text, link_preview_options={'is_disabled': True}, **common)
         name, data = file
@@ -888,10 +890,22 @@ def run():
     for thread in threads:
         thread.start()
     log.info('started on %s', bridge.conf['machine'])
-    while not bridge.stop.wait(1):
+    while not bridge.stop.wait(1) and not (HOME / 'stop').exists():
         pass
+    bridge.stop.set()
     threads[1].join(5)
     return None
+
+
+def stop_background():
+    """Ask a running process to leave, so that a new one can read the bot's updates."""
+    flag = HOME / 'stop'
+    if HOME.exists() and running():
+        flag.touch()
+        end = time.time() + 60
+        while running() and time.time() < end:
+            time.sleep(0.3)
+        flag.unlink(missing_ok=True)
 
 
 def start_background():
@@ -1010,37 +1024,140 @@ def service(install):
             else:
                 with contextlib.suppress(FileNotFoundError):
                     winreg.DeleteValue(key, 'session-bridge')
+    if not install:
+        stop_background()
     if install and not running():
         start_background()
     return None
 
 
-def bind(telegram, bot, codes):
-    """Wait until the owner adds the bot to both groups; the one-time codes prove which is which."""
-    found, offset = {}, 0
-    while len(found) < 2:
-        for update in telegram.call('getUpdates', 40, offset=offset, allowed_updates=['message']):
+TEXT = {
+    'intro': 'This connects the computer to Telegram: three short steps, about two minutes.\n'
+             'It installs, for your user only:\n'
+             '  - the program, its database and the bot token in {home}\n'
+             '  - SessionStart and Stop hooks in the Claude Code settings.json (a backup is kept)\n'
+             '  - a background process that starts at login\n'
+             'If Telegram asks you to log in, do that first; every step waits for you.',
+    'bot': '\nStep 1 of 3. Create a bot. The chat with @BotFather opens with /newbot typed in: send it.\n'
+           '  Name, for example:     Factory {machine}\n'
+           '  Username, for example: {username}\n'
+           '  Then copy the token from the answer, or the whole answer. This program is watching the\n'
+           '  clipboard for it: nothing to paste here.',
+    'token': 'Bot token from @BotFather (hidden): ',
+    'known': '\nStep 1 of 3. The bot @{bot} is already connected.',
+    'refused': '  Telegram does not accept this token. Copy it again.',
+    'found': '  {ok} Bot: @{bot}',
+    'start': '\nStep 2 of 3. The chat with your new bot opens: press Start.',
+    'owner': '  {ok} Sessions will write to you in this chat.',
+    'group': '\nStep 3 of 3. In the same chat press the button "{button}" and choose the group, or create it there.',
+    'button': 'Choose the factory group',
+    'prompt': 'The last step. Press the button under the input field and choose the group where the sessions talk '
+              'to each other. No group yet? Create it right there, for example "Factory".',
+    'admin': '  The bot is not an administrator of that group yet. Open the link and confirm the rights.',
+    'connected': '  {ok} Factory group: {title}',
+    'ready': 'Connected. Sessions write to you here: questions with buttons, finished results, blockers. '
+             'The factory group is silent, there is nothing to mute.',
+    'settings': '  Could not switch the bot settings ({error}). In @BotFather turn on Bot-to-Bot Communication Mode '
+                'and turn off Group Privacy for this bot.',
+    'link': '  Link: {link}',
+    'done': '\n{ok} Done, the bridge is working.',
+    'silent': '\nInstalled, but the background process does not answer yet. Check: {command} status',
+}
+RIGHTS = {**dict.fromkeys(('is_anonymous', 'can_manage_video_chats', 'can_restrict_members', 'can_promote_members',
+                           'can_change_info', 'can_invite_users', 'can_post_stories', 'can_edit_stories',
+                           'can_delete_stories'), False), 'can_manage_chat': True, 'can_delete_messages': True}
+
+
+def say(name, **values):
+    print(TEXT[name].format(ok=OK, **values), flush=True)
+
+
+def show(user, query, quiet=False):
+    """Open a Telegram screen in the app; without the app the web page leads to it."""
+    link = f'https://t.me/{user}?{query}'
+    say('link', link=link)
+    for address in () if quiet else (f'tg://resolve?domain={user}&{query}', link):
+        with contextlib.suppress(OSError):
+            if WINDOWS:
+                os.startfile(address)   # noqa: S606
+                return
+            if sys.platform == 'darwin' and not subprocess.run(['/usr/bin/open', address], capture_output=True).returncode:
+                return
+
+
+def clipboard(clear=False):
+    if WINDOWS:
+        words = ['powershell', '-NoProfile', '-Command', 'Set-Clipboard -Value $null' if clear else 'Get-Clipboard -Raw']
+    else:
+        words = ['/usr/bin/pbcopy' if clear else '/usr/bin/pbpaste']
+    return subprocess.run(words, input=b'', capture_output=True).stdout.decode('utf-8', 'replace')
+
+
+def copied_token(read, accept, pause=1):
+    """The bot token as soon as it is copied; a wrong one is reported once."""
+    seen = set()
+    while True:
+        for token in re.findall(r'\b\d{8,12}:[A-Za-z0-9_-]{30,}', read()):
+            if token not in seen:
+                seen.add(token)
+                bot = accept(token)
+                if bot:
+                    return token, bot
+                say('refused')
+        time.sleep(pause)
+
+
+def messages(telegram):
+    """New messages while setup runs; the background process is stopped then."""
+    offset = 0
+    while True:
+        try:
+            updates = telegram.call('getUpdates', 40, offset=offset, timeout=2, allowed_updates=['message'])
+        except TelegramError as error:
+            if error.status not in (0, 409, 429) and error.status < 500:
+                raise
+            updates = time.sleep(3) or []   # no network, or the old process is still leaving
+        for update in updates:
             offset = update['update_id'] + 1
-            message = update.get('message') or {}
-            sender, chat = message.get('from') or {}, message.get('chat') or {}
-            for name, value in codes.items():
-                if value not in (message.get('text') or ''):
-                    continue
-                if sender.get('is_bot') or chat.get('type') not in ('group', 'supergroup'):
-                    print('  Post it in the group from your own account, not as an anonymous administrator.')
-                elif found and (sender['id'] != next(iter(found.values()))[1] or chat['id'] in
-                                [item[0] for key, item in found.items() if key != name]):
-                    print('  The two groups must differ and be connected by one person.')
-                else:
-                    found[name] = (chat['id'], sender['id'])
-                    print(f"  {OK} {name}: {chat.get('title')}")
-            if message.get('migrate_to_chat_id'):
-                for name, (ident, person) in list(found.items()):
-                    if ident == chat['id']:
-                        found[name] = (message['migrate_to_chat_id'], person)
-        time.sleep(1)
-    telegram.call('getUpdates', offset=offset, limit=1)
-    return found
+            yield update.get('message') or {}
+        yield {}
+        time.sleep(0.2)
+
+
+def bind(telegram, bot, quiet):
+    """The person who presses Start with the one-time code is the owner; that person then picks the group."""
+    code_, inbox = secrets.token_hex(8), messages(telegram)
+    say('start')
+    show(bot['username'], f'start={code_}', quiet)
+    owner = next(item['from']['id'] for item in inbox if item.get('text') == f'/start {code_}'
+                 and item['chat']['type'] == 'private')
+    say('owner')
+    say('group', button=TEXT['button'])
+    wanted = {'request_id': 1, 'chat_is_channel': False, 'chat_is_created': True, 'request_title': True,
+              'user_administrator_rights': RIGHTS, 'bot_administrator_rights': RIGHTS}
+    telegram.call('sendMessage', chat_id=owner, text=TEXT['prompt'], reply_markup={
+        'keyboard': [[{'text': TEXT['button'], 'request_chat': wanted}]], 'resize_keyboard': True, 'is_persistent': True})
+    group, title, since = None, '', 0
+    for item in inbox:
+        shared = item.get('chat_shared')
+        if shared and item['chat']['id'] == owner:
+            group, title, since = shared['chat_id'], shared.get('title', ''), time.time()
+        elif group and item.get('migrate_to_chat_id') and item['chat']['id'] == group:
+            group = item['migrate_to_chat_id']
+        if not group:
+            continue
+        try:
+            if telegram.call('getChatMember', chat_id=group, user_id=bot['id'])['status'] == 'administrator':
+                break
+        except TelegramError as error:
+            group = error.moved or group
+        if since and time.time() > since + 5:
+            since = 0
+            say('admin')
+            show(bot['username'], 'startgroup&admin=delete_messages', quiet)
+    say('connected', title=title)
+    telegram.call('sendMessage', chat_id=owner, text=TEXT['ready'], reply_markup={'remove_keyboard': True})
+    return group, owner
 
 
 def install_files():
@@ -1052,46 +1169,65 @@ def install_files():
 
 def setup(args):
     if not args.token_env and not sys.stdin.isatty():
-        raise Refused('Run setup yourself in a terminal: it asks for the bot token.')
+        raise Refused('Run setup yourself in a terminal: it connects your Telegram account.')
     if not re.fullmatch('[a-z0-9-]{1,20}', args.machine):
         raise Refused('The machine name uses a-z, 0-9 and "-".')
-    print('This will install, for your user on this machine:\n'
-          f'  - the program, its database and the bot token in {HOME}\n'
-          '  - SessionStart and Stop hooks in the Claude Code settings.json (a backup is kept)\n'
-          '  - a background process that starts at login\n')
-    token = os.environ.get(args.token_env, '') if args.token_env else getpass.getpass('Bot token from @BotFather (hidden): ')
-    telegram = Telegram(token.strip(), args.api)
-    bot = telegram.call('getMe')
-    print(f"Bot: @{bot['username']}")
+    if args.texts:
+        TEXT.update(json.loads(Path(args.texts).read_text(encoding='utf-8')))
+    old, quiet = {}, args.files_only
+    with contextlib.suppress(Refused):
+        old = config()
+    if old and not quiet:
+        service(False)   # two readers of one bot would share its updates
+    say('intro', home=HOME)
+
+    def accept(token):
+        try:
+            return Telegram(token, args.api).call('getMe')
+        except TelegramError as error:
+            if error.status in (401, 404):
+                return None
+            raise
+
+    token = os.environ.get(args.token_env, '') if args.token_env else ''
+    if not token and (HOME / 'token').exists():
+        token = (HOME / 'token').read_text().strip()
+    bot = accept(token) if token else None
+    if bot:
+        say('known', bot=bot['username'])
+    else:
+        say('bot', machine=args.machine, username=f'factory_{args.machine.replace("-", "_")}_{secrets.token_hex(2)}_bot')
+        show('BotFather', 'text=%2Fnewbot', quiet)
+        if WINDOWS or sys.platform == 'darwin':
+            token, bot = copied_token(clipboard, accept)
+            clipboard(clear=True)
+        else:
+            token, bot = copied_token(lambda: getpass.getpass(TEXT['token']), accept)
+        say('found', bot=bot['username'])
+    HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private(HOME / 'token', token)   # an interrupted setup goes on with the same bot
+    telegram = Telegram(token, args.api)
     try:
         telegram.call('setMySettings', can_communicate_with_bots=True, can_read_all_group_messages=True)
     except TelegramError as error:
-        print(f'Could not switch the bot settings ({error}). In @BotFather turn on Bot-to-Bot Communication Mode '
-              'and turn off Group Privacy for this bot.')
-    codes = {name: f'{name}_{secrets.token_hex(4)}' for name in ('factory', 'owner')}
-    print('\nOpen each link, choose the group and confirm the administrator rights:')
-    for name, purpose in (('factory', 'sessions talk to each other; mute it'), ('owner', 'they write to you; keep the sound on')):
-        print(f"  {purpose}:\n    https://t.me/{bot['username']}?startgroup={codes[name]}&admin=delete_messages+pin_messages")
-    print('If nothing happens after a link, post its code in that group: ' + ', '.join(codes.values()))
-    found = bind(telegram, bot, codes)
-    for name, (chat, _) in found.items():
-        if telegram.call('getChatMember', chat_id=chat, user_id=bot['id'])['status'] != 'administrator':
-            print(f'  Make the bot an administrator of the {name} group, otherwise it does not see the other bots.')
-    old = {}
-    with contextlib.suppress(Refused):
-        old = config()
-    private(HOME / 'token', token.strip())
+        say('settings', error=error)
+    factory, owner = bind(telegram, bot, quiet)
     save_config({**old, 'machine': args.machine, 'api': args.api, 'bot_id': bot['id'], 'bot': bot['username'],
-                 'factory': found['factory'][0], 'owner': found['owner'][0], 'owner_id': found['owner'][1],
+                 'factory': factory, 'owner': owner, 'owner_id': owner,
                  'exclude': args.exclude if args.exclude is not None else old.get('exclude', []),
                  'claude': shutil.which('claude') or old.get('claude'), 'codex': shutil.which('codex') or old.get('codex')})
     with database() as db:
         db.execute('DELETE FROM kv')
     install_files()
-    if not args.files_only:
-        write_hooks(True)
-        service(True)
-    print(f'\nDone. Check with: {command()} status')
+    if quiet:
+        return
+    write_hooks(True)
+    service(True)
+    end = time.time() + 30
+    with database() as db:
+        while time.time() < end and not (running() and get(db, 'polled')):
+            time.sleep(0.5)
+        say('done' if get(db, 'polled') else 'silent', command=command())
 
 
 def upgrade():
@@ -1156,6 +1292,7 @@ def main(argv=None):
     add('setup', 'connect this machine (run it yourself in a terminal)',
         (('--machine',), {'required': True, 'help': 'short name, for example mac'}),
         (('--exclude',), {'action': 'append', 'help': 'folder pattern whose sessions stay out, for example "*/worker/*"'}),
+        (('--texts',), {'help': 'JSON file with the texts of setup in your language'}),
         (('--api',), {'default': 'https://api.telegram.org', 'help': argparse.SUPPRESS}),
         (('--token-env',), {'help': argparse.SUPPRESS}), (('--files-only',), {'action': 'store_true', 'help': argparse.SUPPRESS}))
     for name, text in (('upgrade', 'install this version over the old one'), ('uninstall', 'remove hooks and service'),

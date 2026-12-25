@@ -15,7 +15,8 @@ import unittest
 from fake_telegram import FakeTelegram
 
 BRIDGE = Path(__file__).resolve().parents[3] / 'session-bridge/bridge.py'
-FACTORY, OWNER_CHAT, OWNER, STRANGER = -1001, -1002, 7, 8
+FACTORY, OWNER, STRANGER = -1001, 7, 8
+OWNER_CHAT = OWNER   # a private chat has the ID of its person
 MAC, WIN, ROGUE = 501, 502, 503
 A = 'aaaaaaaa-0000-4000-8000-00000000aaa1'
 B = 'bbbbbbbb-0000-4000-8000-00000000bbb2'
@@ -276,7 +277,7 @@ class Owner(Case):
         hook, message = self.listen(self.mac, A), self.question('--file', str(picture))
         self.assertEqual(self.telegram.files[message['photo'][0]['file_id']], b'picture')
         self.telegram.files['shot'] = b'screenshot'
-        self.telegram.person(OWNER_CHAT, OWNER, reply_to_message=message, caption='Darker, like here',
+        self.telegram.person(OWNER_CHAT, OWNER, bot=MAC, reply_to_message=message, caption='Darker, like here',
                              photo=[{'file_id': 'small'}, {'file_id': 'shot'}])
         text = self.woken(hook)
         self.assertIn('Darker, like here', text)
@@ -285,17 +286,34 @@ class Owner(Case):
         until(lambda: message.get('caption', '').startswith('\u2753') and '\u2713 Darker' in message['caption'])
 
     def test_plain_text_goes_to_the_last_writer(self):
-        self.start()
-        first, last = self.listen(self.mac, A), self.listen(self.win, C)
+        self.mac.start()
+        first, last = self.listen(self.mac, A), self.listen(self.mac, B)
         self.mac.cli(A, 'tell', 'Roof is ready')
         until(lambda: len(self.texts(OWNER_CHAT)) == 1)
-        self.win.cli(C, 'tell', 'Wolf is stuck', '--blocked')
+        self.mac.cli(B, 'tell', 'Wolf is stuck', '--blocked')
         until(lambda: len(self.texts(OWNER_CHAT)) == 2)
-        self.assertTrue(self.texts(OWNER_CHAT)[1].startswith('\u26d4 Monsters \u00b7 win/ccc3'))
-        time.sleep(0.5)
-        self.telegram.person(OWNER_CHAT, OWNER, 'Try and/or skip it')
+        self.assertTrue(self.texts(OWNER_CHAT)[1].startswith('\u26d4 Level design \u00b7 mac/bbb2'))
+        until(lambda: self.mac.rows("SELECT COUNT(*) FROM mail WHERE box='owner' AND state='sent'") == [(2,)])
+        self.telegram.person(OWNER_CHAT, OWNER, '/start', bot=MAC)
+        self.telegram.person(OWNER_CHAT, OWNER, 'Try and/or skip it', bot=MAC)
         self.assertIn('Try and/or skip it', self.woken(last))
         self.assertIsNone(first.poll())
+        self.assertEqual(self.mac.rows("SELECT COUNT(*) FROM mail WHERE box='in'"), [(1,)])
+
+    def test_another_machine_is_not_in_this_chat(self):
+        self.start()
+        self.mac.cli(A, 'who')
+        self.telegram.person(OWNER_CHAT, OWNER, 'win/ccc3 hurry', bot=MAC)
+        until(lambda: any('factory group' in text for text in self.texts(OWNER_CHAT)))
+
+    def test_only_the_owner_chat_makes_a_sound(self):
+        self.mac.start()
+        self.mac.cli(A, 'tell', 'Ready')
+        self.mac.cli(A, 'send', 'mac/bbb2', 'Hello')
+        until(lambda: self.texts(FACTORY) and self.texts(OWNER_CHAT))
+        silent = {values['chat_id']: values.get('disable_notification') for _, method, values in self.telegram.calls
+                  if method == 'sendMessage'}
+        self.assertEqual(silent, {FACTORY: True, OWNER_CHAT: None})
 
     def test_owner_is_not_flooded(self):
         for _ in range(3):
@@ -318,9 +336,9 @@ class Failures(Case):
         moved = (400, {'ok': False, 'description': 'upgraded', 'parameters': {'migrate_to_chat_id': -2002}})
         self.telegram.failures += [('sendMessage', limited), ('sendMessage', moved)]
         self.mac.start()
-        self.mac.cli(A, 'tell', 'Ready')
+        self.mac.cli(A, 'send', 'mac/bbb2', 'Hello')
         until(lambda: self.texts(-2002))
-        self.assertEqual(json.loads((self.mac.home / 'config.json').read_text())['owner'], -2002)
+        self.assertEqual(json.loads((self.mac.home / 'config.json').read_text())['factory'], -2002)
 
     def test_refused_post_is_reported(self):
         self.telegram.failures.append(('sendMessage', (403, {'ok': False, 'description': 'bot was kicked'})))
@@ -346,36 +364,74 @@ class Processes(Case):
         self.assertEqual(self.mac.hook(B, CLAUDE_PID=str(gone.pid)).wait(20), 0)
 
     def test_one_background_process(self):
-        self.mac.start()
+        child = self.mac.start()
         until(lambda: 'running' in self.mac.cli(None, 'status', ok=None))
         self.assertIn('Already running', self.mac.cli(None, 'run'))
+        bridge = load()
+        bridge.HOME = self.mac.home
+        bridge.stop_background()
+        self.assertEqual(child.wait(10), 0)
+        self.assertFalse((self.mac.home / 'stop').exists())
 
 
 class Install(Case):
-    def test_setup_connects_both_groups(self):
+    def setup_program(self, home, **env):
+        texts = Path(self.root.name) / 'texts.json'
+        texts.write_text(json.dumps({'button': 'Wybierz grup\u0119'}), encoding='utf-8')
+        return subprocess.Popen([sys.executable, str(BRIDGE), 'setup', '--machine', 'mac', '--api', self.telegram.base,
+                                 '--token-env', 'SETUP_TOKEN', '--files-only', '--texts', str(texts)],
+                                env={**self.mac.env(), 'SESSION_BRIDGE_HOME': str(home), **env}, stdout=subprocess.PIPE)
+
+    def code(self, child):
+        for line in iter(child.stdout.readline, b''):
+            if b'?start=' in line:
+                return line.decode().strip().split('?start=')[1]
+
+    def test_setup_needs_start_and_one_button(self):
         home = Path(self.root.name) / 'new'
-        env = {**self.mac.env(), 'SESSION_BRIDGE_HOME': str(home), 'SETUP_TOKEN': 'token-mac'}
-        child = subprocess.Popen([sys.executable, str(BRIDGE), 'setup', '--machine', 'mac', '--api', self.telegram.base,
-                                  '--token-env', 'SETUP_TOKEN', '--files-only'], env=env, stdout=subprocess.PIPE)
-        codes = {}
-        while len(codes) < 2:
-            line = child.stdout.readline().decode()
-            if 'startgroup=' in line:
-                value = line.split('startgroup=')[1].split('&')[0]
-                codes[value.split('_')[0]] = value
-        self.telegram.person(FACTORY, STRANGER, '/start guess')
-        self.telegram.person(FACTORY, OWNER, f"/start@bot501 {codes['factory']}")
-        self.telegram.person(OWNER_CHAT, STRANGER, codes['owner'])      # another person cannot become the owner
-        self.telegram.person(OWNER_CHAT, OWNER, codes['owner'])
+        child = self.setup_program(home, SETUP_TOKEN='token-mac')
+        self.code(child)
+        child.kill()                                                    # interrupted: the bot is remembered
+        child.communicate()
+        child = self.setup_program(home)
+        code = self.code(child)
+        self.telegram.person(STRANGER, STRANGER, '/start guess', bot=MAC)
+        self.telegram.person(FACTORY, STRANGER, f'/start {code}')
+        self.telegram.person(OWNER, OWNER, f'/start {code}', bot=MAC)
+        prompt = until(lambda: next(iter(self.telegram.chats.get(OWNER, {}).values()), None))
+        button = prompt['reply_markup']['keyboard'][0][0]
+        self.assertEqual(button['text'], 'Wybierz grup\u0119')
+        self.assertTrue(button['request_chat']['bot_administrator_rights']['can_delete_messages'])
+        self.telegram.person(STRANGER, STRANGER, bot=MAC, chat_shared={'request_id': 1, 'chat_id': -666})
+        self.telegram.person(OWNER, OWNER, bot=MAC, chat_shared={'request_id': 1, 'chat_id': FACTORY, 'title': 'Factory'})
         output = child.communicate(timeout=60)[0].decode()
         self.assertEqual(child.returncode, 0, output)
         self.assertNotIn('token-mac', output)
         conf = json.loads((home / 'config.json').read_text())
-        self.assertEqual((conf['factory'], conf['owner'], conf['owner_id']), (FACTORY, OWNER_CHAT, OWNER))
+        self.assertEqual((conf['factory'], conf['owner'], conf['owner_id']), (FACTORY, OWNER, OWNER))
         self.assertIn((MAC, 'setMySettings', {'can_communicate_with_bots': True, 'can_read_all_group_messages': True}),
                       self.telegram.calls)
         if os.name != 'nt':
             self.assertEqual((home / 'token').stat().st_mode & 0o777, 0o600)
+
+    def test_group_without_rights_is_not_accepted(self):
+        self.telegram.admins[FACTORY] = set()
+        child = self.setup_program(Path(self.root.name) / 'new', SETUP_TOKEN='token-mac')
+        self.telegram.person(OWNER, OWNER, f'/start {self.code(child)}', bot=MAC)
+        self.telegram.person(OWNER, OWNER, bot=MAC, chat_shared={'request_id': 1, 'chat_id': FACTORY})
+        for line in iter(child.stdout.readline, b''):
+            if b'startgroup' in line:
+                break
+        self.assertIsNone(child.poll())
+        self.telegram.admins[FACTORY] = {MAC}
+        self.assertIn('Factory group', child.communicate(timeout=60)[0].decode())
+
+    def test_copied_token(self):
+        good, bad = '123456789:' + 'g' * 35, '123456789:' + 'b' * 35
+        copies = iter(['', 'note', f'Use this token: {bad}', bad, f'Done! Congratulations.\n{good}\nKeep it safe'])
+        asked = []
+        found = load().copied_token(lambda: next(copies), lambda token: asked.append(token) or token == good, pause=0)
+        self.assertEqual((found, asked), ((good, True), [bad, good]))
 
     def test_hooks_keep_other_settings(self):
         bridge = load()

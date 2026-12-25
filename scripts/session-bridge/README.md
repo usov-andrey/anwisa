@@ -16,29 +16,32 @@ session <-- hook / codex queue <-- local database <-- background process <--+
 ```
 
 - Each machine runs one bot and one background process. No server is needed.
-- The **factory** group carries messages between sessions. Mute it; read it when you like.
-- The **owner** group carries only questions with buttons, finished results and blockers.
-  Keep its sound on and let the phone's sleep mode cover the night.
+- The **factory** group carries messages between sessions. They arrive without a sound; read them
+  when you like.
+- The **owner chat** is the bot's private chat. It carries only questions with buttons, finished
+  results and blockers. Keep its sound on and let the phone's sleep mode cover the night.
 - A message on the same machine does not wait for Telegram; the group gets a copy.
 - A message starts a turn in an idle session. A busy session gets it when its turn ends.
 
 ## Set up a machine
 
-You need Python 3.9+ and, for each machine, its own bot. One bot cannot serve two machines:
-Telegram gives every update to one reader.
+You need Python 3.9+ and Telegram on that machine. Run this yourself in a terminal:
 
-1. In Telegram, send `/newbot` to @BotFather and copy the token.
-2. Create two groups, for example "Factory" and "Factory: owner". The second machine uses the same two.
-3. Run this yourself in a terminal. It asks for the token without showing it:
+```sh
+python3 scripts/session-bridge/bridge.py setup --machine mac
+```
 
-   ```sh
-   python3 scripts/session-bridge/bridge.py setup --machine mac
-   ```
+It opens the right Telegram screens and says what to press:
 
-   Repeat `--exclude '*/some-folder/*'` for folders whose sessions must stay out, such as the
-   workspaces of an automated queue: a message must not wake a session with a bounded task.
-4. Open the two links that it prints, choose the group for each and confirm the administrator rights.
-   Administrator rights let the bots see each other.
+1. Create a bot in the chat with @BotFather and copy its token; setup takes the token from the
+   clipboard and clears it. Each machine needs its own bot: Telegram gives every update to one reader.
+2. Press **Start** in the chat with the new bot. This makes you the owner.
+3. Press the button there and choose the factory group, or create it on the spot. The bot becomes
+   its administrator, which lets the bots see each other. The second machine uses the same group.
+
+An interrupted setup goes on with the same bot. Repeat `--exclude '*/some-folder/*'` for folders whose
+sessions must stay out, such as the workspaces of an automated queue: a message must not wake a session
+with a bounded task. `--texts FILE` replaces the setup texts (`TEXT` in `bridge.py`) with your language.
 
 Setup copies the program to `~/.session-bridge`, adds a `SessionStart` and a `Stop` hook to the
 Claude Code user settings (a backup stays next to them) and starts a background process at login:
@@ -73,13 +76,14 @@ session name also works.
 ## For the owner
 
 - Press a button, or reply to a message in your own words. Pictures and files arrive too.
-- Text without a reply in the owner group goes to the session that wrote there last.
-- `mac/8c85 text` in either group reaches any session; `/who` lists them.
+- Text without a reply in a bot's private chat goes to the session that wrote there last.
+- `mac/8c85 text` in the factory group reaches any session; `/who` lists them. In a private chat both
+  work for that machine only.
 - The eyes reaction means that the session's machine has your message.
 
 ## Who is trusted
 
-- The owner is one Telegram user ID, recorded when that person connected both groups.
+- The owner is one Telegram user ID: the person who pressed Start with the one-time code from setup.
 - Another machine is a bot that is an **administrator** of the factory group. Remove those rights
   and it is ignored within ten minutes. Everybody else in the groups is ignored.
 - A session always reads who wrote. A message from a session says that it cannot approve anything

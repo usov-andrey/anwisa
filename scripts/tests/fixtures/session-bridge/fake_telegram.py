@@ -1,4 +1,4 @@
-"""A small Telegram Bot API: two bots and one person in shared groups."""
+"""A small Telegram Bot API: bots and people in a shared group and in private chats (positive IDs)."""
 import contextlib
 import http.server
 import json
@@ -65,12 +65,15 @@ class FakeTelegram:
             if ident != sender:
                 self.update(token, message=message)
 
-    def person(self, chat, sender, text=None, **extra):
+    def person(self, chat, sender, text=None, bot=None, **extra):
         with self.lock:
             self.number += 1
-            message = {'message_id': self.number, 'chat': {'id': chat, 'type': 'supergroup', 'title': str(chat)},
+            message = {'message_id': self.number, 'chat': {'id': chat, 'type': 'private' if bot else 'supergroup'},
                        'from': {'id': sender, 'is_bot': False}, **({'text': text} if text else {}), **extra}
-            self.spread(message, sender)
+            if bot:                                   # a private chat: only this bot sees it
+                self.update(next(token for token, ident in self.bots.items() if ident == bot), message=message)
+            else:
+                self.spread(message, sender)
             return message
 
     def press(self, message, sender, index):
@@ -120,7 +123,8 @@ class FakeTelegram:
                     item = {'file_id': f'file{self.number}', 'file_name': name}
                     message[kind] = [item] if kind == 'photo' else item
             messages[self.number] = message
-            self.spread(message, bot)
+            if message['chat']['id'] < 0:
+                self.spread(message, bot)
             return message
         if method in ('editMessageText', 'editMessageCaption'):
             message = messages[values['message_id']]

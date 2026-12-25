@@ -1436,6 +1436,13 @@
       "damageClass": null,
       "durationSeconds": null,
       "reason": "The suite-runner bootstrap's rokit tool wrappers, extracted from scripts/vps/bootstrap-ci-runner.sh and run under bash with fakes; reproduces the shim self-recursion a host-wide outage comes from, bounded by a timeout. Stays on the pr layer."
+    },
+    {
+      "file": "vps-script-guards.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "The CI host scripts' repository guards (a required REPO_URL, the job owner check), run under bash from each script's top down to its guard line only; hermetic, about a second, stays on the pr layer."
     }
   ]
 }

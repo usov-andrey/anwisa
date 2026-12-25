@@ -107,10 +107,10 @@ cd "$dir" || exit 1
 setsid nohup flock -n "$dir/.run.lock" ./run.sh >>"$dir/keepalive.log" 2>&1 </dev/null &
 EOF
   chmod 755 "$keep"
-  # The tag text is fixed: the keepalive entries that earlier registrations of the same runner
-  # name wrote carry it, so a re-registration replaces them instead of adding a second pair.
-  tag="# rfg2535:$NEW_NAME"
-  { crontab -l 2>/dev/null | grep -vF "$tag" || true
+  # Earlier entries for this runner are found by its keepalive path, which is fixed per runner
+  # name, so a re-registration replaces them, whatever tag they carry, instead of adding a pair.
+  tag="# anwisa-keepalive:$NEW_NAME"
+  { crontab -l 2>/dev/null | grep -vF "$keep " || true
     echo "* * * * * $keep $tag"
     echo "@reboot sleep 30; $keep $tag"
   } | crontab -

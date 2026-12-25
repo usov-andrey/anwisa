@@ -61,10 +61,12 @@ $script:Sections = [ordered]@{
     'logs'      = 'echo "--- last 50 lines per actions-runner unit ---"; systemctl list-units --type=service --all "actions.runner.*" --no-legend --no-pager 2>/dev/null | while read -r u _; do [ -n "$u" ] && { echo "== $u =="; journalctl -u "$u" -n 50 --no-pager 2>&1; }; done'
 }
 
-# Masks every dotted-quad IPv4 literal. A three-part version such as 2.336.0 is not touched.
+# Masks every run of four or more 1-3 digit groups joined by dots or dashes: a dotted-quad IPv4
+# literal, one inside a longer dotted run (v1.203.0.113.5) and the dashed reverse-DNS form
+# (ip-203-0-113-5). A three-part version such as 2.336.0 is not touched.
 function Hide-Ipv4Address([string]$Text) {
     if (-not $Text) { return $Text }
-    return [regex]::Replace($Text, '(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\d)(?!\.\d)', '<ipv4>')
+    return [regex]::Replace($Text, '(?<!\d)\d{1,3}(?:[.-]\d{1,3}){3,}(?!\d)', '<ipv4>')
 }
 
 function Invoke-SshCommand {

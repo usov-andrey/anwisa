@@ -47,15 +47,15 @@ Every device that operates the hosts (a Mac, a Windows PC) has its own key and i
    device, into git, an issue, a PR or a chat:
 
    ```
-   ssh-keygen -t ed25519 -N "" -f ~/.ssh/visperhost_ci -C "<device-name>"
+   ssh-keygen -t ed25519 -N "" -f "$HOME/.ssh/anwisa_ci" -C "<device-name>"
    ```
 
-2. **Authorize it.** A public key is not secret. Move `~/.ssh/visperhost_ci.pub` to a device that
+2. **Authorize it.** A public key is not secret. Move `~/.ssh/anwisa_ci.pub` to a device that
    already has access, which appends it to both hosts:
 
    ```
-   ssh -o BatchMode=yes anwisa-vps1 'cat >> ~/.ssh/authorized_keys' < visperhost_ci.pub
-   ssh -o BatchMode=yes anwisa-vps2 'cat >> ~/.ssh/authorized_keys' < visperhost_ci.pub
+   ssh -o BatchMode=yes anwisa-vps1 'cat >> ~/.ssh/authorized_keys' < anwisa_ci.pub
+   ssh -o BatchMode=yes anwisa-vps2 'cat >> ~/.ssh/authorized_keys' < anwisa_ci.pub
    ```
 
 3. **Add the config block** to `~/.ssh/config` (on Windows `%USERPROFILE%\.ssh\config`):
@@ -65,20 +65,21 @@ Every device that operates the hosts (a Mac, a Windows PC) has its own key and i
        HostName <vps1-address>
        Port <vps1-ssh-port>
        User <ssh-user>
-       IdentityFile ~/.ssh/visperhost_ci
+       IdentityFile ~/.ssh/anwisa_ci
        IdentitiesOnly yes
 
    Host anwisa-vps2
        HostName <vps2-address>
        Port <vps2-ssh-port>
        User <ssh-user>
-       IdentityFile ~/.ssh/visperhost_ci
+       IdentityFile ~/.ssh/anwisa_ci
        IdentitiesOnly yes
    ```
 
    The private values come from a device that already has access: copy its two blocks, and the
-   hosts' lines of its `~/.ssh/known_hosts` (`ssh-keygen -F '[<address>]:<port>'` prints them), over
-   a private channel between the two devices. They never go into this repository, an issue, a PR,
+   hosts' lines of its `~/.ssh/known_hosts`, over a private channel between the two devices.
+   `ssh-keygen -F <address>` prints a host's lines when it listens on port 22, and
+   `ssh-keygen -F '[<address>]:<port>'` on any other port. They never go into this repository, an issue, a PR,
    a commit message or a log.
 4. **Verify** from the new device:
 
@@ -87,11 +88,15 @@ Every device that operates the hosts (a Mac, a Windows PC) has its own key and i
    pwsh -NoProfile -File scripts/ci-host-diagnose.ps1 -Section load
    ```
 
+A device that already has a key under another file name keeps it: only its `IdentityFile` line
+names the file.
+
 Revoke a device by deleting its line (named by its `-C` comment) from both hosts' `authorized_keys`.
 
 **On Windows**, run the commands that feed a script with `< file` from Git Bash (part of Git for
 Windows; it reads the same `~/.ssh/config` and key), since PowerShell has no `<` redirection. The
-rest, `scripts/ci-host-diagnose.ps1` included, run from PowerShell 7 too. `.gitattributes` keeps
+rest, `scripts/ci-host-diagnose.ps1` included, run from PowerShell 7 too: they write the key path as
+`$HOME/...`, which both shells expand. `.gitattributes` keeps
 the scripts LF on every device.
 
 ## Bootstrapping a host
@@ -179,7 +184,7 @@ CPU weights act only under contention; a job alone on the host still gets every 
 | 100 (systemd default, no bound) | system services; short lane runners |
 | 50 (`CPU_WEIGHT` default) | heavy suite runners |
 | 20 | long jobs that can give up CPU, and the runners of a repository that can wait |
-| above 100 | the runners of a repository that has priority on the host |
+| 100 or more | the runners of a repository that has priority on the host |
 
 The reload applies the limits without restarting a job; the script reads `memory.max` back from
 each unit's cgroup. Current weight: `systemctl show -p CPUWeight <unit>`. Undo, per unit:
@@ -224,7 +229,7 @@ exits 0 on that error, so only `Restart=always` brings it back (header of
 are exhausted is `failed`:
 
 ```
-ssh -o BatchMode=yes anwisa-vps1 'systemctl --failed "actions.runner.*"'
+ssh -o BatchMode=yes anwisa-vps1 'systemctl list-units --failed "actions.runner.*"'
 ssh -o BatchMode=yes anwisa-vps1 'systemctl reset-failed <unit> && systemctl start <unit>'
 ```
 
@@ -233,7 +238,8 @@ Start it again only after fixing the cause; a deleted registration needs a new o
 ## Diagnostics
 
 `scripts/ci-host-diagnose.ps1` runs fixed read-only commands over `ssh -o BatchMode=yes <alias>`
-and masks IPv4 addresses in its output. It is advisory: an unreachable host is reported, and the
+and masks IPv4 addresses in its output. Unit names in the `runners` and `logs` sections name the
+consuming repositories, so share that output only where those repositories are visible. It is advisory: an unreachable host is reported, and the
 exit code stays 0.
 
 ```

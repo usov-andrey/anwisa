@@ -358,9 +358,24 @@
       "path": "scripts/vps/bootstrap-ci-runner.sh",
       "tests": [
         "bootstrap-ci-runner-configure.tests.ps1",
-        "bootstrap-ci-runner-rokit-shims.tests.ps1"
+        "bootstrap-ci-runner-rokit-shims.tests.ps1",
+        "vps-script-guards.tests.ps1"
       ],
-      "source": "Both tests extract blocks of this script by marker lines and run them under bash"
+      "source": "The tests extract blocks of this script by marker lines, or run its top down to the REPO_URL guard, under bash"
+    },
+    {
+      "path": "scripts/vps/bootstrap-gates-runner.sh",
+      "tests": [
+        "vps-script-guards.tests.ps1"
+      ],
+      "source": "The guard test runs this script's top down to its REPO_URL guard under bash"
+    },
+    {
+      "path": "scripts/vps/register-pipeline-runner.sh",
+      "tests": [
+        "vps-script-guards.tests.ps1"
+      ],
+      "source": "The guard test runs this script's top down to its job owner check under bash"
     },
     {
       "path": "docs/process/ci-host-ssh-access.md",

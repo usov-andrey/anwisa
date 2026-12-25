@@ -85,6 +85,12 @@ Describe "ci-host-diagnose.ps1" {
         It "leaves three-part version numbers alone" {
             Hide-Ipv4Address "runner 2.336.0 at 198.51.100.4." | Should -Be "runner 2.336.0 at <ipv4>."
         }
+
+        It "masks an address inside a longer dotted run and in the dashed reverse-DNS form" {
+            Hide-Ipv4Address "v1.203.0.113.5 and 203.0.113.5.1" | Should -Be "v<ipv4> and <ipv4>"
+            Hide-Ipv4Address "host ip-203-0-113-5.example" | Should -Be "host ip-<ipv4>.example"
+            Hide-Ipv4Address "on 2026-12-25 at 10:20" | Should -Be "on 2026-12-25 at 10:20"
+        }
     }
 
     Context "happy path (one section)" {

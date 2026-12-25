@@ -1,9 +1,10 @@
 #Requires -Version 7
 # Prints the findings of a verify run to the run log and the job summary.
 #
-# The supplier repository accepts no automatically filed issues or issue comments (ADR-014), so
-# its own workflows report here what scripts/non-code-findings-to-issue.ps1 and
-# scripts/daily-red-to-issue.ps1 file as tasks in a consumer's repository:
+# The supplier repository accepts no automatically filed issues or automated report comments on
+# issues (ADR-014), so its own workflows report here what
+# scripts/non-code-findings-to-issue.ps1 and scripts/daily-red-to-issue.ps1 file as tasks in a
+# consumer's repository:
 #   - non-code: the `NONCODE-FINDING: <check> | <detail>` lines of the log (a date check, the
 #     run-time budget); they never turn main red;
 #   - flaky: the failed items of -FlakyLogPath, a first run whose failed test files passed on the

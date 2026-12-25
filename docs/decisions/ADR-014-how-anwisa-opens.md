@@ -47,12 +47,43 @@ stop resolving. Q1, Q2 and Q4 are unchanged.
 
 ## Amendment, 2026-12-25: no automatically filed issues
 
-**Decision, 2026-12-25.** This repository accepts no automatically filed issues or issue
-comments: no workflow, no script run by CI and no agent files one here. Findings go to the run
-logs and the job summaries instead (`scripts/verify-findings-report.ps1` for `verify-main` and
-`verify-daily`). The intake (`scripts/lib/issue-intake.ps1`, `scripts/issue-intake.ps1`) and
-the install's `queue-child.py` refuse this repository before any GitHub call. A consumer
-repository that runs these scripts for itself keeps filing into its own repository.
+**Decision, 2026-12-25.** Nothing automated opens an issue in this repository: no workflow, no
+script run by CI or on a schedule, and no agent or hook of an install. A comment that the
+execution layer makes in the course of work on an issue the owner opened or approved, or on a
+pull request, stays allowed: it is part of that work. A pull request comment always counts as
+part of the work. What used to arrive as a new issue, or as an automated report comment on an
+issue, goes to the run log and the job summary (`scripts/verify-findings-report.ps1` for
+`verify-main` and `verify-daily`) or into the pull request body. A consumer repository that runs
+the same scripts for itself keeps filing into its own repository.
+
+**What refuses here.** Each path that would open an issue in this repository refuses before any
+GitHub call: the intake (`scripts/lib/issue-intake.ps1`, `scripts/issue-intake.ps1`), with its
+repeat comment on an open finding and every script built on it; `scripts/daily-red-to-issue.ps1`;
+`scripts/interactive-submit.ps1`; `scripts/verify-profile.ps1 -OpenIssue`; and the install's
+`queue-child.py`. The automated report comments stop too: `scripts/verify-frequency-audit.ps1
+-PostComment` refuses, and `scripts/triage-apply.ps1` prints the signal of a second stale-claim
+release in its own output instead of commenting in another issue. The repository is matched as
+owner/name in any case and spelling (`github.com/owner/name`, an https or ssh URL, a trailing
+`.git`).
+
+**Pull request comments.** Kept, as part of the work: `scripts/lib/blind_read.py` posts its
+`Blind-Read:` comment on the pull request it read; `outside-pr-close.yml` closes an outside pull
+request with a comment; `scripts/pr-mergeable.ps1` only reads the pull request. When review
+rounds stop converging, the install's `hooks/reaction-triage.sh` opens no decision issue here: it
+posts the same decision request as a comment on the pull request, once per rejected round,
+takes the original issue out of the queue, and the owner decides there. A `split` outcome files no child: the unmet
+criteria go into the `Risks and what is left` section of the pull request body under the heading
+`Unmet criteria for the owner`, for the owner to decide. Suppressed although allowed:
+`scripts/expedite.ps1` posts neither its reason on the expedited issue and pull request nor its
+preempt log on a preempted pull request; both go to the run log and the job summary, and only
+the labels change.
+
+**Cost.** A red `main` here no longer opens a `main-red` task; the merge hold stays, through the
+failure status of `verify-main-hourly`, and the failed items are in that run's log and job
+summary. Flaky tests and non-code findings are no longer deduplicated into one open issue each:
+they live only as long as the run logs and artifacts are kept, and a repeat shows only by
+reading the runs. `scripts/interactive-submit.ps1` is unavailable in this repository: an
+interactive document goes up as an ordinary pull request.
 
 ## Options considered
 

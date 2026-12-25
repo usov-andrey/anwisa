@@ -467,4 +467,20 @@ foreach ($case in @(
         "queue=$($window.Jobs.QueueMedian) execution=$($window.Jobs.ExecutionMedian) infra-tests=$stage"
 }
 
+Write-Case "-OpenIssue refuses the supplier before the profile and any GitHub call"
+# ADR-014: nothing automated opens an issue in the supplier repository, in any spelling of it.
+# Last in this file: the transport below replaces the profile fixture above.
+$script:ProfileGhCalls = 0
+function Invoke-Gh {
+    param([string]$GhExe, [string[]]$GhArgs)
+    $script:ProfileGhCalls++
+    throw "unexpected gh call: $($GhArgs -join ' ')"
+}
+$ghExe = (Get-Command gh -CommandType Application | Select-Object -First 1).Source
+$refusedOutput = Invoke-VerifyProfileMain -Repo @('owner/made-up') -GhPath $ghExe -Now ([datetime]'2026-01-15T00:00:00Z') `
+    -JobName verify -JobSample 1 -PreviousJobSample 1 -StageLogSample 0 -OpenIssue `
+    -IssueRepo ("https://github.com/" + (Get-AnwisaSupplierRepo).ToUpperInvariant() + ".git") 6>&1
+$refusedText = @($refusedOutput) -join "`n"
+Test-Case "-OpenIssue for the supplier exits 2 with no GitHub call and no profile" (@($refusedOutput)[-1] -eq 2 -and $script:ProfileGhCalls -eq 0 -and $refusedText -match '-OpenIssue refused - .*accepts no automatically filed issues.*\(ADR-014\)' -and $refusedText -notmatch 'Total threshold violations') $refusedText
+
 Complete-Tests

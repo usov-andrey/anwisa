@@ -335,6 +335,22 @@ Describe "AC-2b: triage packet duplicate candidates and the structured PM answer
         $p.Error | Should -Match 'status:backlog'
         $p.Calls.Count | Should -Be 0
     }
+    It "a second stale-claim release stays on the task: no comment in another repository, the PM signal is plan output" {
+        $dec = [pscustomobject]@{ issue = 5; decision = 'release-claim'; reason = 'idle past the limit' }
+        $second = ConvertTo-TriageHoldPlan -Decision $dec -Repo 'o/r' -StaleClaims @([pscustomobject]@{ Number = 5; IdleMinutes = 60; PriorReleases = 1 })
+        $second.Error | Should -Be ''
+        @($second.Calls).Count | Should -Be 2
+        foreach ($call in $second.Calls) {
+            $call[2] | Should -Be '5'
+            $call[([array]::IndexOf($call, '--repo') + 1)] | Should -Be 'o/r'
+        }
+        (($second.Calls | ForEach-Object { $_ -join ' ' }) -join "`n") | Should -Match 'status:backlog'
+        $second.Signal | Should -Be 'PM: o/r#5 went stale a second time in a row, moved to `status:backlog`. The worker does not survive: idle past the limit'
+        $first = ConvertTo-TriageHoldPlan -Decision $dec -Repo 'o/r' -StaleClaims @([pscustomobject]@{ Number = 5; IdleMinutes = 60; PriorReleases = 0 })
+        $first.Signal | Should -Be ''
+        $apply = Get-Content -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'triage-apply.ps1') -Raw
+        $apply | Should -Match 'if \(\$plan\.Signal\) \{ Write-Host "triage-apply: SIGNAL \$\(\$plan\.Signal\)"'
+    }
     It "next -> status:next + the wave, old wave removed" {
         $p = ConvertTo-TriagePlan -Decision ([pscustomobject]@{ issue = 9; decision = 'next'; wave = 0; reason = 'main red' }) -Repo 'o/r' -Labels @('wave:3')
         $p.Calls[0] | Should -Contain 'status:next,wave:0'
@@ -412,14 +428,23 @@ Describe "AC-2b: triage packet duplicate candidates and the structured PM answer
 }
 
 # ADR-014, amendment of 2026-12-25: the supplier repository accepts no automatically filed issues
-# or issue comments. Its findings go to the run log and the job summary; a consumer's repository
-# keeps filing into itself through the same scripts.
+# or automated report comments on issues. Its findings go to the run log and the job summary; a
+# consumer's repository keeps filing into itself through the same scripts.
 Describe "the supplier repository accepts no automatically filed issues" {
     BeforeAll {
         . (Join-Path (Split-Path -Parent $PSScriptRoot) 'lib\gh.ps1')
         . (Join-Path (Split-Path -Parent $PSScriptRoot) 'lib\issue-intake.ps1')
         $script:Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
         $script:Supplier = Get-AnwisaSupplierRepo
+        # The filing scripts and commands: the intake CLI and its functions run inline (a sparse
+        # checkout that only lists lib/issue-intake.ps1 files nothing), gh issue and PR comment
+        # commands, the REST creation of an issue (an /issues endpoint or a title field) and the
+        # comment endpoints. A consumer's own workflows run the same scripts for
+        # its own repository (scripts/onboard/game-main-red.steps.yml), which is not scanned here.
+        $script:Filing = '\b(daily-red-to-issue|non-code-findings-to-issue|interactive-submit|gh-comment)\.ps1|scripts/issue-intake\.ps1|queue-child\.py|\b(New-IntakeIssue|Invoke-IssueIntakeMain)\b|\bgh\s+issue\s+(create|comment|reopen)\b|\bgh\s+pr\s+comment\b|\s-OpenIssue\b|\s-PostComment\b|\s-IssueRepo\b|\bgh\s+api\b.*/issues[''"]?(\s|$)|(\s|^)(-f|-F|--field|--raw-field)\s+[''"]?title=|issues/[^\s''"]+/comments|\b(issues\.create|createComment)\b'
+        # A permission that lets the workflow token write issues: issues: write (quoted or not)
+        # and permissions: write-all.
+        $script:IssueWrite = '^\s*(issues:\s*[''"]?write[''"]?|permissions:\s*[''"]?write-all[''"]?)\s*(#.*)?$'
         # Every executed line of every workflow of this repository, with its file and line number.
         $script:WorkflowLines = foreach ($wf in @(Get-ChildItem -LiteralPath (Join-Path $script:Root '.github/workflows') -File | Where-Object { $_.Extension -in '.yml', '.yaml' })) {
             $n = 0
@@ -450,7 +475,7 @@ Describe "the supplier repository accepts no automatically filed issues" {
                 $r.Action | Should -Be 'refused'
                 $r.ExitCode | Should -Be 1
                 $r.Number | Should -Be 0
-                $r.StdErr | Should -Match 'accepts no automatically filed issues or issue comments \(ADR-014\)'
+                $r.StdErr | Should -Match 'accepts no automatically filed issues or automated report comments on issues \(ADR-014\)'
             }
         }
         Should -Invoke Invoke-Gh -Times 0 -Exactly
@@ -473,6 +498,31 @@ Describe "the supplier repository accepts no automatically filed issues" {
         try { Test-AnwisaSupplierRepo -Repo $script:Supplier -RepoRoot $empty | Should -BeFalse }
         finally { Remove-Item -LiteralPath $empty -Recurse -Force }
     }
+    It "Test-AnwisaSupplierRepo: the supplier however it is written, and nothing for a manifest without anwisaRepo" {
+        $owner, $name = $script:Supplier -split '/'
+        foreach ($spelling in @(
+                "github.com/$owner/$name", "https://github.com/$owner/$name", "https://github.com/$owner/$name.git",
+                "https://www.github.com/$owner/$name/", "git@github.com:$owner/$name.git", "ssh://git@github.com/$owner/$name",
+                "HTTPS://GITHUB.COM/$($owner.ToUpperInvariant())/$($name.ToUpperInvariant()).git")) {
+            Test-AnwisaSupplierRepo -Repo $spelling | Should -BeTrue -Because $spelling
+        }
+        foreach ($other in @("$owner/$name-fork", "github.com/$owner/$name/extra", "$owner/$($name)x.git", "other/$name")) {
+            Test-AnwisaSupplierRepo -Repo $other | Should -BeFalse -Because $other
+        }
+        # A manifest the supplier is written in another form still names it.
+        $root = Join-Path ([IO.Path]::GetTempPath()) ('url-manifest-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path (Join-Path $root '.anwisa') -Force | Out-Null
+        try {
+            Set-Content -LiteralPath (Join-Path $root '.anwisa/factory.json') -Value "{`"anwisaRepo`": `"https://github.com/$owner/$name.git`"}" -Encoding utf8
+            Test-AnwisaSupplierRepo -Repo $script:Supplier -RepoRoot $root | Should -BeTrue
+            # A manifest without anwisaRepo names no supplier: nothing is refused, so a checkout keeps filing.
+            Set-Content -LiteralPath (Join-Path $root '.anwisa/factory.json') -Value '{"pin": "0000000000000000000000000000000000000000"}' -Encoding utf8
+            Test-AnwisaSupplierRepo -Repo $script:Supplier -RepoRoot $root | Should -BeFalse
+            Set-Content -LiteralPath (Join-Path $root '.anwisa/factory.json') -Value '{"anwisaRepo": "  "}' -Encoding utf8
+            Test-AnwisaSupplierRepo -Repo $script:Supplier -RepoRoot $root | Should -BeFalse
+        }
+        finally { Remove-Item -LiteralPath $root -Recurse -Force }
+    }
     It "the issue-intake.ps1 CLI exits 1 for the supplier and never runs gh" {
         $dir = Join-Path ([IO.Path]::GetTempPath()) ('intake-cli-' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $dir | Out-Null
@@ -489,20 +539,48 @@ Describe "the supplier repository accepts no automatically filed issues" {
         try {
             $out = & pwsh -NoProfile -File (Join-Path $script:Root 'scripts/issue-intake.ps1') -Repo $script:Supplier -Title 't' -Body 'b' -Label type:process -GhPath $gh 2>&1 | Out-String
             $LASTEXITCODE | Should -Be 1
-            $out | Should -Match 'issue-intake: refused - .*accepts no automatically filed issues or issue comments \(ADR-014\)'
+            $out | Should -Match 'issue-intake: refused - .*accepts no automatically filed issues or automated report comments on issues \(ADR-014\)'
             Test-Path -LiteralPath $marker | Should -BeFalse
         }
         finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
     }
+    It "the filing pattern catches each way a workflow could file, and not the report" {
+        foreach ($line in @(
+                'gh api repos/${{ github.repository }}/issues -f title="red main" -f body=x',
+                'gh api --method POST "repos/$REPO/issues" --input body.json',
+                '          -F title=red',
+                '          --raw-field "title=red"',
+                'run: pwsh -c ". ./scripts/lib/issue-intake.ps1; New-IntakeIssue -Repo $R -Title t -Body b"',
+                'pwsh ./scripts/issue-intake.ps1 -Title t',
+                'gh issue create --title t --body b',
+                'gh pr comment 5 --body x',
+                'gh api repos/o/r/issues/5/comments -f body=x',
+                'await github.rest.issues.create({')) {
+            $line | Should -Match $script:Filing -Because $line
+        }
+        foreach ($line in @(
+                'pwsh ./scripts/verify-findings-report.ps1 "$@"',
+                'gh api repos/o/r/commits/$SHA/statuses',
+                'gh pr view 5 --json mergeable',
+                'gh api repos/o/r/issues/5/labels',
+                '            /scripts/lib/issue-intake.ps1')) {
+            $line | Should -Not -Match $script:Filing -Because $line
+        }
+    }
     It "no workflow of this repository files an issue or an issue comment" {
-        # The filing scripts and commands; a consumer's own workflows run the same scripts for
-        # its own repository (scripts/onboard/game-main-red.steps.yml), which is not scanned here.
-        $filing = '\b(daily-red-to-issue|non-code-findings-to-issue|interactive-submit|gh-comment)\.ps1|scripts/issue-intake\.ps1|queue-child\.py|\bgh\s+issue\s+(create|comment|reopen)\b|\bgh\s+pr\s+comment\b|\s-OpenIssue\b|\s-PostComment\b|\s-IssueRepo\b|issues/[^\s''"]+/comments|\b(issues\.create|createComment)\b'
-        $offenders = @($script:WorkflowLines | Where-Object { $_.Text -match $filing } | ForEach-Object { "$($_.File):$($_.Line) $($_.Text.Trim())" })
+        $offenders = @($script:WorkflowLines | Where-Object { $_.Text -match $script:Filing } | ForEach-Object { "$($_.File):$($_.Line) $($_.Text.Trim())" })
         $offenders | Should -BeNullOrEmpty
     }
+    It "the issue-write pattern catches quoted write and write-all" {
+        foreach ($line in '  issues: write', "  issues: 'write'", '  issues: "write"  # labels', 'permissions: write-all', "    permissions: 'write-all'") {
+            $line | Should -Match $script:IssueWrite -Because $line
+        }
+        foreach ($line in '  issues: read', '  pull-requests: write', 'permissions: read-all', '  statuses: write') {
+            $line | Should -Not -Match $script:IssueWrite -Because $line
+        }
+    }
     It "only expedite.yml keeps issues: write, for the priority:expedite label" {
-        $writers = @($script:WorkflowLines | Where-Object { $_.Text -match '^\s*issues:\s*write\b' } | ForEach-Object { $_.File } | Select-Object -Unique)
+        $writers = @($script:WorkflowLines | Where-Object { $_.Text -match $script:IssueWrite } | ForEach-Object { $_.File } | Select-Object -Unique)
         $writers | Should -Be @('expedite.yml')
         $expedite = Get-Content -LiteralPath (Join-Path $script:Root 'scripts/expedite.ps1') -Raw -Encoding UTF8
         $expedite | Should -Match '(?s)function Add-ExpComment[^{]*\{\s*if \(Test-AnwisaSupplierRepo -Repo \$script:ExpRepo\)'

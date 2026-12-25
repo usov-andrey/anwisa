@@ -13,7 +13,8 @@
 #
 # READ-ONLY. Every GitHub call here is a GET. The one write in the whole mechanism is
 # `-OpenIssue`, which creates the weekly tracking issue and nothing else. The supplier repository
-# accepts no automatically filed issues (ADR-014): the intake refuses -OpenIssue for it.
+# accepts no automatically filed issues (ADR-014): -OpenIssue for it is refused first, before the
+# profile and before any GitHub call.
 #
 # API COST. Run listing is paginated (cheap). Job timings are fetched per run, which is one
 # call each, so the sample is bounded by -JobSample (default 60 this week / 30 last week). Stage
@@ -31,7 +32,7 @@
 # Usage:
 #   ./scripts/verify-profile.ps1                                   # this repo, markdown to stdout
 #   ./scripts/verify-profile.ps1 -Repo <supplier-repo>,<other-repo>
-#   ./scripts/verify-profile.ps1 -Repo ... -OpenIssue -IssueRepo <supplier-repo>
+#   ./scripts/verify-profile.ps1 -Repo ... -OpenIssue -IssueRepo <consumer-repo>   # never the supplier: refused
 #   ./scripts/verify-profile.ps1 -Now 2026-09-08T00:00:00Z        # pin the window (AC-6)
 #   ./scripts/verify-profile.ps1 -DigestLine                       # AC-5: one line, no tables
 
@@ -348,6 +349,13 @@ function Invoke-VerifyProfileMain {
         [string]$OutFile
     )
     try {
+        # ADR-014: the issue target resolves from the arguments or the local origin, no GitHub
+        # call, so the supplier is refused before the profile reads anything.
+        $issueTarget = ''
+        if ($OpenIssue) {
+            $issueTarget = $(if ($IssueRepo) { $IssueRepo } else { Resolve-Repo -Repo "" -StartDir $root })
+            if (Test-AnwisaSupplierRepo -Repo $issueTarget) { throw "-OpenIssue refused - $(Get-AnwisaSupplierNoFilingMessage -Repo $issueTarget)" }
+        }
         Set-GhOutputEncoding
         $script:GhExe = Resolve-GhExe -GhPath $GhPath
         # -Repo is split on ',' and trimmed here, not just typed as
@@ -404,7 +412,7 @@ function Invoke-VerifyProfileMain {
         Write-Host $body
 
         if ($OpenIssue) {
-            $target = $(if ($IssueRepo) { $IssueRepo } else { Resolve-Repo -Repo "" -StartDir $root })
+            $target = $issueTarget
             $week = Get-VerifyProfileWeekNumber -WindowEnd $windowEnd
             $title = Get-VerifyProfileIssueTitle -Week $week
             $existing = Find-VerifyProfileIssue -IssueRepo $target -Week $week

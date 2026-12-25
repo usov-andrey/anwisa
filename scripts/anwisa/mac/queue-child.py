@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 from issue_milestone import resolve
@@ -39,12 +40,22 @@ def supplier_repo(root):
     return ''
 
 
+def repo_key(name):
+    """owner/name in lower case: github.com/owner/name, an https or ssh URL and a trailing .git match."""
+    key = name.strip().lower()
+    key = re.sub(r'^[a-z][a-z0-9+.-]*://', '', key)
+    key = re.sub(r'^[^@/:]+@', '', key)
+    key = re.sub(r'^(www\.)?github\.com[:/]', '', key)
+    key = re.sub(r'\.git$', '', key.rstrip('/'))
+    return key.rstrip('/')
+
+
 def check_supplier(root):
     """The supplier accepts no automatically filed issues (ADR-014); a consumer's own repository does."""
     supplier = supplier_repo(root)
-    if supplier and supplier.lower() == REPO.lower():
-        raise Refused(f'{REPO} accepts no automatically filed issues or issue comments (ADR-014): '
-                      'report the work in the PR body instead')
+    if supplier and repo_key(supplier) == repo_key(REPO):
+        raise Refused(f'{REPO} accepts no automatically filed issues (ADR-014): list the unmet criteria '
+                      'in the PR body under "Unmet criteria for the owner" instead')
 
 
 def check_acceptance(text, root):

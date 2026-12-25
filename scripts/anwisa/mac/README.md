@@ -608,7 +608,11 @@ slots are install-specific. Triage reads the configured limit and run-history
 count, opening a decision before another implementer session would leave fewer
 than two for review and decision. Three rejected rounds since the latest decision
 also escalate. Closed/stuck issues and work already with implementers stay alone.
-Per-PR locks and unpublished issue markers make handoffs retryable.
+Per-PR locks and unpublished issue markers make handoffs retryable. In the supplier repository
+named by the pinned anwisa clone's `.anwisa/factory.json`, which accepts no automatically filed
+issues (ADR-014), triage opens no decision issue: it posts the same decision request as a PR
+comment, once per rejected round (a retry finds it by its marker line), takes the original issue
+out of the queue, and the owner decides on the PR.
 
 `hooks/after_create.sh` gives a new workspace `.claude/settings.local.json`, copied
 from the rendered `claude-settings.json`. Its additional directories are this
@@ -978,7 +982,8 @@ every later update to the operator.
 
 Queue entry needs the owner's approval, except prerequisites and remainders of active
 work created with `queue-child.py`, authorized red-main CI defects
-and Anwisa interactive documents submitted by `scripts/interactive-submit.ps1`.
+and Anwisa interactive documents submitted by `scripts/interactive-submit.ps1`, which refuses
+while anwisa accepts no automatically filed issues (ADR-014).
 The latter enter implement with an existing issue-branch PR: that session adopts the PR,
 writes `.sortie/scm.json`, then the unchanged independent review/merge cycle takes over.
 Do not label a fresh import `stage-review`: it has no workspace SCM receipt yet.
@@ -1122,8 +1127,9 @@ protection, rehearsal and PAT retirement.
 Use the rendered `queue-child.py --parent N --kind prerequisite|remainder --title TITLE
 --body-file FILE` for work derived from an active issue. An install whose repository is the
 supplier named by the pinned anwisa clone's `.anwisa/factory.json` (`anwisaRepo`) is refused
-before any GitHub call: anwisa accepts no automatically filed issues (ADR-014), so the work
-goes into the PR body instead. Children inherit its open
+before any GitHub call: anwisa accepts no automatically filed issues (ADR-014), so the unmet
+criteria go into the PR body's `Risks and what is left` section under `Unmet criteria for the
+owner`. Children inherit its open
 milestone. A missing or closed source milestone is logged for controller assignment;
 never add `no-roadmap`. Pipeline-own issues use `process_milestone` in render inputs
 (or `factoryLoop.currentMilestone` in the target repository's `scripts/gates.json`),

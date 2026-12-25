@@ -16,7 +16,7 @@
 # A game-repo task naming an anwisa issue with area:ci|area:tooling|type:process and no
 # wires/paired marker body line (see lib/issue-intake.ps1) is refused.
 # The supplier repository itself (lib/supplier-repo.ps1) is refused before any GitHub call: it
-# accepts no automatically filed issues or issue comments (ADR-014).
+# accepts no automatically filed issues or automated report comments on issues (ADR-014).
 # Exit: 0 filed or commented, 1 gh failure or refused.
 
 [CmdletBinding()]

@@ -183,6 +183,11 @@ Describe ".github/workflows/verify-main.yml shape" {
         $m = [regex]::Match($script:Code, "(?s)- name: report findings to the run log and the job summary\n(.*?)\n      - name: ")
         $m.Success | Should -BeTrue
         $step = $m.Groups[1].Value
+        # Gated only by the guard, never by the verdict, so a red run reports too; a red verify
+        # reaches it because the verify step itself carries continue-on-error.
+        $step | Should -Match "(?m)^        if: steps\.guard\.outputs\.skip != 'true'$"
+        $verify = [regex]::Match($script:Code, "(?s)- name: verify\n(.*?)\n      - name: ")
+        $verify.Groups[1].Value | Should -Match '(?m)^        continue-on-error: true$'
         $step | Should -Match '(?m)^        continue-on-error: true$'
         $step | Should -Match 'pwsh \./scripts/verify-findings-report\.ps1 "\$@"'
         $step | Should -Match "steps\.verify\.outcome \}\}`" = `"failure`" \] && \[ `"\$\{\{ steps\.retry\.outcome \}\}`" != `"success`" \]; then set -- `"\$@`" -Red"

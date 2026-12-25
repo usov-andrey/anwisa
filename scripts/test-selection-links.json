@@ -440,7 +440,7 @@
         "verify-frequency-audit.tests.ps1",
         "expedite.tests.ps1"
       ],
-      "source": "The supplier repository accepts no automatically filed issues or issue comments (ADR-014): every filing path refuses it"
+      "source": "The supplier repository accepts no automatically filed issues or automated report comments on issues (ADR-014): every filing path refuses it"
     },
     {
       "path": ".github/workflows/verify-frequency-audit-weekly.yml",

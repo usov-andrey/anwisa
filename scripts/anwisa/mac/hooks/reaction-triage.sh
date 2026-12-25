@@ -8,7 +8,8 @@
 # it puts the active label back and removes the review stage and handoff labels. The next poll
 # dispatches the `implement` rule, whose prompt fixes reviews, checks and conflicts of the open PR
 # and hops to the review again. Answers:
-#   handled   - the issue is back with the implementer, handed to a decision task, or closed;
+#   handled   - the issue is back with the implementer, handed to a decision task (in the
+#               supplier repository: to the owner, by a decision request on the PR), or closed;
 #   escalate  - the issue is marked @STUCK_LABEL@: no more sessions until someone decides.
 # Any failure exits non-zero; Sortie then falls back to dispatch-agent, and the review prompt's
 # reaction branch parks the issue (blocked) instead of fixing code.
@@ -35,6 +36,17 @@ HANDOFF_ALT="@HANDOFF_LABEL_ALT@"
 STUCK="@STUCK_LABEL@"
 STUCK_ALT="@STUCK_LABEL_ALT@"
 DECIDE="@LABEL@:decide"
+# The supplier repository, named by the controller-pinned anwisa clone, accepts no automatically
+# filed issues (ADR-014): there no decision issue is opened. The decision request goes to the PR
+# as a comment, part of the work on it, and the owner decides. Compared as owner/name in lower case.
+repo_key() {
+  printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -e 's#^[[:space:]]*##' -e 's#[[:space:]]*$##' \
+    -e 's#^[a-z][a-z0-9+.-]*://##' -e 's#^[^@/:]*@##' -e 's#^www\.##' -e 's#^github\.com[:/]##' \
+    -e 's#/*$##' -e 's#\.git$##' -e 's#/*$##'
+}
+supplier="$(jq -r '.anwisaRepo // empty' "@DIR@/anwisa/.anwisa/factory.json" 2>/dev/null || true)"
+supplier_install=""
+if [ -n "$supplier" ] && [ "$(repo_key "$supplier")" = "$(repo_key "$REPO")" ]; then supplier_install=1; fi
 # Only these accounts' reviews and decision lines count; a stranger's text cannot add or reset rounds.
 TRUSTED='@TRUSTED_AUTHORS_JSON@'
 n="${SORTIE_ISSUE_IDENTIFIER:?}"
@@ -212,7 +224,7 @@ Latest verdict: $latest
 Choose exactly one outcome after reading the original issue, the complete PR diff, every review, and current CI:
 
 - \`return\`: narrow or clarify the original acceptance criteria with reasons, retain every owner-required item, instruct the implementer, and return the original issue to \`$ACTIVE\`.
-- \`split\`: record which criteria this PR meets, return the original issue to \`$ACTIVE\`, then create the rest with \`python3 @DIR@/queue-child.py --parent $n --kind remainder --title TITLE --body-file FILE\` so the implementer trims the PR body to the completed part.
+- \`split\`: record which criteria this PR meets, return the original issue to \`$ACTIVE\`, then create the rest with \`python3 @DIR@/queue-child.py --parent $n --kind remainder --title TITLE --body-file FILE\` so the implementer trims the PR body to the completed part. In the supplier repository (anwisa itself) no child is filed: list the unmet criteria in the \`Risks and what is left\` section of the PR body under the heading \`Unmet criteria for the owner\`, for the owner to decide.
 - \`close-pr\`: close the PR with the reason; either return the original issue to \`$ACTIVE\` for a fresh attempt or leave it out of the queue with the reason.
 - \`wait #N\`: add a native blocked-by relation from the original issue to open issue #N, then return the original issue to \`$ACTIVE\`.
 @HOOK_PROMPT_TRIAGE@
@@ -222,6 +234,39 @@ Post the decision on the original issue and PR. End each comment with exactly on
 $marker
 EOF
 )"
+    if [ -z "$decision_n" ] && [ -n "$supplier_install" ]; then
+      # The supplier accepts no automatically filed issues (ADR-014): the same request is a
+      # comment on the PR, and the original issue leaves the queue until the owner decides.
+      # A retry finds the request of this round by its marker line: newer than the last decision
+      # and than the latest rejection, so a later rejected round asks again.
+      note="This repository accepts no automatically filed issues (ADR-014), so no decision issue is opened: this request is posted on the PR, the owner decides here, and the original issue stays out of the queue until then. The steps below about the decision issue and \`.sortie/status\` do not apply. End the decision comment with the \`decide-decision:\` line described below, so later review rounds count from it. For \`split\` no child issue is filed: the unmet criteria go into the \`Risks and what is left\` section of this PR body under the heading \`Unmet criteria for the owner\`."
+      request="$(printf '%s\n\n%s' "$note" "$body")"
+      if ! raw_pr_comments="$(gh api --paginate --slurp "repos/$REPO/issues/$pr/comments?per_page=100")"; then
+        echo "reaction-triage: failed to read comments of PR #$pr" >&2; exit 1
+      fi
+      last_reject="$(printf '%s\n' "$reviews" | jq -r "$verdicts"' [.[][] | select(rejects) | .submitted_at // ""] | max // ""')"
+      # Only a request by a trusted account or an App counts: a stranger's marker line cannot suppress it.
+      requested="$(printf '%s\n' "$raw_pr_comments" | jq -r --argjson trusted "$TRUSTED" --arg marker "$marker" \
+        --arg since "$since" --arg after "$last_reject" \
+        '($trusted | map(ascii_downcase)) as $ok
+        | [.[][] | select(.user.type == "Bot" or ((.user.login // "" | ascii_downcase) as $a | any($ok[]; . == $a)))
+          | select((.body // "") | split("\n") | any(. == $marker))
+          | select((.created_at // "") > $since and (.created_at // "") > $after)] | length')"
+      if [ "$requested" = 0 ]; then
+        gh pr comment "$pr" --repo "$REPO" --body "$request" > /dev/null
+      fi
+      # As below: remove only the labels the issue has now.
+      info="$(gh issue view "$n" --repo "$REPO" --json state,labels --jq '[.state] + [.labels[].name] | join("\n")')"
+      state="$(printf '%s\n' "$info" | head -1)"
+      labels="$(printf '%s\n' "$info" | tail -n +2)"
+      [ "$state" = OPEN ] || answer handled "issue is $state; decision requested on PR #$pr"
+      set --
+      for label in "$ACTIVE" "$ACTIVE_ALT" "$STAGE" "$HANDOFF" "$HANDOFF_ALT"; do
+        if has "$label"; then set -- "$@" --remove-label "$label"; fi
+      done
+      if [ "$#" -gt 0 ]; then gh issue edit "$n" --repo "$REPO" "$@" > /dev/null; fi
+      answer handled "decision requested on PR #$pr for the owner after $rounds rejected rounds; the supplier gets no decision issue"
+    fi
     if [ -z "$decision_n" ]; then
       # Create without either dispatch label. A retry can find this unpublished issue by marker.
       source="$(gh api "repos/$REPO/issues/$n")" || exit 1

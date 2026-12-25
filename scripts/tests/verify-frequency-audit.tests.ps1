@@ -195,7 +195,8 @@ Test-Case 'a refused issue creation fails the run and posts nothing' ($refused.E
 $readOnly = Invoke-MadeUpAudit -Issues @() -NoPost
 Test-Case 'a run without -PostComment opens no issue' ($readOnly.Exit -eq 0 -and $readOnly.Creates.Count -eq 0 -and $script:posted.Count -eq 0) $readOnly.Text
 
-# The supplier repository accepts no automatically filed issues or issue comments (ADR-014).
+# The supplier repository accepts no automatically filed issues or automated report comments on
+# issues (ADR-014).
 $script:ghCalls = [System.Collections.Generic.List[object]]::new()
 $script:apiPaths = [System.Collections.Generic.List[string]]::new()
 $script:posted = [System.Collections.Generic.List[object]]::new()
@@ -203,7 +204,7 @@ $supplierOutput = Invoke-VerifyFrequencyAuditMain -Repo (Get-AnwisaSupplierRepo)
     -ApiReader { param($Path, $Jq, $Paginate) $script:apiPaths.Add($Path); return @() } `
     -Commenter { param($Repo, $Number, $Body) $script:posted.Add($Number) } 6>&1
 $supplierText = @($supplierOutput) -join "`n"
-Test-Case 'the supplier repository refuses -PostComment before any API call' (@($supplierOutput)[-1] -eq 2 -and $script:apiPaths.Count -eq 0 -and $script:ghCalls.Count -eq 0 -and $script:posted.Count -eq 0 -and $supplierText -match 'accepts no automatically filed issues or issue comments \(ADR-014\)') $supplierText
+Test-Case 'the supplier repository refuses -PostComment before any API call' (@($supplierOutput)[-1] -eq 2 -and $script:apiPaths.Count -eq 0 -and $script:ghCalls.Count -eq 0 -and $script:posted.Count -eq 0 -and $supplierText -match 'accepts no automatically filed issues or automated report comments on issues \(ADR-014\)') $supplierText
 
 $weekly = [System.IO.File]::ReadAllText((Join-Path $script:RepoRoot '.github/workflows/verify-frequency-audit-weekly.yml'))
 $weeklyCode = (($weekly -split "`r`n|`n") | Where-Object { $_.TrimStart() -notmatch '^#' }) -join "`n"

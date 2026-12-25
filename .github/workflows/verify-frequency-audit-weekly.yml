@@ -1,8 +1,8 @@
 name: verify-frequency-audit-weekly
 
 # The weekly per-check cost/catch audit (scripts/verify-frequency-audit.ps1). This repository
-# accepts no automatically filed issues or issue comments (ADR-014), so the report goes to the run
-# log and the job summary, not to an audit issue. Issues are only read: the local verify journal
+# accepts no automatically filed issues or automated report comments on issues (ADR-014), so
+# the report goes to the run log and the job summary, not to an audit issue. Issues are only read: the local verify journal
 # is found by label and title.
 
 on:

@@ -2,9 +2,9 @@
 # the only writes are, with -PostComment, the report comment on the audit issue and that issue
 # itself when the repository has none yet. Both issues the audit uses carry the label `journal`
 # and are found by exact title, so the script names no issue number of any repository.
-# The supplier repository accepts no automatically filed issues or issue comments (ADR-014):
-# -PostComment is refused for it before any API call, and its weekly workflow writes the report
-# to the job summary with -OutFile instead.
+# The supplier repository accepts no automatically filed issues or automated report comments on
+# issues (ADR-014): -PostComment is refused for it before any API call, and its weekly workflow
+# writes the report to the job summary with -OutFile instead.
 [CmdletBinding()]
 param(
     [string]$Repo,

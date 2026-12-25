@@ -18,9 +18,10 @@
 # PM triage session in its same pass instead of the hourly round. Allowed reasons are the canon
 # list in docs/roles/pm.md ("Triage of agent-filed tasks").
 #
-# The supplier repository (lib/supplier-repo.ps1) accepts no automatically filed issues or issue
-# comments (ADR-014): New-IntakeIssue refuses it before any GitHub call. A consumer's own
-# repository is filed as before.
+# The supplier repository (lib/supplier-repo.ps1) accepts no automatically filed issues or
+# automated report comments on issues (ADR-014): New-IntakeIssue refuses it before any GitHub
+# call, the repeat comment on an open finding included. A consumer's own repository is filed as
+# before.
 #
 # Requires lib/gh.ps1 (Invoke-Gh) to be dot-sourced by the caller.
 

@@ -12,9 +12,9 @@
 # What it does (explicit call, or -Sync when the PR / a closing issue already carries
 # `priority:expedite` or `conveyor-blocker`; never `wave:0`):
 #   1. puts `priority:expedite` on the issue(s) and the open PR(s) and records the reason in a
-#      comment on each (a -Sync call comments only when it added a label). The supplier
-#      repository accepts no automatically filed issues or issue comments (ADR-014): there the
-#      reason and the preempt log go to the run log and the job summary, and only labels change;
+#      comment on each (a -Sync call comments only when it added a label). In the supplier
+#      repository (ADR-014) these comments are suppressed: the reason and the preempt log go to
+#      the run log and the job summary, and only labels change;
 #   2. starts the PR's required `verify` job on the reserved runner (label `expedite`,
 #      registered with the scripts/vps/ runbook) through verify.yml's workflow_dispatch. A plain
 #      `gh run rerun` would not do: a rerun replays the ORIGINAL event payload, so the labels

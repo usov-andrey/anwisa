@@ -19,9 +19,9 @@
 # red daily that silently opened nothing is the exact gap it closes.
 #
 # Consumer repositories call it for their own repository (scripts/onboard/game-main-red.steps.yml).
-# The supplier repository accepts no automatically filed issues or issue comments (ADR-014): for it
-# this script refuses before any GitHub write, and the supplier's own workflows print the failed
-# items with scripts/verify-findings-report.ps1 instead.
+# The supplier repository accepts no automatically filed issues or automated report comments on
+# issues (ADR-014): for it this script refuses before any GitHub write, and the supplier's own
+# workflows print the failed items with scripts/verify-findings-report.ps1 instead.
 #
 #   pwsh scripts/daily-red-to-issue.ps1 -LogPath verify-daily.log -RunUrl <url> [-Repo o/r] [-HeadSha <sha>]
 #   pwsh scripts/daily-red-to-issue.ps1 -LogDir <dir> -RunUrl <url>

@@ -98,7 +98,7 @@ with (b / 'calls.jsonl').open('a') as f:
     f.write(json.dumps(entry) + '\\n')
 op = a[:2]
 if op == ['repo', 'view']:
-    print('other/repo' if os.environ.get('FIXTURE_MODE') == 'foreign' else 'fixture/project')
+    print(os.environ.get('FIXTURE_REPO') or ('other/repo' if os.environ.get('FIXTURE_MODE') == 'foreign' else 'fixture/project'))
 elif op == ['issue', 'create']:
     print('https://github.com/fixture/project/issues/7')
 elif op == ['pr', 'list']:
@@ -332,6 +332,22 @@ else:
     def test_red_verification_never_creates_or_queues_issue(self):
         result = self.invoke('red-tests')
         self.assertNotEqual(result.returncode, 0)
+        self.assertEqual([c['args'][:2] for c in self.calls()], [['repo', 'view']])
+        self.assertFalse((self.repo / '.sortie/interactive-submit.json').exists())
+
+    def test_supplier_repository_is_refused_before_verification_and_any_write(self):
+        # ADR-014: nothing automated opens an issue in the supplier that this source's manifest
+        # names. The checkout's own manifest names it too, so only that refusal stops the call,
+        # and it comes before test-changed (red here) and before any GitHub write.
+        supplier = json.loads((ROOT / '.anwisa/factory.json').read_text())['anwisaRepo']
+        (self.repo / '.anwisa/factory.json').write_text(json.dumps({'anwisaRepo': supplier}))
+        self.git('commit', '-am', 'supplier manifest')
+        self.sha = self.git('rev-parse', 'HEAD').strip()
+        result = self.invoke('red-tests', FIXTURE_REPO=supplier)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('interactive-submit: refused', result.stderr)
+        self.assertIn('ADR-014', result.stderr)
+        self.assertNotIn('test-changed failed', result.stderr)
         self.assertEqual([c['args'][:2] for c in self.calls()], [['repo', 'view']])
         self.assertFalse((self.repo / '.sortie/interactive-submit.json').exists())
 

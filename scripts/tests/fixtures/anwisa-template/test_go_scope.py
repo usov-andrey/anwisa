@@ -236,7 +236,7 @@ printf '%s\n' "$FIXTURE_BASE"
                 self.assertEqual([call[:len(want)] for call, want in zip(
                     [c for c in calls if c[0] == 'test'], expected)], expected)
                 self.assertEqual(len([c for c in calls if c[0] == 'test']), len(expected))
-                self.assertEqual(calls[-1], ['make', 'build', 'VERSION=1.27.0-mac24', 'BIN=bin/sortie'])
+                self.assertEqual(calls[-1], ['make', 'build', 'VERSION=1.27.0-mac25', 'BIN=bin/sortie'])
 
     def test_build_go_tests_get_no_caller_credentials(self):
         # With sortie-token-file.patch the GitHub client under test sends the token from

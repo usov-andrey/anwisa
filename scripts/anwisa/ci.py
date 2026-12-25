@@ -18,11 +18,11 @@ TEMPLATE = ROOT / 'scripts/anwisa/mac'
 EXAMPLE = ROOT / 'examples/consumer'
 COMMIT = '6e397dc85b75f2919e88cc4546089da0b540a3dc'
 TAG = 'v1.27.0'
-VERSION = '1.27.0-mac24'
+VERSION = '1.27.0-mac25'
 PATCHES = ('latest-check-run', 'codex-maxline', 'priority-labels', 'setup-defer',
            'claude-resume-usage', 'review-ci-hold', 'session-budget', 'trusted-authors', 'token-file',
            'handoff-aliases', 'retry-priority', 'admission', 'merge-terminal', 'blocker-resume', 'credential-probe', 'setup-slots',
-           'dispatch-reserve')
+           'dispatch-reserve', 'merge-handoff')
 # Only these paths change Sortie's Go code or how it is tested: the patches, Go test fixtures,
 # this builder (pinned tag, commit and test list) and the workflow (Go version, upstream clone).
 GO_PATHS = ('scripts/anwisa/mac/sortie-*.patch', '*.go', 'scripts/anwisa/ci.py',
@@ -137,7 +137,7 @@ def build(source, output, go_tests=True):
         go_test('GitHub adapter', output, './internal/scm/github')
         go_test('worker, exit handler and retry', output, './internal/orchestrator', '-run',
                 'TestSetupDeferral|TestWorkspacePreparationBudget|TestCredentialStartBudget|TestReviewDeferr|TestHandleWorkerExit|TestHandleRetryTimer|'
-                'TestUntrustedAuthors|TestTrustedAuthors|TestRetryPriority|TestAdmission|TestMergeCompletionClosed|TestNativeBlockerResume|TestCredentialProbe_|TestSetupSlots|TestDispatchReserve')
+                'TestUntrustedAuthors|TestTrustedAuthors|TestRetryPriority|TestAdmission|TestMergeCompletionClosed|TestNativeBlockerResume|TestCredentialProbe_|TestSetupSlots|TestDispatchReserve|TestAutoMergeHandoff')
         go_test('WIP command', output, './cmd/sortie', '-run', 'TestAdmission')
         go_test('workspace hooks', output, './internal/workspace', '-run', 'TestPrepare|TestHookEnv')
         go_test('agent accounting', output, './internal/agent/claude', './internal/agent/agentcore')

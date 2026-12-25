@@ -1,4 +1,6 @@
 """Use the same CLI as a maintainer; real git and renders, simulated GitHub and binary."""
+from datetime import datetime, timedelta, timezone
+import http.server
 import json
 from pathlib import Path
 import re
@@ -6,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 from rehearse import github_fixture
@@ -28,6 +31,25 @@ elif sys.argv[1:4] == ['validate', '--format', 'json']:
     print(json.dumps({'valid': True}))
 else: sys.exit(1)
 '''
+
+
+class Installations(http.server.BaseHTTPRequestHandler):
+    """Installation tokens for the Apps that reach the repository; GitHub's 422 for the others."""
+    def do_POST(self):
+        asked = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        reached = self.path.split('/')[3] in self.server.reach
+        expires = datetime.now(timezone.utc) + timedelta(minutes=50)
+        answer = {'token': 'fixture-installation-token', 'expires_at': expires.isoformat(),
+                  'permissions': asked['permissions'],
+                  'repositories': [{'full_name': 'example-org/' + name} for name in asked['repositories']]}
+        data = json.dumps(answer if reached else {'message': 'not accessible to the parent installation'}).encode()
+        self.send_response(201 if reached else 422)
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):
+        pass
 
 
 class Onboard(unittest.TestCase):
@@ -156,6 +178,58 @@ class Onboard(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn('needs write access', result.stderr)
                 self.assertFalse(self.destination.exists(), result.stdout + result.stderr)
+
+    def test_reviewer_app_replaces_the_collaborator_check_with_its_own_access(self):
+        github = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Installations)
+        self.addCleanup(github.server_close)
+        self.addCleanup(github.shutdown)
+        threading.Thread(target=github.serve_forever, daemon=True).start()
+        self.env['ANWISA_APP_API_URL'] = f'http://127.0.0.1:{github.server_address[1]}'
+        # An App is no collaborator: the account check would refuse it.
+        self.env.update(ONBOARD_PERMISSION='none')
+        key = self.work / 'app.key'
+        subprocess.run(['openssl', 'genrsa', '-out', str(key), '2048'], check=True, capture_output=True)
+        for number, (name, role) in enumerate([('app', 'implementer'), ('reviewer_app', 'reviewer')], 1):
+            self.inputs[name] = {'slug': 'example-' + role, 'app_id': number, 'installation_id': number,
+                                 'bot_user_id': number, 'key_path': str(key), 'repository': 'example-org/example-app'}
+        del self.inputs['reviewer_login']
+        self.inputs['trusted_authors'] = ['example-owner']
+        # A pinned older template has neither check: its app-token.py refuses, its reviewer-app.py does nothing.
+        older = self.work / 'older'
+        self.git('clone', self.supplier, older)
+        mac = older / 'scripts/anwisa/mac'
+        token_script = (mac / 'app-token.py').read_text()
+        self.assertIn("command == 'check'", token_script)
+        (mac / 'app-token.py').write_text(token_script.replace("command == 'check'", "command == 'absent'"))
+        reviewer_script = (mac / 'reviewer-app.py').read_text()
+        (mac / 'reviewer-app.py').write_text(reviewer_script.partition("if __name__ == '__main__':")[0])
+        self.git('-C', older, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                 'commit', '-am', 'Older template')
+        older_pin = self.git('-C', older, 'rev-parse', 'HEAD').stdout.strip()
+        current = (self.supplier, self.pin)
+        for (self.supplier, pin), reach, refused in [
+                (current, ('1',), 'reviewer-app.json'), (current, ('2',), 'app.json'),
+                ((older, older_pin), ('1',), 'reviewer-app.json'), ((older, older_pin), ('1', '2'), None),
+                (current, ('1', '2'), None)]:
+            with self.subTest(reach=reach, pin=pin):
+                self.inputs['anwisa_pin'] = pin
+                self.destination = self.work / f'install-{pin[:7]}'
+                self.inputs['directory'] = str(self.destination)
+                github.reach = reach
+                result = self.onboard()
+                self.assertNotIn('fixture-installation-token', result.stdout + result.stderr)
+                if refused:
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn(f'The GitHub App in {refused} cannot reach', result.stderr)
+                    self.assertFalse(self.destination.exists())
+                    continue
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                receipt = json.loads((self.destination / 'render-inputs.json').read_text())
+                self.assertEqual(receipt['reviewer_login'], 'example-reviewer[bot]')
+                self.assertEqual(receipt['trusted_authors'],
+                                 ['example-owner', 'example-reviewer[bot]', 'example-implementer[bot]'])
+                for left in ('.app-token', '.reviewer-token'):
+                    self.assertFalse((self.destination / left).exists(), 'the check keeps no token')
 
     def test_existing_install_is_not_overwritten(self):
         self.destination.mkdir()

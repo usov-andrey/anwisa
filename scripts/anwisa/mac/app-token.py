@@ -4,6 +4,7 @@
 Used only when the install has app.json (rendered from --app-file). Without it, start-sortie.sh
 keeps the owner's plain `gh auth token`, as installs for outside users do.
 
+  app-token.py check CONFIG             onboarding: mint once, keep nothing; one status line
   app-token.py refresh                  watchdog: mint when under 30 minutes are left; one status line
   app-token.py exec [--sortie] -- CMD   supply an App token unless a caller provides its own
   app-token.py git-credential get       git credential helper protocol on a pipe
@@ -44,14 +45,14 @@ class MintError(Exception):
     pass
 
 
-def load_config():
+def load_config(path=CONFIG):
     try:
-        config = json.loads(CONFIG.read_text(encoding='utf-8'))
+        config = json.loads(path.read_text(encoding='utf-8'))
     except (OSError, ValueError) as error:
-        raise MintError(f'no readable app.json in {DIR} ({type(error).__name__})')
+        raise MintError(f'no readable {path.name} in {path.parent} ({type(error).__name__})')
     for key in ('slug', 'app_id', 'installation_id', 'bot_user_id', 'repository', 'key_path'):
         if not str(config.get(key) or '').strip():
-            raise MintError('app.json has no ' + key)
+            raise MintError(f'{path.name} has no {key}')
     return config
 
 
@@ -171,6 +172,18 @@ def refresh():
     return 0
 
 
+def check(path, permissions=None):
+    """Prove that the App reaches the repository with these permissions; the token is dropped."""
+    try:
+        config = load_config(Path(path))
+        mint(config, permissions)
+    except MintError as error:
+        print(f'app token: mint failed: {error}')
+        return 1
+    print(f"app token: {config['slug']}[bot] can reach {config['repository']}")
+    return 0
+
+
 def without_shims(path):
     return os.pathsep.join(part for part in path.split(os.pathsep)
                            if part and Path(part).resolve() != SHIM_DIR.resolve())
@@ -241,6 +254,8 @@ def git_credential(args):
 
 def main(argv):
     command, args = (argv[0], argv[1:]) if argv else ('', [])
+    if command == 'check' and len(args) == 1:
+        return check(args[0])
     if command == 'refresh':
         return refresh()
     if command == 'exec':

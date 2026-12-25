@@ -250,9 +250,9 @@ source "$(dirname "$0")/check.sh"
         for name in ('before', 'after'):
             if name == 'after':
                 code = builder.read_text()
-                self.assertIn('VERSION=1.27.0-mac24', code)
-                builder.write_text(code.replace('VERSION=1.27.0-mac24',
-                                                'VERSION=1.27.0-mac24-signing-proof'))
+                self.assertIn('VERSION=1.27.0-mac25', code)
+                builder.write_text(code.replace('VERSION=1.27.0-mac25',
+                                                'VERSION=1.27.0-mac25-signing-proof'))
             output = self.work / name
             command = [sys.executable, '-I', '-B', str(builder), 'build', '--output', str(output)]
             if os.environ.get('SORTIE_SOURCE_DIR'):

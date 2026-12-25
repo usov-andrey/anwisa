@@ -97,13 +97,13 @@ Runtime sources: [PowerShell profile root and startup](https://github.com/PowerS
 
 ## Repository inputs
 
-Keep installation-specific reviewer settings and protection canons in a separate
-private repository. Give the controller a local checkout and set the absolute
-directory in the install receipt as `repository_inputs`. A new CLI render accepts
+Keep installation-specific reviewer settings and protection canons in a local
+directory on the machine that runs the installs, outside this tree and outside any
+repository. Set its absolute path in the install receipt as `repository_inputs`. A new CLI render accepts
 `--repository-inputs PATH` and saves the resolved path in `render-inputs.json`.
 For an older receipt, set `ANWISA_REPOSITORY_INPUTS` to the absolute directory when
 re-rendering or updating. Installed review commands use the recorded path.
-The checkout must remain readable to the controller and reviewer.
+The directory must remain readable to the controller and reviewer.
 
 - `reviewer-repositories.json` follows the [repository list schema](../../../contracts/reviewer-repositories-v1.schema.json).
   Each key is the lowercase hex SHA-256 of the lowercase GitHub `owner/name`
@@ -111,7 +111,7 @@ The checkout must remain readable to the controller and reviewer.
   lets that target use the ordinary reviewer configuration.
 - `repo-protection-canon.<canon>.json` holds the settings for the corresponding
   list entry. The [public baseline](../../repo-protection-canon.json) shows the
-  standard policy. Set the reviewer App publisher in your private copy.
+  standard policy. Set the reviewer App publisher in your copy in that directory.
 - For a standalone audit, pass `-RepositoryInputs <absolute path> -Repo <owner/name>`
   or set `ANWISA_REPOSITORY_INPUTS` and pass `-Repo`. An entry without a `canon`
   selector uses `repo-protection-canon.json` in that directory. To audit one file
@@ -121,10 +121,10 @@ The checkout must remain readable to the controller and reviewer.
 
 The [example input directory](../../../examples/consumer/repository-inputs) uses a
 made-up repository. To migrate an install, copy its existing list entries and
-canons into the private checkout and preserve their flags and publisher bindings.
+canons into that directory and preserve their flags and publisher bindings.
 If an older canon resolved the repository via an archive field in a factory
 manifest, supply the archive repository explicitly for the audit or record it in
-the private canon. Keep credentials in their existing credential store.
+the canon in that directory. Keep credentials in their existing credential store.
 
 ## Profiles
 

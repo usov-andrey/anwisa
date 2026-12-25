@@ -177,8 +177,9 @@ class Reaction(unittest.TestCase):
         request = state['pr_comments'][0]
         self.assertTrue(request.startswith('This repository accepts no automatically filed issues (ADR-014)'), request)
         self.assertIn('Unmet criteria for the owner', request)
-        self.assertIn('Decision needed for [owner/game#42]', request)
-        self.assertEqual(request.splitlines()[-1], 'decide-pr: owner/game#7')
+        issue, pr = '42', '7'
+        self.assertIn(f'Decision needed for [owner/game#{issue}]', request)
+        self.assertEqual(request.splitlines()[-1], f'decide-pr: owner/game#{pr}')
         # A rejected round after the request asks again; the earlier request does not hide it.
         self.save(labels=[ACTIVE, STAGE, HANDOFF], reviews=state['reviews'] + [
             {'state': 'CHANGES_REQUESTED', 'body': 'verdict: CHANGES_REQUESTED\nagain', 'user': {'login': 'reviewer-login'},

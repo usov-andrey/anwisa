@@ -59,9 +59,9 @@ the same scripts for itself keeps filing into its own repository.
 **What refuses here.** Each path that would open an issue in this repository refuses before any
 GitHub call: the intake (`scripts/lib/issue-intake.ps1`, `scripts/issue-intake.ps1`), with its
 repeat comment on an open finding and every script built on it; `scripts/daily-red-to-issue.ps1`;
-`scripts/interactive-submit.ps1`; `scripts/verify-profile.ps1 -OpenIssue`; and the install's
-`queue-child.py`. The automated report comments stop too: `scripts/verify-frequency-audit.ps1
--PostComment` refuses, and `scripts/triage-apply.ps1` prints the signal of a second stale-claim
+`scripts/interactive-submit.ps1`; `-OpenIssue` of `scripts/verify-profile.ps1`; and the install's
+`queue-child.py`. The automated report comments stop too: `-PostComment` of
+`scripts/verify-frequency-audit.ps1` refuses, and `scripts/triage-apply.ps1` prints the signal of a second stale-claim
 release in its own output instead of commenting in another issue. The repository is matched as
 owner/name in any case and spelling (`github.com/owner/name`, an https or ssh URL, a trailing
 `.git`).

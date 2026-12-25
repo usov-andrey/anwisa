@@ -3,7 +3,8 @@
 .SYNOPSIS
 Create a new Sortie install from a non-secret render receipt. Never start a service.
 .DESCRIPTION
-Checks reviewer write access (or a pending write invitation), clones the target and the
+Checks reviewer write access (or a pending write invitation; for GitHub Apps in the receipt,
+that each App can mint a token for the repository), clones the target and the
 pinned Anwisa supplier, renders and validates the install, and creates its queue labels.
 AnwisaSource and RepositorySource accept git URLs or local repositories for offline rehearsal.
 #>
@@ -72,10 +73,12 @@ $scratch = $null
 try {
     foreach ($tool in @('python3', 'git', 'gh')) { Get-Command $tool -CommandType Application -ErrorAction Stop | Out-Null }
     $inputs = Get-Content -LiteralPath $InputsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    # A reviewer App names its own login; the render checks an explicit reviewer_login against it.
+    $reviewer = if ($inputs.reviewer_app) { "$($inputs.reviewer_app.slug)[bot]" } else { [string]$inputs.reviewer_login }
     if ($inputs.repo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' -or
-        $inputs.reviewer_login -notmatch '^[A-Za-z0-9_-]+$' -or
-        -not $inputs.trusted_authors -or $inputs.reviewer_login -notin $inputs.trusted_authors) {
-        throw 'Inputs need repo (owner/name), reviewer_login and trusted_authors including that reviewer.'
+        $reviewer -notmatch '^[A-Za-z0-9_-]+(\[bot\])?$' -or
+        -not $inputs.trusted_authors -or (-not $inputs.reviewer_app -and $reviewer -notin $inputs.trusted_authors)) {
+        throw 'Inputs need repo (owner/name), trusted_authors, and either reviewer_app or a reviewer_login listed in trusted_authors.'
     }
     $destination = [string]$inputs.directory
     if ($destination -notmatch '^/[A-Za-z0-9_./-]+$' -or $destination.Split('/') -contains '..') {
@@ -87,7 +90,7 @@ try {
         throw 'Install directory must be new or empty; existing installs are never overwritten.'
     }
     $binary = (Resolve-Path -LiteralPath $SortieBinary).Path
-    Assert-OnboardReviewer -Repo $inputs.repo -Reviewer $inputs.reviewer_login
+    if (-not $inputs.reviewer_app) { Assert-OnboardReviewer -Repo $inputs.repo -Reviewer $reviewer }
     $scratch = Join-Path ([IO.Path]::GetTempPath()) ('anwisa-onboard-' + [guid]::NewGuid().ToString('N'))
     [IO.Directory]::CreateDirectory($scratch) | Out-Null
     $supplier = Join-Path $scratch 'anwisa'
@@ -105,6 +108,20 @@ try {
     $render = Join-Path $scratch 'render'
     Invoke-OnboardNative python3 @('-B', (Join-Path $template 'render.py'), '--inputs',
                                    (Resolve-Path -LiteralPath $InputsFile).Path, '--output', $render)
+    # An App is not a collaborator: its access is a token it can mint for this repository.
+    # The check runs from this checkout, because a pinned older template does not have it.
+    $checks = Join-Path $PSScriptRoot 'mac'
+    foreach ($app in @(
+            @{ Config = 'app.json'; Command = @((Join-Path $checks 'app-token.py'), 'check') },
+            @{ Config = 'reviewer-app.json'; Command = @(, (Join-Path $checks 'reviewer-app.py')) })) {
+        $config = Join-Path $render $app.Config
+        if (-not (Test-Path -LiteralPath $config -PathType Leaf)) { continue }
+        $command = $app.Command + $config
+        & python3 -B @command
+        if ($LASTEXITCODE -ne 0) {
+            throw "The GitHub App in $($app.Config) cannot reach $($inputs.repo). Add the repository to that App's installation (GitHub Settings, Applications, Configure, Repository access) and retry."
+        }
+    }
     # Sign a scratch copy before creating an install; preserve the caller's input binary.
     $stagedBinary = Join-Path $scratch 'sortie'
     Copy-Item -LiteralPath $binary -Destination $stagedBinary

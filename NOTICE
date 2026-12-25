@@ -5,7 +5,7 @@ Licensed under the Apache License, Version 2.0 (see LICENSE).
 Anwisa distributes modifications to Sortie (https://github.com/sortie-ai/sortie),
 upstream v1.27.0, commit 6e397dc85b75f2919e88cc4546089da0b540a3dc.
 Sortie is licensed under the Apache License, Version 2.0. The build retains
-upstream's LICENSE and source notices. These Anwisa patches produce 1.27.0-mac24,
+upstream's LICENSE and source notices. These Anwisa patches produce 1.27.0-mac25,
 in the following application order (files under scripts/anwisa/mac/):
 
 1. sortie-latest-check-run.patch: select the latest check run so stale results do not block merging, preferring uncancelled runs even over a higher cancelled run ID.
@@ -25,6 +25,7 @@ in the following application order (files under scripts/anwisa/mac/):
 15. sortie-credential-probe.patch: cap credential probes and graceful shutdown, retry timed-out stages without a failed run, isolate local Claude probes and distinguish safeguard refusals.
 16. sortie-setup-slots.patch: keep setup holds until due, drain completed workers before slot checks, wake intake on deferral and report deferred waiters separately.
 17. sortie-dispatch-reserve.patch: hold issues before dispatch using the selected rule's token reserve and deliver a budget-hold notice.
+18. sortie-merge-handoff.patch: merge only while the issue is unclaimed and in the handoff state, so a rework head never merges before its own review.
 
 The patches and this notice describe Anwisa's changes, not an endorsement by
 Sortie's authors. Other dependencies retain their own licenses and notices.

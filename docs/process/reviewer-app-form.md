@@ -9,6 +9,9 @@ In a browser signed in as an owner of `anwisa-dev`, open the prefilled form:
 
 https://github.com/organizations/anwisa-dev/settings/apps/new?name=anwisa-reviewer&description=Independent%20Sortie%20reviewer%20for%20anwisa.&url=https%3A%2F%2Fgithub.com%2Fanwisa-dev&public=true&webhook_active=false&request_oauth_on_install=false&contents=read&pull_requests=write&checks=write&metadata=read
 
+For your own account, open https://github.com/settings/apps/new with the same query string, and
+use your account wherever this form names `anwisa-dev`.
+
 Check these values before pressing **Create GitHub App**:
 
 | Field | Value |

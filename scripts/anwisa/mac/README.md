@@ -38,6 +38,7 @@ onboarding checks the selected reviewer before creating the install.
 | `@ADDITIONAL_DIRECTORIES_JSON@` | `--additional-directory PATH` (repeatable) | Additional absolute paths for Claude Code, alongside the install's anwisa clone, `/tmp` and install directory. Receipt `additional_directories` |
 | `@RUNS_SOURCES@` | `--runs-source NAME=DIR=OWNER/REPO` (repeatable) | Other installs in this install's runs table; receipt `runs_sources` |
 | `app.json` | `--app-file` | Optional implementer GitHub App: `slug`, `app_id`, `installation_id`, `bot_user_id`, `key_path`; receipt `app` |
+| `reactions.auto_merge` in `WORKFLOW.md` | `--merge auto` or `--merge owner` | Who merges an approved green PR; receipt `merge`. `owner` leaves the reaction out: the PR waits for a person, and the issue is finished after their merge. Absent: Sortie merges |
 | `@TRUSTED_AUTHORS_JSON@` | `--trusted-author` (repeatable) | Logins whose text may reach a session; receipt `trusted_authors`. Absent: render fails; there is no built-in account |
 | `@REVIEWER_ARGUMENT@` | `--reviewer-login` | Reviewer account for installs without the reviewer App (`gh-reviewer.ps1 -ExpectedLogin`); with `--reviewer-app-file` it is the App's `<slug>[bot]`; receipt `reviewer_login`. Absent: render fails unless `reviewer_app` supplies it |
 | None (read at run time) | `--time-zone` | Runs report times: `UTC`, `+HH:MM` or an IANA name; receipt `time_zone`. Absent: the Mac's own zone |
@@ -179,7 +180,7 @@ a local data directory. A legacy receipt that selected the former built-in
 profile must supply an external profile before it can render. Save the original
 receipt alongside the previous render when preparing a rollback.
 
-## Sortie build: 1.27.0-mac24
+## Sortie build: 1.27.0-mac25
 
 The install updater builds and installs a changed build with its template. It runs the
 target checkout's `ci.py build` using `python3.12 -I -B` before the idle check; the host
@@ -208,7 +209,7 @@ The signature is what macOS permissions hold on to: see [macOS permissions](#mac
 The build and fixture tests enforce that each new patch or upstream pin also updates
 `NOTICE`, with any upstream notice appended under `## Sortie upstream NOTICE`.
 
-Upstream v1.27.0 (commit `6e397dc`) needs all 17 patches, applied in this order:
+Upstream v1.27.0 (commit `6e397dc`) needs all 18 patches, applied in this order:
 
 - `sortie-latest-check-run.patch` (mac1, mac6): count only the latest run of
   each check; an older cancelled run on the same head must not withhold merging.
@@ -343,18 +344,26 @@ Upstream v1.27.0 (commit `6e397dc`) needs all 17 patches, applied in this order:
   Zero disables the reserve. The budget-hold notice gives the rule, reserve,
   spend and ceiling and directs the operator to continue under a new issue.
 
+- `sortie-merge-handoff.patch` (mac25): `auto_merge` waits while the issue is claimed
+  or outside the handoff state. Upstream registers the merge at the first handoff and
+  keeps it through a rejected review. On a repository without branch protection the
+  rework head then has green CI, no reviewer check yet and no required review, so it
+  merged before the second review. The merge stays pending and is polled again; a
+  terminal issue keeps upstream's cleanup, and an unreadable state holds the merge.
+  Branch protection that requires `anwisa/review-required` stays the outer boundary.
+
 ```
 git clone https://github.com/sortie-ai/sortie.git
 cd sortie
 git checkout v1.27.0
-git apply <template>/sortie-latest-check-run.patch <template>/sortie-codex-maxline.patch <template>/sortie-priority-labels.patch <template>/sortie-setup-defer.patch <template>/sortie-claude-resume-usage.patch <template>/sortie-review-ci-hold.patch <template>/sortie-session-budget.patch <template>/sortie-trusted-authors.patch <template>/sortie-token-file.patch <template>/sortie-handoff-aliases.patch <template>/sortie-retry-priority.patch <template>/sortie-admission.patch <template>/sortie-merge-terminal.patch <template>/sortie-blocker-resume.patch <template>/sortie-credential-probe.patch <template>/sortie-setup-slots.patch <template>/sortie-dispatch-reserve.patch
+git apply <template>/sortie-latest-check-run.patch <template>/sortie-codex-maxline.patch <template>/sortie-priority-labels.patch <template>/sortie-setup-defer.patch <template>/sortie-claude-resume-usage.patch <template>/sortie-review-ci-hold.patch <template>/sortie-session-budget.patch <template>/sortie-trusted-authors.patch <template>/sortie-token-file.patch <template>/sortie-handoff-aliases.patch <template>/sortie-retry-priority.patch <template>/sortie-admission.patch <template>/sortie-merge-terminal.patch <template>/sortie-blocker-resume.patch <template>/sortie-credential-probe.patch <template>/sortie-setup-slots.patch <template>/sortie-dispatch-reserve.patch <template>/sortie-merge-handoff.patch
 go test ./internal/scm/github
-go test ./internal/orchestrator -run 'TestSetupDeferral|TestWorkspacePreparationBudget|TestReviewDeferr|TestHandleWorkerExit|TestHandleRetryTimer|TestUntrustedAuthors|TestTrustedAuthors|TestRetryPriority|TestAdmission|TestMergeCompletionClosed|TestNativeBlockerResume|TestCredentialProbe_|TestSetupSlots|TestDispatchReserve'
+go test ./internal/orchestrator -run 'TestSetupDeferral|TestWorkspacePreparationBudget|TestReviewDeferr|TestHandleWorkerExit|TestHandleRetryTimer|TestUntrustedAuthors|TestTrustedAuthors|TestRetryPriority|TestAdmission|TestMergeCompletionClosed|TestNativeBlockerResume|TestCredentialProbe_|TestSetupSlots|TestDispatchReserve|TestAutoMergeHandoff'
 go test ./internal/workspace -run 'TestPrepare|TestHookEnv'
 go test ./internal/agent/claude ./internal/agent/agentcore
 go test ./internal/issuekit ./internal/config
 go test ./cmd/sortie -run TestAdmission
-make build VERSION=1.27.0-mac24
+make build VERSION=1.27.0-mac25
 python3 -I -B <template>/sign-sortie.py bin/sortie
 ```
 
@@ -535,7 +544,7 @@ libraries therefore fail setup directly instead of timing out in lock retries.
 
 The job fetches v1.27.0, archives the pinned commit into scratch, applies each
 patch separately (failures name the patch), runs the Go tests above and builds
-mac24 into `bin/sortie` (make's `BIN` override). It validates the generic, profiled and example consumer renders in named groups, shellchecks
+mac25 into `bin/sortie` (make's `BIN` override). It validates the generic, profiled and example consumer renders in named groups, shellchecks
 every source `*.sh` recursively, and runs the integration contracts. `sortie-template.tests.ps1`
 uses `SORTIE_VALIDATE_BIN` and `SORTIE_SHLOCK_BIN`, with additional Go cases when
 `SORTIE_SOURCE_DIR` is set. `repository-cutover.tests.ps1` uses `SORTIE_VALIDATE_BIN`.

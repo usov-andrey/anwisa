@@ -1,0 +1,141 @@
+diff --git a/internal/orchestrator/auto_merge_handoff_test.go b/internal/orchestrator/auto_merge_handoff_test.go
+new file mode 100644
+index 0000000..45d03c2
+--- /dev/null
++++ b/internal/orchestrator/auto_merge_handoff_test.go
+@@ -0,0 +1,76 @@
++package orchestrator
++
++import (
++	"context"
++	"errors"
++	"testing"
++
++	"github.com/sortie-ai/sortie/internal/domain"
++)
++
++// A merge entry survives a rejected review. Without branch protection the
++// rework head looks ready (green CI, no review required), so only the issue's
++// own state can keep the merge waiting for the second verdict.
++func TestAutoMergeHandoff(t *testing.T) {
++	t.Parallel()
++	for _, tc := range []struct {
++		name     string
++		state    string
++		claimed  bool
++		fetchErr error
++		handoff  string
++		merge    bool
++	}{
++		{name: "rework-session-running", state: "queue", claimed: true, handoff: "handoff"},
++		{name: "rework-waits-for-review", state: "queue", handoff: "handoff"},
++		{name: "parked", state: "", handoff: "handoff"},
++		{name: "state-read-failed", state: "handoff", fetchErr: errors.New("outage"), handoff: "handoff"},
++		{name: "handed-off", state: "Handoff", handoff: "handoff", merge: true},
++		{name: "terminal-keeps-upstream-path", state: "finished", handoff: "handoff", merge: true},
++		{name: "no-handoff-state-configured", state: "queue", merge: true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++			state := stateWithAutoMergePending(t, "AM-HO", 8)
++			if tc.claimed {
++				state.Claimed["AM-HO"] = struct{}{}
++			}
++			merged := false
++			scm := &controlledSCMAdapter{
++				getMergeabilityFn: func(context.Context, int, string, string) (domain.PRMergeStatus, error) {
++					return domain.PRMergeStatus{Mergeability: domain.MergeabilityClean, HeadSHA: "rework"}, nil
++				},
++				getReviewDecisionFn: func(context.Context, int, string, string) (domain.ReviewDecision, error) {
++					return domain.ReviewDecisionNotRequired, nil
++				},
++				getCIStatusFn: func(context.Context, int, string, string) (string, error) { return "success", nil },
++				mergePRFn: func(context.Context, int, string, string, domain.MergeStrategy, string, string, string) (domain.MergeResult, error) {
++					merged = true
++					return domain.MergeResult{SHA: "merge"}, nil
++				},
++			}
++			tracker := &handoffMergeTracker{mockReconcileTracker{states: map[string]string{"AM-HO": tc.state}, fetchErr: tc.fetchErr}}
++			params := autoMergeParams(&reviewReconcileStore{}, scm, tracker)
++			params.HandoffState = tc.handoff
++			params.TerminalStates = []string{"finished"}
++
++			reconcileAutoMerge(state, params, discardLogger(), context.Background(), newAutoMergeMetricsSpy())
++			state.TrackerOpsWg.Wait()
++
++			if merged != tc.merge {
++				t.Errorf("merged = %t, want %t", merged, tc.merge)
++			}
++			pending, kept := state.PendingReactions[ReactionKey("AM-HO", ReactionKindAutoMerge)]
++			if kept == tc.merge {
++				t.Errorf("entry kept = %t, want %t", kept, !tc.merge)
++			}
++			if kept && !pending.PendingRetryAt.After(autoMergeBaseTime) {
++				t.Error("held entry has no later poll time")
++			}
++		})
++	}
++}
++
++type handoffMergeTracker struct{ mockReconcileTracker }
++
++func (*handoffMergeTracker) CommentIssue(context.Context, string, string) error { return nil }
+diff --git a/internal/orchestrator/auto_merge_reconcile.go b/internal/orchestrator/auto_merge_reconcile.go
+index f1eaa7a..bb36f1d 100644
+--- a/internal/orchestrator/auto_merge_reconcile.go
++++ b/internal/orchestrator/auto_merge_reconcile.go
+@@ -217,6 +217,16 @@ func reconcileAutoMerge(state *State, params ReconcileParams, log *slog.Logger,
+ 			continue
+ 		}
+ 
++		if held, reason := autoMergeHandoffHold(ctx, state, params, pending.IssueID); held {
++			pending.PendingRetryAt = now.Add(pollInterval)
++			state.PendingReactions[key] = pending
++			entryLog.Info("auto_merge deferred: issue is not handed off",
++				slog.String("reason", reason),
++				slog.Int("pr_number", autoMergeData.PRNumber),
++			)
++			continue
++		}
++
+ 		fingerprint := buildAutoMergeFingerprint(mergeStatus.HeadSHA, reviewDecision)
+ 
+ 		if err := params.Store.UpsertReactionFingerprint(ctx, pending.IssueID, ReactionKindAutoMerge, fingerprint); err != nil {
+@@ -274,6 +284,37 @@ func reconcileAutoMerge(state *State, params ReconcileParams, log *slog.Logger,
+ 	}
+ }
+ 
++// autoMergeHandoffHold reports whether the issue still belongs to the
++// pipeline rather than to the merge. A merge entry is registered at the
++// first handoff and outlives a rejected review: the rework head has green CI
++// and no reviewer check yet, and without branch protection the host reports
++// that no review is required. Only the handoff state says that the reviewer
++// released the current work. A terminal issue keeps upstream's cleanup path;
++// an unreadable state holds the merge until the next poll.
++func autoMergeHandoffHold(ctx context.Context, state *State, params ReconcileParams, issueID string) (bool, string) {
++	if params.HandoffState == "" || params.TrackerAdapter == nil {
++		return false, ""
++	}
++	if _, claimed := state.Claimed[issueID]; claimed {
++		return true, "issue is being worked on"
++	}
++	states, err := params.TrackerAdapter.FetchIssueStatesByIDs(ctx, []string{issueID})
++	if err != nil {
++		return true, "state read failed: " + err.Error()
++	}
++	current, known := states[issueID]
++	if !known {
++		return true, "state unknown"
++	}
++	if strings.EqualFold(current, params.HandoffState) {
++		return false, ""
++	}
++	if _, terminal := stateSet(params.TerminalStates)[strings.ToLower(current)]; terminal {
++		return false, ""
++	}
++	return true, "state is " + current
++}
++
+ // applyAutoMergeBackoff applies exponential-backoff delay and rewrites
+ // the pending entry to state.PendingReactions on a transient failure.
+ // Returns the chosen delay so the caller can populate the structured

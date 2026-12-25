@@ -446,11 +446,20 @@ def label_values(written_labels):
     return values
 
 
+def without_auto_merge(workflow):
+    """Approved PRs wait for a person; merge_completion still finishes the issue after their merge."""
+    before, start, rest = workflow.partition('\n  auto_merge:\n')
+    _, end, after = rest.partition('\n  merge_completion:\n')
+    if not start or not end or workflow.count(start) != 1:
+        raise ValueError('WORKFLOW.md has no single auto_merge reaction to leave out')
+    return before + end + after.replace('session.stopped, auto_merge.merged, budget.held', 'session.stopped, budget.held')
+
+
 def render(output, repo, directory, name, slots, agents_file=None, anwisa_pin=None,
            runs_sources=None, reviewer_login=None, time_zone=None, process_cost_repo=None,
            trusted_authors=None, app_file=None, reviewer_app_file=None, written_labels=None,
            form_checks=None, admission=None, process_milestone=None, ci_ops=None, anwisa_repo=None,
-           profile_dirs=None, additional_directories=None, repository_inputs=None, *, games=None, **retired_inputs):
+           profile_dirs=None, additional_directories=None, repository_inputs=None, merge=None, *, games=None, **retired_inputs):
     # Installed updaters from older pins call render() with the old receipt as kwargs.
     # The legacy switch identifies that format; profile-owned settings are consumed by
     # the external profile. New receipts still reject unrecognized inputs.
@@ -525,6 +534,8 @@ def render(output, repo, directory, name, slots, agents_file=None, anwisa_pin=No
     admission = dict(admission, owner_login=admission.get('owner_login', repo.split('/')[0]))
     if not isinstance(admission['owner_login'], str) or not re.fullmatch(r'[A-Za-z0-9_-]+', admission['owner_login']):
         raise ValueError('admission owner_login must be a GitHub login')
+    if merge not in (None, 'auto', 'owner'):
+        raise ValueError("merge must be 'auto' or 'owner'")
     labels = label_values(written_labels)
     form_checks = checked_form_checks(form_checks)
     settings = json.loads(Path(agents_file or TEMPLATE / 'agents.json').read_text(encoding='utf-8'))
@@ -593,6 +604,8 @@ def render(output, repo, directory, name, slots, agents_file=None, anwisa_pin=No
         if relative.name in ('render.py', 'README.md', 'agents.json', 'admission.json'):
             continue
         text = render_text(source.read_text(encoding='utf-8'), values, hooks=hooks)
+        if relative == Path('WORKFLOW.md') and merge == 'owner':
+            text = without_auto_merge(text)
         if relative == Path('focus-guard.py'):
             text = checked_focus_guard(text)
             text = checked_focus_guard_runtime(text, render_text(
@@ -654,6 +667,8 @@ def render(output, repo, directory, name, slots, agents_file=None, anwisa_pin=No
         inputs['written_labels'] = written_labels
     if form_checks is not None:
         inputs['form_checks'] = form_checks
+    if merge is not None:
+        inputs['merge'] = merge
     if anwisa_repo is not None:
         inputs['anwisa_repo'] = anwisa_repo
     (output / 'render-inputs.json').write_text(json.dumps(inputs, indent=2) + '\n', encoding='utf-8')
@@ -708,6 +723,8 @@ def main():
                         help='Label set Sortie writes (label-names.json); readers accept both. Default legacy')
     parser.add_argument('--form-check', action='append',
                         help='Check that judges only the PR form (repeatable); red only on these returns the PR without a review')
+    parser.add_argument('--merge', choices=('auto', 'owner'),
+                        help='Who merges an approved green PR: Sortie (default) or a person')
     parser.add_argument('--profile-dir', action='append', metavar='PATH',
                         help='External profile directory with ' + PROFILE_MANIFEST + ' (repeatable)')
     args = parser.parse_args()
@@ -732,7 +749,7 @@ def main():
                        process_cost_repo=args.process_cost_repo, trusted_authors=args.trusted_author,
                        app_file=args.app_file, reviewer_app_file=args.reviewer_app_file,
                        written_labels=args.written_labels, form_checks=args.form_check,
-                       process_milestone=args.process_milestone, additional_directories=args.additional_directory,
+                       process_milestone=args.process_milestone, merge=args.merge, additional_directories=args.additional_directory,
                        repository_inputs=str(Path(args.repository_inputs).resolve()) if args.repository_inputs else None,
                        profile_dirs=None if args.profile_dir is None else
                        [str(Path(value).resolve()) if value else value

@@ -144,8 +144,8 @@ body next to `rfg-implementer-model:` — same "`key: value` anywhere in the bod
 (`rfg-remediation:` below) is a rework round on the same PR, not a new task: this stamp is
 how `pr-next-action.ps1` (since deleted, tag `anwisa-2.x-final`) found the implementer session a rework round should resume
 via `SendMessage`, instead of the dispatcher launching a fresh worker with no memory of the
-PR. Missing is a finding (an unnamed implementer session forces a fresh worker even when the
-original one is still live), never a refusal.
+PR. Sortie sessions have no agent id and resume from `.sortie/progress.md`, so an empty or missing
+stamp is at most a note in the verdict: never a reason to request changes.
 
 `verdict`: `APPROVED` | `CHANGES_REQUESTED`. The verdict is bound to the head commit it
 was issued against; a push after a verdict voids it in the ordinary case. An owner decision

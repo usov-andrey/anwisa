@@ -1415,6 +1415,34 @@
       "damageClass": null,
       "durationSeconds": null,
       "reason": "Offline hand-over validation and installed command contract."
+    },
+    {
+      "file": "ci-host-diagnose.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Read-only CI host diagnostics: alias addressing, fixed command list and IPv4 masking, through an injected SSH invoker; hermetic, about two seconds, stays on the pr layer."
+    },
+    {
+      "file": "bootstrap-ci-runner-configure.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "The suite-runner bootstrap's config.sh exit-code handling, extracted from scripts/vps/bootstrap-ci-runner.sh and run under bash with fake sudo and config.sh; hermetic, a few seconds, stays on the pr layer."
+    },
+    {
+      "file": "bootstrap-ci-runner-rokit-shims.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "The suite-runner bootstrap's rokit tool wrappers, extracted from scripts/vps/bootstrap-ci-runner.sh and run under bash with fakes; reproduces the shim self-recursion a host-wide outage comes from, bounded by a timeout. Stays on the pr layer."
+    },
+    {
+      "file": "vps-script-guards.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "The CI host scripts' repository guards (a required REPO_URL, the job owner check), run under bash from each script's top down to its guard line only; hermetic, about a second, stays on the pr layer."
     }
   ]
 }

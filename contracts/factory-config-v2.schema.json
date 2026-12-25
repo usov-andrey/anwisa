@@ -172,10 +172,10 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["labels"],
-      "description": "Instead of ciHosts, for a repository whose runner inventory is private ops data kept in another, private repository (ADR-014): anwisa's own manifest, whose tree becomes public. The validator then judges the workflows against `labels` only; hosts, runners and lanes are checked in the ops repository.",
+      "description": "Instead of ciHosts, for a repository whose runner inventory is not in the repository (ADR-014): anwisa's own manifest, whose tree is public. The runner inventory of anwisa's own manifest is not in any repository; this public repository has no self-hosted runner, and its privateRunners labels apply only to a private copy. Host addresses, SSH users and ports are private, kept in each device's SSH configuration; consumers keep their own ciHosts in their own private manifests. The validator judges the workflows against `labels` only.",
       "properties": {
-        "opsRepo": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", "description": "Optional identifier of the private repository that holds the hosts and runners." },
-        "labels": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$" }, "description": "Self-hosted runner labels the workflows may name, as the ops inventory's runners carry them. Never a GitHub-hosted label (ubuntu-*, macos-*, windows-*)." }
+        "opsRepo": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", "description": "Optional: a separate private repository that holds the hosts and runners, when there is one." },
+        "labels": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$" }, "description": "Self-hosted runner labels the workflows may name, as the runners of a private copy carry them. Never a GitHub-hosted label (ubuntu-*, macos-*, windows-*)." }
       }
     },
     "ciHosts": {

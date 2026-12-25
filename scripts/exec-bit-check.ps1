@@ -28,7 +28,7 @@
 # WHAT THIS DOES NOT DO: it does not check file CONTENT (shebang, line endings - unrelated
 # failure modes with no evidence of recurring), and it does not touch the VPS shell scripts (a side
 # finding of the same investigation: those are invoked as `bash -s < file.sh` / `bash file.sh` per
-# the VPS runbook, so their mode is inert; they now live in the private ops repository).
+# the VPS runbook, scripts/vps/README.md, so their mode is inert).
 # A gate that also flagged inert files would train its own reader to stop trusting it (skill
 # dev-process 1.4's own reasoning, echoed in every sibling gate's header).
 #

@@ -34,7 +34,7 @@ v2 supersedes the v1 manifest of `scripts/onboard.ps1`. The v1 keys `targetRepo`
 | `machineResources` | scarce machine resources (id, capacity) counted like a WIP cap |
 | `evidence` | where proof artifacts live and what binds them (`commit`, `issue`, `none`) |
 | `ciHosts` | CI hosts and runners (below): `hosts` (cores, memory, `addressFile`), `runners` (name, host, repo, labels), `workflowLanes` (workflow file -> `runs-on` labels) |
-| `privateRunners` | instead of `ciHosts` when the runner inventory is private ops data in another repository (below): `labels` and optional `opsRepo` |
+| `privateRunners` | instead of `ciHosts` when the runner inventory is not in the repository (below): `labels` and optional `opsRepo` |
 | `merge` | `executor` (`github-auto` now; a gitolite executor is added later as a new value with its own code in anwisa), `method`, `deleteBranch` |
 | `shiftRules` | numbers only: `wipCap`, `tickMaxMinutes`, `staleClaimMinutes`, `queueDepthMin`, model names, `escalateModelFromRound` |
 
@@ -42,7 +42,7 @@ v2 supersedes the v1 manifest of `scripts/onboard.ps1`. The v1 keys `targetRepo`
 
 VPS and runners live in one configuration file and are checked by
 code. A consumer's `.anwisa/factory.json` is the source of truth for its layout. anwisa's own
-layout is private ops data and lives outside this tree (see `privateRunners` below).
+manifest has no runner inventory (see `privateRunners` below).
 
 * `hosts[]`: `id`, `cores`, `memoryGb`, `addressFile` (repo-relative file holding the address; the
   address is never copied into this section).
@@ -76,21 +76,26 @@ result, moving runners between hosts and the VPS1 overload are after alpha.
 
 ## Private runner inventory (`privateRunners`)
 
-ADR-014 keeps VPS addresses, SSH users and the runner inventory out of the public tree. A
-manifest whose inventory is private declares just the self-hosted labels its workflows may use.
-A private manifest may also include the optional `opsRepo` identifier.
+ADR-014 keeps host addresses, SSH users and ports out of the public tree. A manifest whose
+runner inventory is not in the repository declares just the self-hosted labels its workflows may
+use. The optional `opsRepo` names a separate private repository that holds the hosts and runners,
+when there is one.
 
 ```json
 "privateRunners": { "labels": ["gates", "verify", "verify-main", "expedite", "probe"] }
 ```
 
-anwisa's own [`.anwisa/factory.json`](../.anwisa/factory.json) uses this form. Its hosts, runners,
-heavy labels, workflow lanes, address files, VPS runbook and diagnostics are in the private ops repository (the former `ciHosts` section in its `inventory.json`). The
-validator requires self-hosted labels and, when `opsRepo` is supplied, checks that it
+anwisa's own [`.anwisa/factory.json`](../.anwisa/factory.json) uses this form. The runner
+inventory of anwisa's own manifest is not in any repository. This public repository has no
+self-hosted runner, and its `privateRunners` labels apply only to a private copy. Host addresses,
+SSH users and ports are private, kept in each device's SSH configuration. Consumers keep their own
+`ciHosts` in their own private manifests. The VPS scripts, runbook and diagnostics are in this
+tree: [`scripts/vps/README.md`](../scripts/vps/README.md) and `scripts/ci-host-diagnose.ps1`.
+
+The validator requires self-hosted labels and, when `opsRepo` is supplied, checks that it
 identifies a separate repository. With a repo root, it also checks every workflow's
 `runs-on` fallback for `self-hosted` or a declared label. `hosted-runner-check`
-reads the same labels. Host, runner and lane consistency is checked against `inventory.json` in
-the ops repository; when a runner or a lane label changes, change both.
+reads the same labels.
 
 For anwisa's own file, `requiredChecks` lists the check ids run by the `pr-gates` workflow jobs
 (`scripts/gates.json`, tier `pr-gates-job`); `scripts/tests/factory-config-check.tests.ps1`

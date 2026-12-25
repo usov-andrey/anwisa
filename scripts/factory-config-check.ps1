@@ -20,8 +20,8 @@
 #          list is left undeclared.
 #        - every ownedWorkflows entry is a generated workflow (scripts/onboard/generated-workflows.json)
 #          and, with a repo root, exists;
-#        - privateRunners, the form of a manifest whose runner inventory lives in a
-#          private ops repository: opsRepo is not the repository itself, and with a repo root every
+#        - privateRunners, the form of a manifest whose runner inventory is not in the
+#          repository: opsRepo is not the repository itself, and with a repo root every
 #          workflow's runs-on names `self-hosted` or one of its labels (no GitHub-hosted runner).
 #   Warnings (exit stays 0): empty requiredChecks; a requiredChecks id that no pathRule mentions
 #   (it then runs only through the fallback "no rule matched -> run everything").
@@ -194,9 +194,9 @@ function Test-FactoryConfigCiHosts {
     return @($errs)
 }
 
-# Checks of the privateRunners section: the manifest's runner inventory is private
-# ops data in another repository (ADR-014), so only the workflows can be judged here, against the
-# declared labels. Hosts, runners and lanes are checked in the ops repository.
+# Checks of the privateRunners section: the manifest's runner inventory is not in the repository
+# (ADR-014; anwisa's own manifest has none, and its labels apply only to a private copy), so only
+# the workflows can be judged here, against the declared labels.
 function Test-FactoryConfigPrivateRunners {
     param($Config, [string]$RepoRoot)
     $errs = [System.Collections.Generic.List[string]]::new()

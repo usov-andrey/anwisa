@@ -22,7 +22,8 @@ Outside issues and pull requests are not accepted; see [CONTRIBUTING.md](CONTRIB
 - A [reviewer GitHub App](scripts/anwisa/mac/README.md#reviewer-app), or a separate
   reviewer account with write access as an alternative. The reviewer and maintainer
   logins go in the inputs.
-- Codex and Claude Code CLIs, authenticated on your Mac, before starting agent sessions.
+- The CLIs of the agents you select, authenticated on your Mac, before starting agent sessions:
+  Claude Code and Codex by default, or [Claude Code alone](docs/process/first-run.md#use-one-subscription).
   Review [agent settings](scripts/anwisa/mac/agents.json), model availability and local
   permissions for your accounts. No model API key is required by Anwisa.
 - Network access to fetch Sortie and Go dependencies. The build pins upstream `v1.27.0`
@@ -91,6 +92,11 @@ repository, builds the real patched Sortie and validates both preview and instal
 The same rehearsal runs locally with `SORTIE_README_SMOKE=1` through
 `scripts/tests/run-tests.ps1`. Only GitHub permission and label calls are simulated in the
 rehearsal; git clones, rendering, patching, Go tests, build and validation are real.
+
+### First tasks
+
+[First run](docs/process/first-run.md) scans the connected repository, proposes three to seven
+improvements with evidence, and queues the ones you agree to.
 
 ## Design and operation
 

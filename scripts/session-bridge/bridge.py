@@ -50,7 +50,6 @@ WIRE = re.compile(r'^\S+ (task|ask|info|reply) ([0-9a-f]{8}) ([a-z0-9-]+)/([0-9a
                   + ARROW + r' ([a-z0-9-]+)/([0-9a-f]{4,})(?: re ([0-9a-f]{8}))?$')
 SECRET = re.compile(r'gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{30,}|sk-[A-Za-z0-9_-]{24,}|xox[abprs]-\S{10,}'
                     r'|\b\d{8,12}:[A-Za-z0-9_-]{30,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY')
-SOURCE = 'https://raw.githubusercontent.com/usov-andrey/anwisa/main/scripts/session-bridge/bridge.py'
 log = logging.getLogger('bridge')
 
 
@@ -1345,7 +1344,7 @@ def main(argv=None):
         (('--machine',), {'required': True, 'help': 'its short name, for example win'}),
         (('--mac',), {'action': 'store_true', 'help': 'the new machine runs macOS or Linux, not Windows'}),
         (('--texts',), {'help': 'JSON file with the texts in your language'}),
-        (('--source',), {'default': SOURCE, 'help': 'address of the bridge.py to install there'}))
+        (('--source',), {'required': True, 'help': 'https address of the raw bridge.py to install there'}))
     for name, text in (('upgrade', 'install this version over the old one'), ('uninstall', 'remove hooks and service'),
                        ('run', 'the background process'), ('hook', 'the Claude Code hook')):
         add(name, text)

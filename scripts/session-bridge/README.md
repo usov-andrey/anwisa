@@ -47,8 +47,11 @@ with a bounded task. `--texts FILE` replaces the texts (`TEXT` in `bridge.py`) w
 On a connected machine:
 
 ```sh
-python3 ~/.session-bridge/bridge.py invite --machine win
+python3 ~/.session-bridge/bridge.py invite --machine win --source RAW_URL
 ```
+
+`RAW_URL` is the raw https address of `bridge.py` in the repository that ships it: push the version you want
+to install before you send the invitation.
 
 The owner gets a button that creates the second bot, and then one command to paste on the new machine
 (`--mac` for macOS or Linux). Each machine has its own bot because Telegram gives every update to one

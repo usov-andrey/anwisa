@@ -411,7 +411,8 @@ class Install(Case):
         (self.mac.home / 'config.json').write_text(json.dumps(self.mac.conf), encoding='utf-8')
         self.telegram.silent.add(WIN)
         self.mac.start()
-        self.assertIn(f'https://t.me/newbot/bot{MAC}/factory_win_', self.mac.cli(None, 'invite', '--machine', 'win'))
+        self.assertIn(f'https://t.me/newbot/bot{MAC}/factory_win_', self.mac.cli(None, 'invite', '--machine', 'win',
+                                                                                       '--source', 'https://example.test/bridge.py'))
         with self.telegram.lock:
             for person, bot in ((STRANGER, ROGUE), (OWNER, WIN)):
                 self.telegram.update('token-mac', managed_bot={'user': {'id': person},
@@ -419,7 +420,7 @@ class Install(Case):
         line = until(lambda: next((text.split('<pre>')[1].split('</pre>')[0] for text in self.texts(OWNER)
                                    if '<pre>' in text), None))
         home = Path(self.root.name) / 'new-win'
-        child = subprocess.Popen([sys.executable, str(BRIDGE), *line.split('b.py ')[1].split(), '--api', self.telegram.base,
+        child = subprocess.Popen([sys.executable, str(BRIDGE), *line.split(';python b.py ')[1].split(), '--api', self.telegram.base,
                                   '--files-only'], env={**self.win.env(), 'SESSION_BRIDGE_HOME': str(home)}, stdout=subprocess.PIPE)
         for printed in iter(child.stdout.readline, b''):
             if b'?start' in printed:

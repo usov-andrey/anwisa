@@ -23,6 +23,27 @@ C = 'cccccccc-0000-4000-8000-00000000ccc3'
 X = '01a2abea-020c-7623-abe6-5958d041ddd4'
 
 
+# What npm writes for a program on Windows; only its fallback program differs.
+NPM = '''@ECHO off
+GOTO start
+:find_dp0
+SET dp0=%~dp0
+EXIT /b
+:start
+SETLOCAL
+CALL :find_dp0
+
+IF EXIST "%dp0%\\node.exe" (
+  SET "_prog=%dp0%\\node.exe"
+) ELSE (
+  SET "_prog={program}"
+  SET PATHEXT=%PATHEXT:;.JS;=;%
+)
+
+endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\{script}" %*
+'''
+
+
 def load():
     spec = importlib.util.spec_from_file_location('bridge', BRIDGE)
     module = importlib.util.module_from_spec(spec)
@@ -52,8 +73,8 @@ class Machine:
         script = self.home / f'{name}.py'
         script.write_text(f'import json, pathlib, sys\nhere = pathlib.Path(__file__).parent\n{code}\n')
         if os.name == 'nt':
-            path = self.home / f'{name}.bat'
-            path.write_text(f'@"{sys.executable}" -X utf8 "{script}" %*\n')
+            path = self.home / f'{name}.cmd'
+            path.write_text(NPM.format(program=sys.executable, script=script.name))
         else:
             path = self.home / name
             path.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
@@ -225,6 +246,28 @@ class Sessions(Case):
         until(lambda: (self.mac.home / 'opened.log').exists())
         self.assertEqual((self.mac.home / 'opened.log').read_text().strip(), f'codex://threads/wake/{X}')
 
+    def test_codex_text_is_not_read_by_a_shell(self):
+        self.start()
+        self.mac.cli(X, 'who', host='codex')
+        self.mac.cli(X, 'tell', 'ready', host='codex')
+        text = 'first line\nsay "hi" & echo injected> injected.txt & rem %PATH% ^ | <x>\nlast \u0444 line'
+        self.mac.cli(A, 'send', X, '--text-file', '-', stdin=text)
+        log = self.mac.home / 'codex.log'
+        call = json.loads(until(lambda: log.exists() and log.read_text(encoding='utf-8')))
+        self.assertEqual(len(call), 5)
+        self.assertIn(text, call[4])
+
+    def test_program_behind_a_command_file(self):
+        bridge, root = load(), Path(self.root.name)
+        path = root / 'tool.cmd'
+        path.write_text(NPM.format(program='no-such-program', script='bin\\tool.js'))
+        self.assertIsNone(bridge.program(str(path)))
+        (root / 'node.exe').touch()
+        self.assertEqual([Path(word) for word in bridge.program(str(path))], [root / 'node.exe', root / 'bin/tool.js'])
+        path.write_text('@call other.cmd %*\n')
+        self.assertIsNone(bridge.program(str(path)))
+        self.assertEqual(bridge.program('/bin/tool'), ['/bin/tool'])
+
     def test_refusals(self):
         secret = 'ghp_' + 'a' * 36
         self.assertIn('Nothing was sent', self.mac.cli(A, 'send', 'level', f'use {secret}', ok=False))
@@ -292,6 +335,15 @@ class Owner(Case):
         path = Path(text.split('[Attached file: ')[1].split(']')[0])
         self.assertEqual(path.read_bytes(), b'screenshot')
         until(lambda: message.get('caption', '').startswith('\u2753') and '\u2713 Darker' in message['caption'])
+
+    def test_round_video_arrives_as_a_video(self):
+        self.start()
+        hook, message = self.listen(self.mac, A), self.question()
+        self.telegram.files['round'] = b'round video'
+        self.telegram.person(OWNER, bot=MAC, reply_to_message=message,
+                             video_note={'file_id': 'round', 'length': 240, 'duration': 3})
+        path = Path(self.woken(hook).split('[Attached file: ')[1].split(']')[0])
+        self.assertEqual((path.suffix, path.read_bytes()), ('.mp4', b'round video'))
 
     def test_plain_text_goes_to_the_last_writer(self):
         self.mac.start()

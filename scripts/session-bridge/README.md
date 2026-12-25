@@ -5,8 +5,7 @@ It works for Claude Code and Codex on macOS and Windows. It is an optional accel
 ([ARCHITECTURE](../../ARCHITECTURE.md) section 3 D): tasks, decisions and results still live in
 the tracker and in pull requests, and losing the bridge loses no project state.
 
-The Windows part has not been run on Windows yet. The end-to-end tests can run there first; they use a
-fake Telegram and need no bot:
+The end-to-end tests run on Windows and macOS. They use a fake Telegram and need no bot:
 `python -B scripts/tests/fixtures/session-bridge/test_bridge.py`.
 
 ```text
@@ -68,7 +67,8 @@ replaces the installed copy. `uninstall` removes the hooks and the background pr
 
 An open Claude Code session starts to listen when its next turn ends. Codex needs no hook: the
 bridge uses `codex queue` and the desktop app's wake address. A Codex sandbox must be allowed to
-write to `~/.session-bridge`.
+write to `~/.session-bridge`. On Windows the bridge starts the program behind npm's `codex.cmd`, never
+the `.cmd` file itself: `cmd.exe` would read the text of a message as commands.
 
 ## Commands for a session
 

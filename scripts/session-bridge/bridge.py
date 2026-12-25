@@ -50,6 +50,7 @@ WIRE = re.compile(r'^\S+ (task|ask|info|reply) ([0-9a-f]{8}) ([a-z0-9-]+)/([0-9a
                   + ARROW + r' ([a-z0-9-]+)/([0-9a-f]{4,})(?: re ([0-9a-f]{8}))?$')
 SECRET = re.compile(r'gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{30,}|sk-[A-Za-z0-9_-]{24,}|xox[abprs]-\S{10,}'
                     r'|\b\d{8,12}:[A-Za-z0-9_-]{30,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY')
+BATCH = ('.cmd', '.bat')
 log = logging.getLogger('bridge')
 
 
@@ -175,6 +176,30 @@ def claude_sessions(conf):
     for row in rows:
         if row.get('sessionId'):
             yield row['sessionId'], 'claude', row.get('name') or '', row.get('cwd') or '', row.get('status') or 'open'
+
+
+def program(path):
+    """The words that start a program without a shell, or None when they are not known.
+
+    npm installs a program on Windows as a .cmd file. cmd.exe would read a message in its arguments as
+    commands: it cuts the text at a line break, expands %PATH% and runs what follows a quote and "&".
+    """
+    if Path(path).suffix.lower() not in BATCH:
+        return [path]
+    try:
+        text = Path(path).read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return None
+    text = text.replace('%~dp0', '%dp0%').replace('\\', '/').replace('%dp0%', Path(path).parent.as_posix())
+    runners = re.findall(r'"_prog=([^"]+)"', text)
+    word = r'(?:"[^"]*"|[^\s"&|@]+)'
+    for line in re.findall(rf'({word}(?:[ \t]+{word})*)[ \t]+%\*[ \t]*$', text, re.M):
+        first, *rest = [quoted or bare for quoted, bare in re.findall(r'"([^"]*)"|(\S+)', line)]
+        for runner in runners if first == '%_prog%' else [first]:
+            found = runner if Path(runner).is_absolute() and Path(runner).is_file() else shutil.which(runner)
+            if found and Path(found).suffix.lower() not in BATCH and '%' not in ''.join(rest):
+                return [found, *rest]
+    return None
 
 
 def codex_sessions():
@@ -634,10 +659,12 @@ class Bridge:
 
     def attachment(self, message, text):
         item = (message.get('photo') or [None])[-1] or next(
-            (message[key] for key in ('document', 'video', 'voice', 'audio', 'animation') if message.get(key)), None)
+            (message[key] for key in ('document', 'video', 'video_note', 'voice', 'audio', 'animation')
+             if message.get(key)), None)
         if not item:
             return text
-        name = re.sub(r'[^\w.-]', '_', item.get('file_name') or ('photo.jpg' if message.get('photo') else 'file'))
+        unnamed = 'photo.jpg' if message.get('photo') else 'video.mp4' if message.get('video_note') else 'file'
+        name = re.sub(r'[^\w.-]', '_', item.get('file_name') or unnamed)
         path = HOME / 'inbox' / f"{message['message_id']}-{name[-60:]}"
         try:
             data = self.telegram.download(item['file_id'])
@@ -804,8 +831,13 @@ class Bridge:
                 continue
             mail = db.execute("SELECT * FROM mail WHERE box='in' AND state='new' AND sid=? ORDER BY created",
                               (sid,)).fetchall()
+            command = program(self.conf['codex'])
+            if not command:
+                self.last[sid] = time.time()
+                log.error('codex queue: no program found behind %s', self.conf['codex'])
+                continue
             try:
-                subprocess.run([self.conf['codex'], 'queue', '--thread', sid, '--message',
+                subprocess.run([*command, 'queue', '--thread', sid, '--message',
                                 '\n\n---\n\n'.join(render(item) for item in mail)], capture_output=True, check=True,
                                timeout=300, stdin=subprocess.DEVNULL, creationflags=0x08000000 if WINDOWS else 0)
             except (OSError, subprocess.SubprocessError) as error:

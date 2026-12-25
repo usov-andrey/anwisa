@@ -815,6 +815,13 @@
       "reason": "New file: a test of the mechanism \"a file with a failed Pester container is not counted as green\". A breakage shows up silently as a green file missing some checks, not as a red PR, so it stays on PR."
     },
     {
+      "file": "checkout-free-files.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Checkout-free consumers download the pinned files the list names; a gate script that reads an unlisted file fails there only at the next pin."
+    },
+    {
       "file": "pin-reachability-check.tests.ps1",
       "layer": "daily",
       "damageClass": "D2",

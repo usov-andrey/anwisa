@@ -36,9 +36,38 @@
     {
       "test": "gate-callers.tests.ps1",
       "reason": "Removing any script/workflow/hook call must not leave an orphan gate."
+    },
+    {
+      "test": "checkout-free-files.tests.ps1",
+      "reason": "Any gate script or library may start reading a file the checkout-free download list omits."
     }
   ],
   "links": [
+    {
+      "path": "scripts/onboard/owned-gate.py",
+      "tests": ["onboard.tests.ps1", "anwisa-update.tests.ps1"],
+      "source": "Pin generation accepts generated and checkout-free consumer-owned gate workflows."
+    },
+    {
+      "path": "scripts/onboard.ps1",
+      "tests": ["onboard.tests.ps1", "anwisa-update.tests.ps1"],
+      "source": "Pin generation for the supplier install, a consumer without gateSets and checkout-free gates."
+    },
+    {
+      "path": "scripts/migrations/*",
+      "tests": ["anwisa-update.tests.ps1"],
+      "source": "Every declared migration applies or names why it skips on a consumer without gateSets."
+    },
+    {
+      "path": "scripts/consumer-language.py",
+      "tests": ["onboard.tests.ps1", "anwisa-update.tests.ps1", "checkout-free-files.tests.ps1"],
+      "source": "The language checker ships in the tree gate's checkout-free file list."
+    },
+    {
+      "path": ".anwisa/factory.json",
+      "tests": ["pin-reachability-check.tests.ps1"],
+      "source": "The supplier manifest pin is checked for reachability from main."
+    },
     {
       "path": "scripts/ci-history-check.py",
       "tests": ["gh-reviewer-app.tests.ps1", "hosted-runner-check.tests.ps1"]

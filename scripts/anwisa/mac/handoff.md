@@ -19,8 +19,8 @@ python3 @DIR@/send-to-work.py N --repo-root "$PWD"
 ```
 
 Fix every reported error and repeat the same command. Success prints one line and then
-your follow-up: a read-only check to repeat every 6 hours until the issue's PR is merged
-into the default branch.
+your follow-up: a read-only check to repeat every 6 hours until a PR for the issue is
+merged into the default branch after the send.
 The factory chooses when to start; this command does not start a session. Sessions
 never change factory state labels. The command leaves code and PRs untouched.
 

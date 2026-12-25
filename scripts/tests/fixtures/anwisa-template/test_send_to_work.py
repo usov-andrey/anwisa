@@ -1,6 +1,8 @@
 """Exercise the rendered CLI with a made-up repository and fake GitHub responses."""
+from datetime import datetime, timezone
 import json
 import os
+import re
 import shlex
 from pathlib import Path
 import subprocess
@@ -295,19 +297,30 @@ class FollowUp(unittest.TestCase):
             with self.subTest(branch=branch):
                 self.default_branch = branch
                 subprocess.run(['git', '-C', str(self.repo), 'switch', '-q', '-C', branch], check=True)
+                before = datetime.now(timezone.utc).replace(microsecond=0)
                 result = self.run_cli()
+                after = datetime.now(timezone.utc)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 first, *rest = result.stdout.splitlines()
                 self.assertEqual(first, 'Issue #42 sent to the factory.')
                 self.assertLessEqual(len(rest), 5)
                 text = '\n'.join(rest)
+                # The send time bounds the merge that counts: a reopened issue reuses its branch,
+                # so a PR merged before this send must not end the follow-up.
+                stamps = set(re.findall(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z', text))
+                self.assertEqual(len(stamps), 1, text)
+                sent_at = stamps.pop()
+                stamp = datetime.strptime(sent_at, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
+                self.assertTrue(before <= stamp <= after, (before, sent_at, after))
                 for part in ('check issue #42 every 6 hours', f'until its change is merged into {branch}',
                              'schedule a check in 6 hours',
+                             'Check (read-only), issue first: gh issue view 42 -R example/widget --json state,stateReason && '
                              f'gh pr list -R example/widget --head feature/issue-42 --base {branch} '
                              '--state all --json number,state,mergedAt',
-                             'gh issue view 42 -R example/widget --json state,stateReason',
-                             f'Stop only when that PR list shows a PR with state MERGED: the change has reached {branch}.',
-                             'If the issue shows state CLOSED and no PR is MERGED, stop and report to the user'):
+                             f'Stop when that PR list shows a PR with state MERGED and mergedAt later than {sent_at} '
+                             f'(this send): the change has reached {branch}. A PR merged before the send does not count.',
+                             f'Also stop if the issue shows state CLOSED and no PR was merged after {sent_at}: report '
+                             'to the user that issue #42 was closed without a merge.'):
                     self.assertIn(part, text)
 
     def test_nothing_sent_prints_no_follow_up(self):

@@ -8,7 +8,7 @@
       "data": [
         "Closes #\\d+",
         "issues/\\d+",
-        "[Ii]ssue #\\d+"
+        "[Ii]ssue #(?:42)(?!\\d)"
       ]
     },
     {

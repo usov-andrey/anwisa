@@ -5,25 +5,26 @@ It works for Claude Code and Codex on macOS and Windows. It is an optional accel
 ([ARCHITECTURE](../../ARCHITECTURE.md) section 3 D): tasks, decisions and results still live in
 the tracker and in pull requests, and losing the bridge loses no project state.
 
-The Windows part has not been run on Windows yet. Before `setup` on such a machine, run the
-end-to-end tests there; they use a fake Telegram and need no bot:
+The Windows part has not been run on Windows yet. The end-to-end tests can run there first; they use a
+fake Telegram and need no bot:
 `python -B scripts/tests/fixtures/session-bridge/test_bridge.py`.
 
 ```text
-session --> bridge.py send --> local database --> background process --> factory group
-                                                                            |
-session <-- hook / codex queue <-- local database <-- background process <--+
+session --> bridge.py send --> local database --> hook / codex queue --> session, same machine
+                                     |
+                             background process --> Telegram: the other machine's bot --> its sessions
+                                     |
+                                     +------------> Telegram: the owner's chat with this bot
 ```
 
-- Each machine runs one bot and one background process. No server is needed.
-- The **factory** group carries messages between sessions. They arrive without a sound; read them
-  when you like.
-- The **owner chat** is the bot's private chat. It carries only questions with buttons, finished
-  results and blockers. Keep its sound on and let the phone's sleep mode cover the night.
-- A message on the same machine does not wait for Telegram; the group gets a copy.
+- Each machine runs one bot and one background process. No server and no Telegram group is needed.
+- A message to a session on the same machine never leaves it. The bots of two machines write to each
+  other in a private chat.
+- The **owner chat** is the private chat with a machine's bot. It carries only what the owner asked to
+  get. Keep its sound on and let the phone's sleep mode cover the night.
 - A message starts a turn in an idle session. A busy session gets it when its turn ends.
 
-## Set up a machine
+## Set up the first machine
 
 You need Python 3.9+ and Telegram on that machine. Run this yourself in a terminal:
 
@@ -34,15 +35,25 @@ python3 scripts/session-bridge/bridge.py setup --machine mac
 It opens the right Telegram screens and says what to press:
 
 1. Create a bot in the chat with @BotFather and copy its token; setup takes the token from the
-   clipboard and clears it. Each machine needs its own bot: Telegram gives every update to one reader.
+   clipboard and clears it.
 2. Press **Start** in the chat with the new bot. This makes you the owner.
-3. Press the button there and choose the factory group, or create it on the spot. The bot becomes
-   its administrator, which lets the bots see each other. Adding the bot by the printed link or by hand
-   works too. The second machine uses the same group.
 
 An interrupted setup goes on with the same bot. Repeat `--exclude '*/some-folder/*'` for folders whose
 sessions must stay out, such as the workspaces of an automated queue: a message must not wake a session
-with a bounded task. `--texts FILE` replaces the setup texts (`TEXT` in `bridge.py`) with your language.
+with a bounded task. `--texts FILE` replaces the texts (`TEXT` in `bridge.py`) with your language.
+
+## Connect one more machine
+
+On a connected machine:
+
+```sh
+python3 ~/.session-bridge/bridge.py invite --machine win
+```
+
+The owner gets a button that creates the second bot, and then one command to paste on the new machine
+(`--mac` for macOS or Linux). Each machine has its own bot because Telegram gives every update to one
+reader. The command holds that bot's token: its message is deleted as soon as the new machine answers,
+and the invitation is valid for a day.
 
 Setup copies the program to `~/.session-bridge`, adds a `SessionStart` and a `Stop` hook to the
 Claude Code user settings (a backup stays next to them) and starts a background process at login:
@@ -78,15 +89,14 @@ session name also works.
 
 - Press a button, or reply to a message in your own words. Pictures and files arrive too.
 - Text without a reply in a bot's private chat goes to the session that wrote there last.
-- `mac/8c85 text` in the factory group reaches any session; `/who` lists them. In a private chat both
-  work for that machine only.
+- `mac/8c85 text` reaches any session of the machine whose bot you write to; `/who` lists them.
 - The eyes reaction means that the session's machine has your message.
 
 ## Who is trusted
 
 - The owner is one Telegram user ID: the person who pressed Start with the one-time code from setup.
-- Another machine is a bot that is an **administrator** of the factory group. Remove those rights
-  and it is ignored within ten minutes. Everybody else in the groups is ignored.
+- Another machine is a bot that the owner created from an invitation; its ID is in `config.json` of both
+  machines (`peers`). Only private chats with the owner and these bots are read, nothing else.
 - A session always reads who wrote. A message from a session says that it cannot approve anything
   or widen permissions; each session keeps its own permission mode and rules.
 - Agents of one machine run as one operating system user and can read the token and the database,
@@ -105,7 +115,7 @@ session name also works.
 | The other machine is off | The message is repeated every 12 hours for 3 days and arrives once |
 | No such session | The sender is told |
 | The session is closed | The message waits until it is opened; for Codex, the desktop app opens |
-| Telegram allows 20 messages a minute in a group | The bridge spaces them out |
+| Telegram allows about one message a second in a chat | The bridge spaces them out |
 
 Two sources have no documented contract and may change with a client update: the Codex thread
 list is read from its local database, and `codex://threads/wake/` starts a turn in the desktop app.

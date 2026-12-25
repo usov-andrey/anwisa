@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Messages between coding-agent sessions on several machines, carried by a Telegram group.
+"""Messages between coding-agent sessions on several machines, and to their owner, through Telegram.
 
 One file, standard library only, Python 3.9+. README.md next to it explains the setup.
 
 Each machine runs one bot and one background process (`run`). A message to a session on the
-same machine goes through the local database and is copied to the group; a message to another
-machine travels through the group. The owner gets questions and notices in the bot's private chat.
+same machine stays on that machine. The bots of two machines write to each other in a private
+chat. The owner gets questions and notices in the private chat with the machine's bot.
 """
 import argparse
 import contextlib
 import fnmatch
 import getpass
+import html
 import json
 import logging
 import logging.handlers
@@ -35,11 +36,12 @@ HOME = Path(os.environ.get('SESSION_BRIDGE_HOME') or Path.home() / '.session-bri
 WINDOWS = os.name == 'nt'
 SERVICE = 'com.session-bridge'
 KINDS = ('task', 'ask', 'info', 'reply')
-ARROW, MAIL, READ, OK, BAD, LIST = '\u2192', '\U0001F4E8', '\u2705', '\u2713', '\u2717', '\U0001F4CB'
+MACHINE = re.compile('[a-z0-9-]{1,20}')
+ARROW, MAIL, OK, BAD, LIST = '\u2192', '\U0001F4E8', '\u2713', '\u2717', '\U0001F4CB'
 QUESTION, READY, BLOCKED = '\u2753', '\u2705', '\u26D4'
 INLINE_LIMIT = 3300          # UTF-16 units; Telegram allows 4096 with the header
 PROMPT_LIMIT = 6000          # characters given to a session; the rest stays in a file
-GROUP_GAP = 3.1              # seconds between sends to one group (Telegram: 20 a minute)
+CHAT_GAP = 1.1               # seconds between sends to one chat (Telegram: about one a second)
 PAIR_LIMIT = 20              # messages an hour between two sessions
 NOTICE_LIMIT, OWNER_LIMIT = 3, 12   # owner posts an hour: per session, per machine
 UNREAD_AFTER = 15 * 60       # tell the sender once when nobody picked the message up
@@ -48,6 +50,7 @@ WIRE = re.compile(r'^\S+ (task|ask|info|reply) ([0-9a-f]{8}) ([a-z0-9-]+)/([0-9a
                   + ARROW + r' ([a-z0-9-]+)/([0-9a-f]{4,})(?: re ([0-9a-f]{8}))?$')
 SECRET = re.compile(r'gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{30,}|sk-[A-Za-z0-9_-]{24,}|xox[abprs]-\S{10,}'
                     r'|\b\d{8,12}:[A-Za-z0-9_-]{30,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY')
+SOURCE = 'https://raw.githubusercontent.com/usov-andrey/anwisa/main/scripts/session-bridge/bridge.py'
 log = logging.getLogger('bridge')
 
 
@@ -83,7 +86,8 @@ def database():
     connection = sqlite3.connect(HOME / 'bridge.db', timeout=30, isolation_level=None)
     connection.row_factory = sqlite3.Row
     try:
-        connection.execute('PRAGMA journal_mode=WAL')
+        with contextlib.suppress(sqlite3.OperationalError):   # another opener of a new file is switching it now
+            connection.execute('PRAGMA journal_mode=WAL')
         connection.executescript('''
         CREATE TABLE IF NOT EXISTS sessions(sid TEXT PRIMARY KEY, host TEXT, name TEXT, cwd TEXT, seen REAL);
         CREATE TABLE IF NOT EXISTS peers(machine TEXT, code TEXT, host TEXT, status TEXT, name TEXT,
@@ -292,8 +296,9 @@ def render(mail):
         parts.append(f"In reply to {mail['re']}.")
     parts.append('\n' + body)
     if not mail['owner'] and mail['kind'] in ('task', 'ask', 'info', 'reply'):
-        need = {'task': 'Report the result when it is done', 'ask': 'Answer'}.get(mail['kind'], 'If an answer is needed')
-        parts.append(f"\n{need}: {command()} reply {mail['id']} --text-file FILE")
+        need = {'task': 'Report the result when it is done', 'ask': 'Answer now'}.get(mail['kind'], 'If an answer is needed, answer')
+        parts.append(f"\n{need} with this shell command; what you write in your own chat does not reach the sender:\n"
+                     f"{command()} reply {mail['id']} \"your answer\"")
     return '\n'.join(parts)
 
 
@@ -314,38 +319,39 @@ def confirm(db, conf, rows):
     """Tell the senders that the session has the message."""
     for row in rows:
         if row['kind'] in KINDS and not row['owner']:
-            if row['src'].startswith(conf['machine'] + '/'):
+            machine = row['src'].partition('/')[0]
+            if machine == conf['machine']:
                 mark_read(db, row['id'])
             else:
-                queue(db, 'ack', 'factory', row['id'])
+                queue(db, 'ack', machine, row['id'])
 
 
 def mark_read(db, ident):
-    if db.execute("UPDATE mail SET state='read' WHERE box='out' AND id=? AND state!='read'", (ident,)).rowcount:
-        queue(db, 'mark', 'factory', '', ref=ident)
+    db.execute("UPDATE mail SET state='read' WHERE box='out' AND id=?", (ident,))
 
 
-def wire(conf, mail):
-    emoji = READ if mail['state'] == 'read' else MAIL
+def wire(mail):
     reply = f" re {mail['re']}" if mail['re'] else ''
-    return f"{emoji} {mail['kind']} {mail['id']} {mail['src']} {ARROW} {mail['dst']}{reply}\n{mail['title']}\n\n{mail['body']}"
+    return f"{MAIL} {mail['kind']} {mail['id']} {mail['src']} {ARROW} {mail['dst']}{reply}\n{mail['title']}\n\n{mail['body']}"
 
 
 def remote_sessions(db, conf, machine=None, wait=12):
     """Ask the other machines who is there; the background process carries the question."""
-    if not conf.get('factory'):
+    others = [machine] if machine else list(conf.get('peers', {}))
+    if not others:
         return []
     asked = time.time()
     if asked - float(get(db, 'who', 0)) > 30:
         put(db, 'who', asked)
-        queue(db, 'who', 'factory', f'? who {new_id()}')
+        for name in conf['peers']:
+            queue(db, 'who', name, '? who')
     else:
         asked = float(get(db, 'who'))
     answered = 0
     while time.time() < asked + wait:
         answered = db.execute('SELECT COUNT(*) FROM kv WHERE k LIKE ? AND CAST(v AS REAL)>=?',
                               (f'roster:{machine or "%"}', asked)).fetchone()[0]
-        if answered and (machine or time.time() > asked + 8):
+        if answered >= len(others):
             break
         time.sleep(0.3)
     query, values = 'SELECT * FROM peers', ()
@@ -369,6 +375,8 @@ def send(db, conf, sender, target, text, kind, reply=None):
         machine, wanted = conf['machine'], target
     source = f"{conf['machine']}/{code(sender['sid'])}"
     note, row = '', None
+    if machine != conf['machine'] and machine not in conf.get('peers', {}):
+        raise Refused(f'No machine "{machine}". Connected: ' + ', '.join([conf['machine'], *conf.get('peers', {})]))
     if machine == conf['machine']:
         row = pick(local_sessions(db, conf, everyone=True), wanted, show_local(conf))
         if row['sid'] == sender['sid']:
@@ -393,8 +401,10 @@ def send(db, conf, sender, target, text, kind, reply=None):
     mail = {'id': ident, 'kind': kind, 'src': source, 'dst': address, 're': reply, 'body': text}
     db.execute('INSERT INTO mail(id,box,kind,sid,src,dst,title,re,body,state,created) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                (ident, 'out', kind, sender['sid'], source, address, names, reply, text, 'queued', time.time()))
-    queue(db, 'mail', 'factory', '', ref=ident)
-    if row:
+    if not row:
+        queue(db, 'mail', machine, '', ref=ident)
+    else:
+        db.execute("UPDATE mail SET state='sent', sent=created WHERE box='out' AND id=?", (ident,))
         deliver(db, conf, row, **{**mail, 'title': sender['name']})
     return f'Sent {ident} to {address} {title}.{note} An answer wakes this session; do not wait or poll.'
 
@@ -436,9 +446,9 @@ def to_owner(db, conf, sender, text, options=(), file=None, blocked=False):
 # --- Telegram --------------------------------------------------------------------------------
 
 class TelegramError(Exception):
-    def __init__(self, status, text, retry=0, moved=None):
+    def __init__(self, status, text, retry=0):
         super().__init__(f'{status} {text}')
-        self.status, self.retry, self.moved = status, retry, moved
+        self.status, self.retry = status, retry
 
 
 class Telegram:
@@ -456,7 +466,7 @@ class Telegram:
                 answer = {}
             extra = answer.get('parameters') or {}
             raise TelegramError(error.code, answer.get('description', 'HTTP error'),
-                                extra.get('retry_after', 0), extra.get('migrate_to_chat_id')) from None
+                                extra.get('retry_after', 0)) from None
         except OSError as error:   # the reason never holds the URL, which carries the token
             raise TelegramError(0, type(getattr(error, 'reason', error)).__name__) from None
 
@@ -492,60 +502,69 @@ class Bridge:
         self.conf = config()
         self.telegram = Telegram((HOME / 'token').read_text().strip(),
                                  self.conf.get('api', 'https://api.telegram.org'))
-        self.trusted, self.last, self.stop = {}, {}, threading.Event()
+        self.last, self.stop = {}, threading.Event()
 
     # receiving
-
-    def chat(self, ident):
-        return next((name for name in ('factory', 'owner') if self.conf.get(name) == ident), None)
-
-    def peer(self, sender):
-        """Another machine's bot is trusted while the owner keeps it an administrator of the factory group."""
-        known = self.trusted.get(sender['id'])
-        if not known or known[1] < time.time() - 600:
-            status = self.telegram.call('getChatMember', chat_id=self.conf['factory'], user_id=sender['id'])['status']
-            known = self.trusted[sender['id']] = (status == 'administrator', time.time())
-        return known[0]
-
-    def moved(self, name, chat):
-        log.info('group %s has a new ID', name)
-        self.conf[name] = chat
-        save_config(self.conf)
 
     def update(self, db, update):
         if 'callback_query' in update:
             return self.button(db, update['callback_query'])
-        message = update.get('message')
-        if not message:
+        if 'managed_bot' in update:
+            return self.new_machine(db, update['managed_bot'])
+        message = update.get('message') or {}
+        chat, sender = message.get('chat') or {}, message.get('from') or {}
+        if not sender or chat.get('id') != sender.get('id'):   # only private chats are read
             return None
-        where, sender = self.chat(message['chat']['id']), message.get('from') or {}
-        if where and message.get('migrate_to_chat_id'):
-            return self.moved(where, message['migrate_to_chat_id'])
         if sender.get('is_bot'):
-            if where == 'factory' and sender['id'] != self.conf['bot_id'] and self.peer(sender):
-                return self.from_peer(db, message)
+            name = next((name for name, peer in self.conf.get('peers', {}).items() if peer['id'] == sender['id']), None)
+            return self.from_peer(db, message, name) if name else None
+        return self.from_owner(db, message) if sender['id'] == self.conf['owner'] else None
+
+    def new_machine(self, db, made):
+        """The owner created a bot for another machine: pair it and hand over the one command to run there."""
+        invite, bot = json.loads(get(db, 'invite', '{}')), made['bot']
+        if made['user']['id'] != self.conf['owner'] or invite.get('until', 0) < time.time():
             return None
-        if where and sender.get('id') == self.conf['owner_id']:
-            return self.from_owner(db, message, where)
+        token = self.telegram.call('getManagedBotToken', user_id=bot['id'])
+        Telegram(token, self.telegram.base).call('setMySettings', can_communicate_with_bots=True)
+        machine = invite['machine']
+        self.conf['peers'] = {**self.conf.get('peers', {}), machine: {'id': bot['id'], 'bot': bot['username']}}
+        save_config(self.conf)
+        ticket = '.'.join(map(str, (token, self.conf['owner'], machine, self.conf['machine'], self.conf['bot_id'],
+                                    self.conf['bot'])))
+        line = invite['command'].format(source=invite['source'], ticket=ticket)
+        keyboard = {'inline_keyboard': [[{'text': invite['copy'], 'copy_text': {'text': line}}]]} if units(line) <= 256 else None
+        sent = self.telegram.call('sendMessage', chat_id=self.conf['owner'], parse_mode='HTML', reply_markup=keyboard,
+                                  link_preview_options={'is_disabled': True},
+                                  text=f"{html.escape(invite['run'])}\n\n<pre>{html.escape(line)}</pre>")
+        put(db, 'invite', json.dumps({'joining': machine, 'message': sent['message_id'], 'joined': invite['joined']}))
         return None
 
-    def from_peer(self, db, message):
+    def joined(self, db, machine):
+        """The first word from the new machine: its command holds a token, so the message goes away."""
+        invite = json.loads(get(db, 'invite', '{}'))
+        if invite.get('joining') == machine:
+            db.execute("DELETE FROM kv WHERE k='invite'")
+            with contextlib.suppress(TelegramError):
+                self.telegram.call('deleteMessage', chat_id=self.conf['owner'], message_id=invite['message'])
+            queue(db, 'text', 'owner', f"{OK} {invite['joined']}")
+
+    def from_peer(self, db, message, peer):
+        self.joined(db, peer)
         text = message.get('text') or message.get('caption') or ''
         first, _, rest = text.partition('\n')
         words = first.split()
         if words[:2] == ['?', 'who']:
-            self.erase(message)
-            return self.roster(db, 'factory')
+            return self.roster(db, peer)
         if words[:2] in ([OK, 'ack'], [BAD, 'nack']):
-            self.erase(message)
             for ident in words[2:3] if words[1] == 'nack' else words[2:]:
                 if words[1] == 'ack':
                     mark_read(db, ident)
                 else:
                     self.failed(db, ident, ' '.join(words[3:]))
             return None
-        if words[:1] == [LIST] and len(words) == 2 and re.fullmatch('[a-z0-9-]+', words[1]):
-            machine, now = words[1], time.time()
+        if words == [LIST, peer]:
+            machine, now = peer, time.time()
             for line in rest.splitlines():
                 row = re.match(rf'{re.escape(machine)}/([0-9a-f]{{4}}) (\w+) \[([^\]]*)\] ?(.*)', line)
                 if row:
@@ -554,13 +573,13 @@ class Bridge:
             put(db, f'roster:{machine}', now)
             return None
         match = WIRE.match(first)
-        if not match or match[5] != self.conf['machine']:
+        if not match or match[3] != peer or match[5] != self.conf['machine']:
             return None
         kind, ident, machine, source, _, target, reply = match.groups()
         known = db.execute("SELECT state FROM mail WHERE id=? AND box='in'", (ident,)).fetchone()
         if known:
             if known['state'] == 'read':
-                queue(db, 'ack', 'factory', ident)
+                queue(db, 'ack', peer, ident)
             return None
         title, _, body = rest.partition('\n\n')
         document = message.get('document')
@@ -569,7 +588,7 @@ class Bridge:
         try:
             row = pick(local_sessions(db, self.conf, everyone=True), target, show_local(self.conf))
         except Refused:
-            return queue(db, 'nack', 'factory', f'{BAD} nack {ident} no session {self.conf["machine"]}/{target}')
+            return queue(db, 'nack', peer, f'{BAD} nack {ident} no session {self.conf["machine"]}/{target}')
         deliver(db, self.conf, row, id=ident, kind=kind, src=f'{machine}/{source}', re=reply, body=body,
                 dst=f'{match[5]}/{target}', title=title.split(f' {ARROW} ')[0])
         return None
@@ -585,30 +604,28 @@ class Bridge:
         if row:
             deliver(db, self.conf, row, id=new_id(), kind='system', src='bridge', dst=mail['src'], title='', body=text)
 
-    def from_owner(self, db, message, where):
+    def from_owner(self, db, message):
         text = (message.get('text') or message.get('caption') or '').strip()
         if re.match(r'^/who(@\w+)?$', text):
-            return self.roster(db, where)
+            return self.roster(db, 'owner')
         if text.startswith('/start'):   # Telegram's own button
             return None
         replied, row, mail = message.get('reply_to_message'), None, None
         address = re.match(r'^/?([a-z0-9-]+)/(\S+)\s+(.+)', text, re.S)
-        if address and address[1] != self.conf['machine'] and not get(db, f'roster:{address[1]}'):
+        if address and address[1] not in (self.conf['machine'], *self.conf.get('peers', {})):
             address = None   # "and/or", not a machine
         if replied:
-            if (replied.get('from') or {}).get('id') != self.conf['bot_id']:
-                return None   # the bot that wrote the message answers for it
             mail = db.execute('SELECT * FROM mail WHERE tg=? AND chat=? ORDER BY created DESC',
                               (replied['message_id'], message['chat']['id'])).fetchone()
-        elif address and address[1] != self.conf['machine'] and where == 'owner':
-            return queue(db, 'text', where, f'{BAD} {address[1]} does not read this chat. Write it in the factory group.')
-        elif address and address[1] == self.conf['machine']:
+        elif address and address[1] != self.conf['machine']:
+            return queue(db, 'text', 'owner', f"{BAD} Write it to @{self.conf['peers'][address[1]]['bot']}.")
+        elif address:
             text = address[3]
             try:
                 row = pick(local_sessions(db, self.conf, everyone=True), address[2], show_local(self.conf))
             except Refused as error:
-                return queue(db, 'text', where, f'{BAD} {error}')
-        elif not address and where == 'owner' and get(db, 'owner_last'):
+                return queue(db, 'text', 'owner', f'{BAD} {error}')
+        elif get(db, 'owner_last'):
             mail = db.execute("SELECT * FROM mail WHERE box='owner' AND id=?", (get(db, 'owner_last'),)).fetchone()
         if mail:
             row = db.execute('SELECT * FROM sessions WHERE sid=?', (mail['sid'],)).fetchone()
@@ -645,7 +662,7 @@ class Bridge:
 
     def button(self, db, query):
         match = re.fullmatch(r'a:([0-9a-f]{8}):(\d+)', query.get('data') or '')
-        allowed = query['from']['id'] == self.conf['owner_id']
+        allowed = query['from']['id'] == self.conf['owner']
         mail = allowed and match and db.execute("SELECT * FROM mail WHERE box='owner' AND id=?", (match[1],)).fetchone()
         note = ''
         if mail and mail['state'] != 'closed':
@@ -672,11 +689,6 @@ class Bridge:
             text += '\n' + line
         queue(db, 'text', where, text)
 
-    def erase(self, message):
-        """Service lines of other bots do not pile up in the group."""
-        with contextlib.suppress(TelegramError):
-            self.telegram.call('deleteMessage', chat_id=message['chat']['id'], message_id=message['message_id'])
-
     def receive(self):
         pause = 1
         while not self.stop.is_set():
@@ -686,7 +698,7 @@ class Bridge:
                         offset = int(get(db, 'offset', 0))
                         updates = self.telegram.call('getUpdates', 45, offset=offset, limit=50,
                                                      timeout=self.conf.get('poll', 25),
-                                                     allowed_updates=['message', 'callback_query'])
+                                                     allowed_updates=['message', 'callback_query', 'managed_bot'])
                         put(db, 'polled', time.time())
                         for update in updates:
                             self.once(db, update)
@@ -715,10 +727,13 @@ class Bridge:
     # sending
 
     def post(self, chat, text, file=None, markup=None):
-        """One message, not faster than Telegram allows for a group."""
-        self.stop.wait(max(0, self.last.get(chat, 0) + self.conf.get('gap', GROUP_GAP) - time.time()))
+        """One message, not faster than Telegram allows for a chat."""
+        self.stop.wait(max(0, self.last.get(chat, 0) + self.conf.get('gap', CHAT_GAP) - time.time()))
         self.last[chat] = time.time()
-        common = {'chat_id': self.conf[chat], 'reply_markup': markup, 'disable_notification': chat == 'factory' or None}
+        peer = self.conf.get('peers', {}).get(chat)
+        if chat != 'owner' and not peer:
+            raise TelegramError(400, f'no machine "{chat}"')
+        common = {'chat_id': f"@{peer['bot']}" if peer else self.conf['owner'], 'reply_markup': markup}
         if not file:
             return self.telegram.call('sendMessage', text=text, link_preview_options={'is_disabled': True}, **common)
         name, data = file
@@ -731,18 +746,14 @@ class Bridge:
         kind, ref = row['kind'], row['ref']
         mail = ref and db.execute('SELECT * FROM mail WHERE id=? AND box=?', (
             ref, 'owner' if kind in ('owner', 'answered') else 'out')).fetchone()
-        if row['chat'] == 'factory' and not self.conf.get('factory'):   # one machine: nobody else to tell
-            if kind == 'mail':
-                db.execute("UPDATE mail SET sent=?, state=CASE state WHEN 'queued' THEN 'sent' ELSE state END"
-                           " WHERE id=? AND box='out'", (time.time(), ref))
-            return
         if kind == 'ack':
-            rows = db.execute("SELECT n, text FROM outbox WHERE kind='ack' ORDER BY n LIMIT 100").fetchall()
-            self.post('factory', f'{OK} ack ' + ' '.join(sorted({item['text'] for item in rows})))
+            rows = db.execute("SELECT n, text FROM outbox WHERE kind='ack' AND chat=? ORDER BY n LIMIT 100",
+                              (row['chat'],)).fetchall()
+            self.post(row['chat'], f'{OK} ack ' + ' '.join(sorted({item['text'] for item in rows})))
             db.executemany('DELETE FROM outbox WHERE n=?', [(item['n'],) for item in rows])
-        elif kind in ('mark', 'answered'):
+        elif kind == 'answered':
             if mail and mail['tg']:
-                text = wire(self.conf, mail) if kind == 'mark' else f"{mail['title']}\n\n{mail['body']}\n\n{OK} {row['text']}"
+                text = f"{mail['title']}\n\n{mail['body']}\n\n{OK} {row['text']}"
                 captioned = mail['caption']
                 text = text[:1000] if captioned else text
                 with contextlib.suppress(TelegramError):
@@ -753,7 +764,7 @@ class Bridge:
             if kind == 'mail':
                 if not mail:
                     return
-                text = wire(self.conf, mail)
+                text = wire(mail)
                 if units(text) > INLINE_LIMIT + 400:
                     file, text = (f"{mail['id']}.md", mail['body'].encode()), text[:900]
             if row['file']:
@@ -777,9 +788,6 @@ class Bridge:
         try:
             self.item(db, row)
         except TelegramError as error:
-            if error.moved:
-                self.moved(row['chat'], error.moved)
-                return True
             if error.status == 429 or error.status == 0 or error.status >= 500:
                 log.warning('sending: %s', error)
                 self.stop.wait(max(error.retry, 5))
@@ -809,12 +817,13 @@ class Bridge:
                 continue
             mail = db.execute("SELECT * FROM mail WHERE box='in' AND state='new' AND sid=? ORDER BY created",
                               (sid,)).fetchall()
-            result = subprocess.run([self.conf['codex'], 'queue', '--thread', sid, '--message',
-                                     '\n\n---\n\n'.join(render(item) for item in mail)], capture_output=True,
-                                    timeout=60, stdin=subprocess.DEVNULL, creationflags=0x08000000 if WINDOWS else 0)
-            if result.returncode:
+            try:
+                subprocess.run([self.conf['codex'], 'queue', '--thread', sid, '--message',
+                                '\n\n---\n\n'.join(render(item) for item in mail)], capture_output=True, check=True,
+                               timeout=300, stdin=subprocess.DEVNULL, creationflags=0x08000000 if WINDOWS else 0)
+            except (OSError, subprocess.SubprocessError) as error:
                 self.last[sid] = time.time()
-                log.error('codex queue: exit %s', result.returncode)
+                log.error('codex queue: %s', type(error).__name__)
                 continue
             db.executemany("UPDATE mail SET state='read' WHERE box='in' AND id=?", [(item['id'],) for item in mail])
             confirm(db, self.conf, mail)
@@ -827,6 +836,16 @@ class Bridge:
                 subprocess.run(['/usr/bin/open', '-g', '-b', 'com.openai.codex', address] if sys.platform == 'darwin'
                                else ['xdg-open', address], timeout=30, check=False)
 
+    def wake(self):
+        """A loop of its own: a slow Codex command must not hold back the posts to the owner."""
+        while not self.stop.wait(1):
+            try:
+                with database() as db:
+                    self.codex(db)
+            except Exception:
+                log.exception('codex')
+                self.stop.wait(5)
+
     def overdue(self, db):
         """Tell the sender once about an unread message, and repeat it before Telegram forgets it."""
         now, limit = time.time(), self.conf.get('unread_after', UNREAD_AFTER)
@@ -836,9 +855,10 @@ class Bridge:
                 db.execute("UPDATE mail SET warned=1 WHERE box='out' AND id=?", (mail['id'],))
                 self.system(db, mail, f"Message {mail['id']} to {mail['dst']} is still unread: the session is busy or "
                             'closed, or its machine is off. It stays in the queue; do not send it again.')
-            if mail['sent'] < now - RESEND_AFTER and not mail['dst'].startswith(self.conf['machine'] + '/'):
+            machine = mail['dst'].partition('/')[0]
+            if mail['sent'] < now - RESEND_AFTER and machine != self.conf['machine']:
                 db.execute("UPDATE mail SET sent=? WHERE box='out' AND id=?", (now, mail['id']))
-                queue(db, 'mail', 'factory', '', ref=mail['id'])
+                queue(db, 'mail', machine, '', ref=mail['id'])
         db.execute("DELETE FROM mail WHERE created<? AND state IN ('read','failed','closed')", (now - 30 * 86400,))
 
     def transmit(self):
@@ -848,7 +868,6 @@ class Bridge:
                 with database() as db:
                     while not self.stop.is_set():
                         busy = self.flush(db)
-                        self.codex(db)
                         if time.time() > checked + 20:
                             checked = time.time()
                             self.overdue(db)
@@ -891,9 +910,11 @@ def run():
     handler = logging.handlers.RotatingFileHandler(HOME / 'bridge.log', maxBytes=1_000_000, backupCount=2, encoding='utf-8')
     logging.basicConfig(level=logging.INFO, handlers=[handler], format='%(asctime)s %(levelname)s %(message)s')
     bridge = Bridge()
+    with database():
+        pass   # the file exists before the threads open it
     for name in ('SIGTERM', 'SIGINT'):
         signal.signal(getattr(signal, name), lambda *_: bridge.stop.set())
-    threads = [threading.Thread(target=target, daemon=True) for target in (bridge.receive, bridge.transmit)]
+    threads = [threading.Thread(target=target, daemon=True) for target in (bridge.receive, bridge.transmit, bridge.wake)]
     for thread in threads:
         thread.start()
     log.info('started on %s', bridge.conf['machine'])
@@ -936,7 +957,7 @@ def hook():
         return 0
     if not sid or data.get('agent_id') or excluded(data.get('cwd'), conf):
         return 0
-    if not running():
+    if sys.platform != 'darwin' and not running():   # launchd keeps its own process alive
         start_background()
     with database() as db:
         db.execute('INSERT INTO sessions VALUES(?,?,?,?,?) ON CONFLICT(sid) DO UPDATE SET cwd=excluded.cwd,'
@@ -997,11 +1018,14 @@ def write_hooks(install):
     path = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude') / 'settings.json'
     old = path.read_text(encoding='utf-8') if path.exists() else '{}'
     settings = json.loads(old or '{}')   # a broken file stops here, untouched
-    if path.exists():
-        private(path.with_name(f'settings.json.bak-session-bridge-{int(time.time())}'), old)
     entry = {'type': 'command', 'command': sys.executable, 'args': [str(HOME / 'bridge.py'), 'hook'],
              'asyncRewake': True, 'timeout': 7 * 86400} if install else None
-    private(path, json.dumps(hooks_with(settings, entry), ensure_ascii=False, indent=2) + '\n')
+    new = hooks_with(settings, entry)
+    if new == json.loads(old or '{}'):
+        return   # every open session reads this file: leave it alone
+    if path.exists():
+        private(path.with_name(f'settings.json.bak-session-bridge-{int(time.time())}'), old)
+    private(path, json.dumps(new, ensure_ascii=False, indent=2) + '\n')
 
 
 def service(install):
@@ -1009,6 +1033,7 @@ def service(install):
         path = Path.home() / 'Library/LaunchAgents' / f'{SERVICE}.plist'
         domain = f'gui/{os.getuid()}'
         subprocess.run(['launchctl', 'bootout', f'{domain}/{SERVICE}'], capture_output=True, check=False)
+        stop_background()   # also one that was started without launchd
         if not install:
             return path.unlink(missing_ok=True)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1056,26 +1081,19 @@ TEXT = {
     'found': '  {ok} Bot: @{bot}',
     'start': '\nStep 2 of 2. The chat with your new bot opens: press Start.',
     'owner': '  {ok} Sessions will write to you in this chat.',
-    'group': '\nOne more step. In the same chat press the button "{button}" and choose the group, or create it there.\n'
-             '  Any other way works too, also on the phone: create a group with this bot and make the bot an administrator.',
-    'button': 'Choose the factory group',
-    'prompt': 'The last step. Press the button under the input field and choose the group where the sessions talk '
-              'to each other. No group yet? Create it right there, for example "Factory".',
-    'admin': '  The bot is not an administrator of that group yet. Open the link and confirm the rights.',
-    'connected': '  {ok} Factory group: {title}',
     'ready': 'Connected. Sessions write to you here: questions with buttons, finished results, blockers. '
              'Everything else stays out of this chat.',
-    'settings': '  Could not switch the bot settings ({error}). In @BotFather turn on Bot-to-Bot Communication Mode '
-                'and turn off Group Privacy for this bot.',
+    'settings': '  Could not switch the bot settings ({error}). In @BotFather turn on Bot-to-Bot Communication Mode.',
     'link': '  Link: {link}',
     'done': '\n{ok} Done, the bridge is working.',
+    'create': 'Connect the computer "{machine}": press the button and confirm the new bot. Nothing to type.',
+    'create_button': 'Create the bot',
+    'run': 'Open a terminal (PowerShell on Windows) on the computer "{machine}", paste this and press Enter. '
+           'If a chat with the new bot opens, press Start there. This message disappears when it is done.',
+    'copy': 'Copy the command',
+    'joined': 'The computer "{machine}" is connected. Its sessions can write to you and to the sessions here.',
     'silent': '\nInstalled, but the background process does not answer yet. Check: {command} status',
 }
-RIGHTS = {**dict.fromkeys(('is_anonymous', 'can_manage_video_chats', 'can_restrict_members', 'can_promote_members',
-                           'can_change_info', 'can_invite_users', 'can_post_stories', 'can_edit_stories',
-                           'can_delete_stories'), False), 'can_manage_chat': True, 'can_delete_messages': True}
-
-
 def say(name, **values):
     print(TEXT[name].format(ok=OK, **values), flush=True)
 
@@ -1116,65 +1134,63 @@ def copied_token(read, accept, pause=1):
 
 
 def messages(telegram):
-    """New messages and changes of the bot's own rights while setup runs; the background process is stopped then."""
+    """New messages while setup runs; the background process is stopped then."""
     offset = 0
     while True:
         try:
             updates = telegram.call('getUpdates', 40, offset=offset, timeout=2,
-                                    allowed_updates=['message', 'my_chat_member'])
+                                    allowed_updates=['message'])
         except TelegramError as error:
             if error.status not in (0, 409, 429) and error.status < 500:
                 raise
             updates = time.sleep(3) or []   # no network, or the old process is still leaving
         for update in updates:
             offset = update['update_id'] + 1
-            yield update.get('message') or update.get('my_chat_member') or {}
+            yield update.get('message') or {}
         yield {}
         time.sleep(0.2)
 
 
-def bind(telegram, bot, quiet, group):
-    """The person who presses Start with the one-time code is the owner; that person then picks the group."""
-    code_, inbox = secrets.token_hex(8), messages(telegram)
+def bind(telegram, bot, quiet):
+    """The person who presses Start with the one-time code is the owner."""
+    start = secrets.token_hex(8)
     say('start')
-    show(bot['username'], f'start={code_}', quiet)
-    owner = next(item['from']['id'] for item in inbox if item.get('text') == f'/start {code_}'
-                 and item['chat']['type'] == 'private')
-    say('owner')
-    if not group:
-        telegram.call('sendMessage', chat_id=owner, text=TEXT['ready'])
-        return None, owner
-    say('group', button=TEXT['button'])
-    say('link', link=f"https://t.me/{bot['username']}?startgroup&admin=delete_messages")
-    wanted = {'request_id': 1, 'chat_is_channel': False, 'chat_is_created': True, 'request_title': True,
-              'user_administrator_rights': RIGHTS, 'bot_administrator_rights': RIGHTS}
-    telegram.call('sendMessage', chat_id=owner, text=TEXT['prompt'], reply_markup={
-        'keyboard': [[{'text': TEXT['button'], 'request_chat': wanted}]], 'resize_keyboard': True, 'is_persistent': True})
-    group, title, since = None, '', 0
-    for item in inbox:
-        shared = item.get('chat_shared')
-        if shared and item['chat']['id'] == owner:
-            group, title, since = shared['chat_id'], shared.get('title', ''), time.time()
-        elif item.get('new_chat_member') and item['from']['id'] == owner and item['chat']['type'] in ('group', 'supergroup') \
-                and item['new_chat_member']['status'] in ('member', 'administrator'):
-            # The owner added the bot without the button: by the link or by hand.
-            group, title, since = item['chat']['id'], item['chat'].get('title', ''), time.time()
-        elif group and item.get('migrate_to_chat_id') and item['chat']['id'] == group:
-            group = item['migrate_to_chat_id']
-        if not group:
-            continue
-        try:
-            if telegram.call('getChatMember', chat_id=group, user_id=bot['id'])['status'] == 'administrator':
-                break
-        except TelegramError as error:
-            group = error.moved or group
-        if since and time.time() > since + 5:
-            since = 0
-            say('admin')
-            show(bot['username'], 'startgroup&admin=delete_messages', quiet)
-    say('connected', title=title)
-    telegram.call('sendMessage', chat_id=owner, text=TEXT['ready'], reply_markup={'remove_keyboard': True})
-    return group, owner
+    show(bot['username'], f'start={start}', quiet)
+    return next(item['from']['id'] for item in messages(telegram) if item.get('text') == f'/start {start}'
+                and item['chat']['id'] == item['from']['id'])
+
+
+def greet(telegram, bot, owner, quiet):
+    """The first post to the owner; a bot may write to a person only after Start."""
+    try:
+        return telegram.call('sendMessage', chat_id=owner, text=TEXT['ready'])
+    except TelegramError as error:
+        if error.status not in (400, 403):
+            raise
+    say('start')
+    show(bot['username'], 'start', quiet)
+    next(item for item in messages(telegram) if (item.get('from') or {}).get('id') == owner)
+    return telegram.call('sendMessage', chat_id=owner, text=TEXT['ready'])
+
+
+def invite(db, conf, args):
+    """Ask the owner to create a bot for another machine; the background process does the rest."""
+    if args.texts:
+        TEXT.update(json.loads(Path(args.texts).read_text(encoding='utf-8')))
+    if not MACHINE.fullmatch(args.machine) or args.machine in (conf['machine'], 'owner'):
+        raise Refused('Give the new machine another short name: a-z, 0-9 and "-".')
+    telegram = Telegram((HOME / 'token').read_text().strip(), conf['api'])
+    telegram.call('setMySettings', can_manage_bots=True, can_communicate_with_bots=True)
+    windows = 'irm {source} -OutF b.py;python b.py setup --invite {ticket}'
+    unix = 'curl -fsSo /tmp/b.py {source} && python3 /tmp/b.py setup --invite {ticket}'
+    put(db, 'invite', json.dumps({
+        'machine': args.machine, 'until': time.time() + 86400, 'source': args.source, 'command': unix if args.mac else windows,
+        'copy': TEXT['copy'], **{name: TEXT[name].format(machine=args.machine) for name in ('run', 'joined')}}))
+    user = f'factory_{args.machine.replace("-", "_")}_{secrets.token_hex(2)}_bot'
+    link = f"https://t.me/newbot/{conf['bot']}/{user}?name=Factory+{args.machine}"
+    telegram.call('sendMessage', chat_id=conf['owner'], text=TEXT['create'].format(machine=args.machine),
+                  reply_markup={'inline_keyboard': [[{'text': TEXT['create_button'], 'url': link}]]})
+    print(f'The owner has a button in Telegram. Without it: {link}')
 
 
 def install_files():
@@ -1185,10 +1201,14 @@ def install_files():
 
 
 def setup(args):
-    if not args.token_env and not sys.stdin.isatty():
+    if not args.files_only and not sys.stdin.isatty():
         raise Refused('Run setup yourself in a terminal: it connects your Telegram account.')
-    if not re.fullmatch('[a-z0-9-]{1,20}', args.machine):
-        raise Refused('The machine name uses a-z, 0-9 and "-".')
+    ticket = args.invite.split('.') if args.invite else None
+    if ticket and len(ticket) != 6:
+        raise Refused('The invitation is incomplete: copy the whole command again.')
+    machine = ticket[2] if ticket else args.machine or ''
+    if not MACHINE.fullmatch(machine) or machine == 'owner':
+        raise Refused('Give --machine NAME: a-z, 0-9 and "-".')
     if args.texts:
         TEXT.update(json.loads(Path(args.texts).read_text(encoding='utf-8')))
     old, quiet = {}, args.files_only
@@ -1196,7 +1216,8 @@ def setup(args):
         old = config()
     if old and not quiet:
         service(False)   # two readers of one bot would share its updates
-    say('intro', home=HOME)
+    if not ticket:
+        say('intro', home=HOME)
 
     def accept(token):
         try:
@@ -1206,14 +1227,16 @@ def setup(args):
                 return None
             raise
 
-    token = os.environ.get(args.token_env, '') if args.token_env else ''
+    token = ticket[0] if ticket else os.environ.get(args.token_env, '') if args.token_env else ''
     if not token and (HOME / 'token').exists():
         token = (HOME / 'token').read_text().strip()
     bot = accept(token) if token else None
-    if bot:
+    if ticket and not bot:
+        raise Refused('Telegram does not accept this invitation. Ask for a new one.')
+    if bot and not ticket:
         say('known', bot=bot['username'])
-    else:
-        say('bot', machine=args.machine, username=f'factory_{args.machine.replace("-", "_")}_{secrets.token_hex(2)}_bot')
+    elif not bot:
+        say('bot', machine=machine, username=f'factory_{machine.replace("-", "_")}_{secrets.token_hex(2)}_bot')
         show('BotFather', 'text=%2Fnewbot', quiet)
         if WINDOWS or sys.platform == 'darwin':
             token, bot = copied_token(clipboard, accept)
@@ -1225,21 +1248,26 @@ def setup(args):
     private(HOME / 'token', token)   # an interrupted setup goes on with the same bot
     telegram = Telegram(token, args.api)
     try:
-        telegram.call('setMySettings', can_communicate_with_bots=True, can_read_all_group_messages=True)
+        telegram.call('setMySettings', can_communicate_with_bots=True)
     except TelegramError as error:
         say('settings', error=error)
-    factory, owner = bind(telegram, bot, quiet, args.group)
-    save_config({**old, 'machine': args.machine, 'api': args.api, 'bot_id': bot['id'], 'bot': bot['username'],
-                 'factory': factory, 'owner': owner, 'owner_id': owner,
+    owner = int(ticket[1]) if ticket else bind(telegram, bot, quiet)
+    greet(telegram, bot, owner, quiet)
+    say('owner')
+    peers = {ticket[3]: {'id': int(ticket[4]), 'bot': ticket[5]}} if ticket else old.get('peers', {})
+    save_config({**old, 'machine': machine, 'api': args.api, 'bot_id': bot['id'], 'bot': bot['username'],
+                 'owner': owner, 'peers': peers,
                  'exclude': args.exclude if args.exclude is not None else old.get('exclude', []),
                  'claude': shutil.which('claude') or old.get('claude'), 'codex': shutil.which('codex') or old.get('codex')})
     with database() as db:
         db.execute('DELETE FROM kv')
+        for name in peers:
+            queue(db, 'who', name, f'{LIST} {machine}')   # the first word tells the other machine that this one is ready
     install_files()
     if quiet:
         return
-    write_hooks(True)
     service(True)
+    write_hooks(True)
     end = time.time() + 30
     with database() as db:
         while time.time() < end and not (running() and get(db, 'polled')):
@@ -1307,12 +1335,17 @@ def main(argv=None):
     add('inbox', 'show the last messages of this session again')
     add('status', 'check the background process')
     add('setup', 'connect this machine (run it yourself in a terminal)',
-        (('--machine',), {'required': True, 'help': 'short name, for example mac'}),
+        (('--machine',), {'help': 'short name, for example mac'}),
+        (('--invite',), {'help': 'the invitation from another machine; nothing else is needed then'}),
         (('--exclude',), {'action': 'append', 'help': 'folder pattern whose sessions stay out, for example "*/worker/*"'}),
-        (('--group',), {'action': 'store_true', 'help': 'also connect the group through which several machines talk'}),
         (('--texts',), {'help': 'JSON file with the texts of setup in your language'}),
         (('--api',), {'default': 'https://api.telegram.org', 'help': argparse.SUPPRESS}),
         (('--token-env',), {'help': argparse.SUPPRESS}), (('--files-only',), {'action': 'store_true', 'help': argparse.SUPPRESS}))
+    add('invite', 'connect one more machine: the owner gets a button and one command for it',
+        (('--machine',), {'required': True, 'help': 'its short name, for example win'}),
+        (('--mac',), {'action': 'store_true', 'help': 'the new machine runs macOS or Linux, not Windows'}),
+        (('--texts',), {'help': 'JSON file with the texts in your language'}),
+        (('--source',), {'default': SOURCE, 'help': 'address of the bridge.py to install there'}))
     for name, text in (('upgrade', 'install this version over the old one'), ('uninstall', 'remove hooks and service'),
                        ('run', 'the background process'), ('hook', 'the Claude Code hook')):
         add(name, text)
@@ -1331,6 +1364,9 @@ def main(argv=None):
             if args.command == 'who':
                 print('\n'.join([*map(show_local(conf), local_sessions(db, conf)),
                                  *map(show_remote, remote_sessions(db, conf))]))
+                return 0
+            if args.command == 'invite':
+                invite(db, conf, args)
                 return 0
             sender = me(db, conf)
             if args.command == 'send':

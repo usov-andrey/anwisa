@@ -1,4 +1,4 @@
-"""A small Telegram Bot API: bots and people in a shared group and in private chats (positive IDs)."""
+"""A small Telegram Bot API: private chats of bots with people and with each other."""
 import contextlib
 import http.server
 import json
@@ -11,7 +11,7 @@ class FakeTelegram:
     def __init__(self, bots):
         self.bots = bots                      # token -> bot ID
         self.updates = {token: [] for token in bots}
-        self.chats, self.admins = {}, {}      # chat ID -> messages; chat ID -> administrator IDs
+        self.chats, self.silent = {}, set()   # chat ID or @bot -> messages; bots that wait for Start
         self.calls, self.failures, self.files = [], [], {}
         self.number, self.lock = 100, threading.Condition()
         fake = self
@@ -59,25 +59,20 @@ class FakeTelegram:
         self.updates[token].append({'update_id': self.number, **content})
         self.lock.notify_all()
 
-    def spread(self, message, sender):
-        """Every other bot of the chat sees it: administrators in Bot-to-Bot Communication Mode."""
-        for token, ident in self.bots.items():
-            if ident != sender:
-                self.update(token, message=message)
+    def token(self, bot):
+        return next(token for token, ident in self.bots.items() if ident == bot)
 
-    def person(self, chat, sender, text=None, bot=None, **extra):
+    def person(self, sender, text=None, bot=None, **extra):
         with self.lock:
             self.number += 1
-            message = {'message_id': self.number, 'chat': {'id': chat, 'type': 'private' if bot else 'supergroup'},
+            self.silent.discard(bot)
+            message = {'message_id': self.number, 'chat': {'id': sender, 'type': 'private'},
                        'from': {'id': sender, 'is_bot': False}, **({'text': text} if text else {}), **extra}
-            if bot:                                   # a private chat: only this bot sees it
-                self.update(next(token for token, ident in self.bots.items() if ident == bot), message=message)
-            else:
-                self.spread(message, sender)
+            self.update(self.token(bot), message=message)
             return message
 
     def press(self, message, sender, index):
-        token = next(key for key, ident in self.bots.items() if ident == message['from']['id'])
+        token = self.token(message['from']['id'])
         data = message['reply_markup']['inline_keyboard'][index][0]['callback_data']
         with self.lock:
             self.update(token, callback_query={'id': '1', 'from': {'id': sender}, 'message': message, 'data': data})
@@ -86,6 +81,8 @@ class FakeTelegram:
         bot = self.bots.get(token)
         if not bot:
             return 401, {'ok': False, 'description': 'Unauthorized'}
+        if method.startswith('send') and bot in self.silent:
+            return 403, {'ok': False, 'description': 'bot was not started'}
         with self.lock:
             if method == 'getUpdates':
                 offset, end = values.get('offset', 0), time.time() + values.get('timeout', 0)
@@ -102,15 +99,17 @@ class FakeTelegram:
     def result(self, bot, method, values):
         if method == 'getMe':
             return {'id': bot, 'username': f'bot{bot}'}
-        if method == 'getChatMember':
-            admin = values['user_id'] in self.admins.get(values['chat_id'], ())
-            return {'status': 'administrator' if admin else 'member'}
+        if method == 'getManagedBotToken':
+            return self.token(values['user_id'])
         if method == 'getFile':
             return {'file_path': values['file_id']}
-        messages = self.chats.setdefault(int(values.get('chat_id', 0)), {})
+        chat = str(values.get('chat_id', 0))
+        chat = chat if chat.startswith('@') else int(chat)
+        messages = self.chats.setdefault(chat, {})
         if method.startswith('send'):
             self.number += 1
-            message = {'message_id': self.number, 'chat': {'id': int(values['chat_id']), 'type': 'supergroup'},
+            other = chat if isinstance(chat, int) else int(chat[4:])
+            message = {'message_id': self.number, 'chat': {'id': other, 'type': 'private'},
                        'from': {'id': bot, 'is_bot': True}}
             message.update({key: values[key] for key in ('text', 'caption') if key in values})
             if values.get('reply_markup'):
@@ -123,8 +122,8 @@ class FakeTelegram:
                     item = {'file_id': f'file{self.number}', 'file_name': name}
                     message[kind] = [item] if kind == 'photo' else item
             messages[self.number] = message
-            if message['chat']['id'] < 0:
-                self.spread(message, bot)
+            if chat != other:                         # the other bot sees the chat under the sender's ID
+                self.update(self.token(other), message={**message, 'chat': {'id': bot, 'type': 'private'}})
             return message
         if method in ('editMessageText', 'editMessageCaption'):
             message = messages[values['message_id']]

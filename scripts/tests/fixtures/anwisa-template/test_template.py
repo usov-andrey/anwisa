@@ -1154,6 +1154,28 @@ exec(sys.argv[-1])
             self.assertIn('--- PASS: TestUntrustedAuthorsReachNoSession', real.stdout)
             self.assertIn('msg="untrusted author ignored" source=review author=' + stranger, real.stdout)
 
+    def test_owner_merge_leaves_only_the_merge_to_a_person(self):
+        receipt = json.loads((self.install('merge-default', False, 1) / 'render-inputs.json').read_text())
+        workflows = {}
+        for mode in ('auto', 'owner'):
+            inputs, output = self.base / f'merge-{mode}.json', self.base / f'merge-{mode}'
+            inputs.write_text(json.dumps(dict(receipt, merge=mode)))
+            subprocess.run([sys.executable, '-B', ROOT / 'render.py', '--inputs', inputs, '--output', output], check=True)
+            self.assertEqual(json.loads((output / 'render-inputs.json').read_text())['merge'], mode)
+            workflows[mode] = (output / 'WORKFLOW.md').read_text()
+        inputs.write_text(json.dumps(dict(receipt, merge='person')))
+        refused = subprocess.run([sys.executable, '-B', ROOT / 'render.py', '--inputs', inputs,
+                                  '--output', self.base / 'merge-refused'], capture_output=True, text=True)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("merge must be 'auto' or 'owner'", refused.stderr)
+        self.assertNotIn('merge', receipt)
+        self.assertIn('\n  auto_merge:\n', workflows['auto'])
+        self.assertNotIn('auto_merge', workflows['owner'])
+        # The review stage, the way back to the implementer and the finish after a merge all stay.
+        for kept in ('stage: anwisa:stage-review', '\n  ci_failure:\n', '\n  review_comments:\n',
+                     '\n  merge_conflicts:\n', '\n  merge_completion:\n'):
+            self.assertIn(kept, workflows['owner'])
+
     def test_agent_settings_and_validation(self):
         defaults = json.loads((ROOT / 'agents.json').read_text())
         for mode in ('default', 'codex', 'claude-code', 'swapped'):

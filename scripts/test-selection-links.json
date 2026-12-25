@@ -322,6 +322,13 @@
       "source": "Closed-merge engine patch and label-only backfill"
     },
     {
+      "path": "scripts/anwisa/mac/sortie-merge-handoff.patch",
+      "tests": [
+        "sortie-merge-terminal.tests.ps1"
+      ],
+      "source": "Both patches change the merge path of the same reconcile pass; the engine regression runs in the template CI build"
+    },
+    {
       "path": "scripts/anwisa/mac/sortie-merge-terminal.patch",
       "tests": [
         "sortie-merge-terminal.tests.ps1"

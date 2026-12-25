@@ -17,6 +17,8 @@ Outside issues and pull requests are not accepted; see [CONTRIBUTING.md](CONTRIB
 - Git, Python 3.12+, PowerShell 7+ (`pwsh`), Go 1.27.1+ and GNU make for this pinned build.
 - GitHub CLI (`gh`) authenticated for the target repository: code/PR/issue writes and
   permission to inspect collaborators and invitations and create labels. Git must be able to clone it.
+- A target repository whose default branch is `main` (sessions branch from `origin/main`) with
+  at least one pull-request check on GitHub: Sortie merges only on green checks.
 - A [reviewer GitHub App](scripts/anwisa/mac/README.md#reviewer-app), or a separate
   reviewer account with write access as an alternative. The reviewer and maintainer
   logins go in the inputs.
@@ -24,7 +26,7 @@ Outside issues and pull requests are not accepted; see [CONTRIBUTING.md](CONTRIB
   Review [agent settings](scripts/anwisa/mac/agents.json), model availability and local
   permissions for your accounts. No model API key is required by Anwisa.
 - Network access to fetch Sortie and Go dependencies. The build pins upstream `v1.27.0`
-  at `6e397dc85b75f2919e88cc4546089da0b540a3dc` and applies all 17 Anwisa patches.
+  at `6e397dc85b75f2919e88cc4546089da0b540a3dc` and applies all 18 Anwisa patches.
 
 ## Quickstart
 
@@ -37,6 +39,9 @@ cp examples/consumer/render-inputs.json build/install.json
 
 Edit `build/install.json`: replace `repo`, `directory` (an absolute, new or empty install
 path without spaces), `name`, `reviewer_login` and `trusted_authors` with your values.
+For a reviewer App, add a `reviewer_app` object with the five fields of the
+[App form](docs/process/reviewer-app-form.md) and drop `reviewer_login`:
+the App supplies it. Select the target repository in the App's installation first.
 Set `repository_inputs` to the absolute path of your [repository input directory](scripts/anwisa/mac/README.md#repository-inputs).
 The example's account and repository names are placeholders. To add host tools
 and rules, configure external [profiles](scripts/anwisa/mac/README.md#profiles).
@@ -60,7 +65,7 @@ variable and every credential-like one (a name with `TOKEN`, `SECRET`, `PASSWORD
 `API_KEY`, for example) from their environment.
 
 Create the installation. Onboarding checks reviewer write access or a write invitation
-before creating the install, clones the target into `repo/` and Anwisa into a clean,
+(for an App, that it can get a token for the repository) before creating the install, clones the target into `repo/` and Anwisa into a clean,
 detached `anwisa/` at the receipt's pin, copies the binary, checks drift and creates
 `anwisa:` queue labels. It validates the workflow and leaves services stopped:
 

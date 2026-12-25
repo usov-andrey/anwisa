@@ -93,7 +93,7 @@
     },
     {
       "path": ".github/workflows/verify-daily.yml",
-      "tests": ["test-lanes.tests.ps1", "step-timeout-trace.tests.ps1"],
+      "tests": ["test-lanes.tests.ps1", "step-timeout-trace.tests.ps1", "verify-findings-report.tests.ps1"],
       "source": "Issue 4058: both daily lanes run, one status covers both, and each shard names its own step-limit kill."
     },
     {
@@ -133,7 +133,7 @@
     },
     {
       "path": ".github/workflows/verify-main.yml",
-      "tests": ["step-timeout-trace.tests.ps1", "main-race-guard.tests.ps1", "test-lanes.tests.ps1"],
+      "tests": ["step-timeout-trace.tests.ps1", "main-race-guard.tests.ps1", "test-lanes.tests.ps1", "verify-findings-report.tests.ps1", "non-code-findings-to-issue.tests.ps1", "daily-red-to-issue.tests.ps1"],
       "source": "Main verify budget, timeout diagnostic and job-limit reader must agree (issue 3947); its verify step samples host load (issue 4067)."
     },
     {
@@ -428,9 +428,33 @@
         "anwisa-pin-channel.tests.ps1",
         "anwisa-game-main-red.tests.ps1",
         "daily-red-to-issue.tests.ps1",
-        "non-code-findings-to-issue.tests.ps1"
+        "non-code-findings-to-issue.tests.ps1",
+        "verify-findings-report.tests.ps1"
       ],
       "source": "Game runner summaries through generated same-SHA retry and intake"
+    },
+    {
+      "path": "scripts/lib/supplier-repo.ps1",
+      "tests": [
+        "daily-red-to-issue.tests.ps1",
+        "verify-frequency-audit.tests.ps1",
+        "expedite.tests.ps1"
+      ],
+      "source": "The supplier repository accepts no automatically filed issues or issue comments (ADR-014): every filing path refuses it"
+    },
+    {
+      "path": ".github/workflows/verify-frequency-audit-weekly.yml",
+      "tests": [
+        "verify-frequency-audit.tests.ps1"
+      ],
+      "source": "The weekly audit writes its report to the job summary and posts no comment"
+    },
+    {
+      "path": "scripts/onboard/game-main-red.steps.yml",
+      "tests": [
+        "daily-red-to-issue.tests.ps1"
+      ],
+      "source": "Consumer red-main steps keep filing into the consumer's own repository with the Sortie queue label"
     },
     {
       "path": "scripts/non-code-findings-to-issue.ps1",

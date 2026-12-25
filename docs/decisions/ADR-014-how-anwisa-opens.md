@@ -45,6 +45,15 @@ for the earlier repository reaches the new one, which has none of the old commit
 requests. Until every consumer pins a commit of the new repository, its old pins and the old links
 stop resolving. Q1, Q2 and Q4 are unchanged.
 
+## Amendment, 2026-12-25: no automatically filed issues
+
+**Decision, 2026-12-25.** This repository accepts no automatically filed issues or issue
+comments: no workflow, no script run by CI and no agent files one here. Findings go to the run
+logs and the job summaries instead (`scripts/verify-findings-report.ps1` for `verify-main` and
+`verify-daily`). The intake (`scripts/lib/issue-intake.ps1`, `scripts/issue-intake.ps1`) and
+the install's `queue-child.py` refuse this repository before any GitHub call. A consumer
+repository that runs these scripts for itself keeps filing into its own repository.
+
 ## Options considered
 
 | | A. Flip the earlier repository to public | B. Clean mirror to a separate public repository | **C. New public repository, fresh history (chosen)** |

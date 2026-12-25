@@ -129,8 +129,10 @@ and compares the run's own `stage=TOTAL` against it, printing one line either wa
 ```
 
 `status=EXCEEDED` on `TOTAL` is a non-code finding: `verify.ps1` prints it as a
-`NONCODE-FINDING: budget-total` line, `scripts/non-code-findings-to-issue.ps1` files it as a
-task, and it never reaches the failure list that drives a red `main` — a slow host is not a
+`NONCODE-FINDING: budget-total` line, `scripts/verify-findings-report.ps1` prints it to the
+`verify-main` run log and job summary (a consumer repository's own workflow files it as a task
+with `scripts/non-code-findings-to-issue.ps1`; anwisa accepts no automatically filed issues,
+ADR-014), and it never reaches the failure list that drives a red `main` — a slow host is not a
 code verdict. `margin` is `actual / threshold`, so a passing run always reads as a fraction
 below 1.0 and an exceeding one as a value above 1.0 — readable without doing the division by
 hand.
@@ -184,8 +186,8 @@ CPU time (load dampens it but does not zero it) separates host load from a
 regression on a single measurement. So a per-stage exceedance is a warning (`Resolve-VerifyBudgetStageResult`
 in `scripts/lib/verify-budget.ps1`, the single place where this is decided), and real stage growth is caught
 where it can be told apart from noise — across many runs: the weekly
-`verify-profile-weekly.yml` compares `[timing]` medians against this same budget and opens an
-issue for PM triage.
+`verify-profile-weekly.yml` compares `[timing]` medians against this same budget and writes the
+report to its run log and job summary.
 
 ## Confirming retry before red — history, since removed
 

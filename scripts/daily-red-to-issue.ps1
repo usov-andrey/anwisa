@@ -18,6 +18,11 @@
 # Unlike the advisory siblings this one FAILS LOUDLY (throws, non-zero exit) when `gh` fails: a
 # red daily that silently opened nothing is the exact gap it closes.
 #
+# Consumer repositories call it for their own repository (scripts/onboard/game-main-red.steps.yml).
+# The supplier repository accepts no automatically filed issues or issue comments (ADR-014): for it
+# this script refuses before any GitHub write, and the supplier's own workflows print the failed
+# items with scripts/verify-findings-report.ps1 instead.
+#
 #   pwsh scripts/daily-red-to-issue.ps1 -LogPath verify-daily.log -RunUrl <url> [-Repo o/r] [-HeadSha <sha>]
 #   pwsh scripts/daily-red-to-issue.ps1 -LogDir <dir> -RunUrl <url>
 #
@@ -111,21 +116,6 @@ function Update-RedMainIssueLabels {
     if ($r.ExitCode -ne 0) { throw "gh issue edit #$Number failed: $($r.Output) $($r.StdErr)" }
 }
 
-# The lines of every lane log under $LogDir (sorted by job directory) and whether any lane was
-# killed by its step limit (a log with no verify.exit beside it).
-function Read-DailyRedLaneLogs {
-    param([Parameter(Mandatory)][string]$LogDir)
-    $lines = [System.Collections.Generic.List[string]]::new()
-    $timedOut = $false
-    $logs = @(Get-ChildItem -LiteralPath $LogDir -Filter 'verify-daily.log' -File -Recurse -ErrorAction SilentlyContinue |
-        Sort-Object { $_.FullName } -Culture ([cultureinfo]::InvariantCulture))
-    foreach ($log in $logs) {
-        foreach ($line in @(Get-Content -LiteralPath $log.FullName -Encoding UTF8)) { $lines.Add([string]$line) }
-        if (-not (Test-Path -LiteralPath (Join-Path $log.DirectoryName 'verify.exit') -PathType Leaf)) { $timedOut = $true }
-    }
-    return [pscustomobject]@{ Lines = $lines.ToArray(); TimedOut = $timedOut; Count = $logs.Count }
-}
-
 function Invoke-DailyRedToIssueMain {
     [CmdletBinding()]
     param(
@@ -150,6 +140,7 @@ function Invoke-DailyRedToIssueMain {
     $ghExe = Resolve-GhExe -GhPath $GhPath
     $resolvedStartDir = if ($StartDir) { $StartDir } else { $root }
     $repoSlug = Resolve-Repo -Repo $Repo -StartDir $resolvedStartDir
+    if (Test-AnwisaSupplierRepo -Repo $repoSlug) { throw "daily-red-to-issue: refused - $(Get-AnwisaSupplierNoFilingMessage -Repo $repoSlug)" }
     $now = if ($NowUtc) { $NowUtc } else { [datetime]::UtcNow }
     $date = $now.ToString('dd.MM')
 
@@ -173,7 +164,7 @@ function Invoke-DailyRedToIssueMain {
     }
 
     if ($LogDir) {
-        $lane = Read-DailyRedLaneLogs -LogDir $LogDir
+        $lane = Read-VerifyLaneLogs -LogDir $LogDir
         $lines = @($lane.Lines)
         if ($lane.TimedOut) { $TimedOut = [switch]::new($true) }
         Write-Host "daily-red-to-issue: read $($lane.Count) lane log(s) under $LogDir"

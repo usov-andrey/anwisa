@@ -83,12 +83,26 @@ Describe "scripts/daily-red-to-issue.ps1" {
         $script:LabelsExit = 0
     }
 
-    It "configures the red-main workflow with the anwisa Sortie queue" {
+    It "configures the consumer red-main steps with the anwisa Sortie queue; the supplier's verify-main files nothing" {
         $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-        $workflow = Get-Content -LiteralPath (Join-Path $root '.github/workflows/verify-main.yml') -Raw -Encoding UTF8
-        $queueArgs = [regex]::Matches($workflow, '(?m)^\s*-QueueLabel\s+(\S+)\s*$')
+        $steps = Get-Content -LiteralPath (Join-Path $root 'scripts/onboard/game-main-red.steps.yml') -Raw -Encoding UTF8
+        $queueArgs = [regex]::Matches($steps, '(?m)-Kind main -QueueLabel (\S+)\s*$')
         $queueArgs.Count | Should -Be 1
         $queueArgs[0].Groups[1].Value | Should -Be 'anwisa:sortie'
+        $workflow = Get-Content -LiteralPath (Join-Path $root '.github/workflows/verify-main.yml') -Raw -Encoding UTF8
+        $workflow | Should -Not -Match '(?m)^\s*-QueueLabel\b'
+        $workflow | Should -Not -Match 'daily-red-to-issue\.ps1'
+    }
+
+    It "refuses the supplier repository before any GitHub call, whatever the log holds" {
+        $supplier = Get-AnwisaSupplierRepo
+        Mock Resolve-Repo { $supplier }
+        $log = New-LogFile @($script:InfraHdr, "  - a.tests.ps1", "end")
+        { Invoke-DailyRedToIssueMain -LogPath $log -RunUrl $script:RunUrl -Repo $supplier -NowUtc $script:T0 } |
+            Should -Throw "*daily-red-to-issue: refused*accepts no automatically filed issues*ADR-014*"
+        Should -Invoke Invoke-Gh -Times 0 -Exactly
+        $script:Created.Count | Should -Be 0
+        $script:Commented.Count | Should -Be 0
     }
 
     # 3.1 rename release A: game workflows keep passing the legacy name.

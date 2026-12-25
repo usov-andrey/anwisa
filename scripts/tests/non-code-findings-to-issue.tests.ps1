@@ -175,10 +175,12 @@ Describe "scripts/non-code-findings-to-issue.ps1" {
         $src | Should -Match '(?s)elseif \(\$outcome\.Failures\.Count -gt 0\) \{\s*\$script:failures \+= \$outcome\.Failures'
     }
 
-    It "verify-main.yml: red only when the re-run on the same sha is red too" {
+    It "verify-main.yml: red only when the re-run on the same sha is red too; findings are reported, not filed" {
         $wf = Get-Content -LiteralPath (Join-Path (Split-Path -Parent $script:Scripts) ".github/workflows/verify-main.yml") -Raw -Encoding UTF8
         # A re-run that was not run (timed out, a gate failed) is red too.
         $wf | Should -Match "steps\.verify\.outcome == 'failure' && steps\.retry\.outcome != 'success'"
-        $wf | Should -Match 'non-code-findings-to-issue\.ps1'
+        # The supplier accepts no automatically filed issues (ADR-014): its non-code findings go to the log and the summary.
+        $wf | Should -Not -Match 'non-code-findings-to-issue\.ps1'
+        $wf | Should -Match 'verify-findings-report\.ps1'
     }
 }

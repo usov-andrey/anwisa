@@ -2,6 +2,9 @@
 # the only writes are, with -PostComment, the report comment on the audit issue and that issue
 # itself when the repository has none yet. Both issues the audit uses carry the label `journal`
 # and are found by exact title, so the script names no issue number of any repository.
+# The supplier repository accepts no automatically filed issues or issue comments (ADR-014):
+# -PostComment is refused for it before any API call, and its weekly workflow writes the report
+# to the job summary with -OutFile instead.
 [CmdletBinding()]
 param(
     [string]$Repo,
@@ -94,7 +97,7 @@ function Find-AuditJournalIssue {
 
 function New-AuditIssue {
     param([string]$RepoSlug)
-    $body = 'Permanent journal: `.github/workflows/verify-frequency-audit-weekly.yml` posts its weekly report here as a comment. ' +
+    $body = 'Permanent journal: `scripts/verify-frequency-audit.ps1 -PostComment` posts its weekly report here as a comment. ' +
         'The audit finds this issue by its exact title and the label `journal`; keep both.'
     $r = New-IntakeIssue -PipelineOwn -GhExe $script:GhExe -Repo $RepoSlug -Title $script:AuditIssueTitle -Body $body `
         -Labels @('journal', 'type:process', 'area:tooling')
@@ -183,6 +186,7 @@ function Invoke-VerifyFrequencyAuditMain {
     try {
         Set-GhOutputEncoding
         $repoSlug = Resolve-Repo -Repo $Repo -StartDir $root
+        if ($PostComment -and (Test-AnwisaSupplierRepo -Repo $repoSlug)) { throw "-PostComment refused - $(Get-AnwisaSupplierNoFilingMessage -Repo $repoSlug)" }
         $script:GhExe = Resolve-GhExe -GhPath $GhPath
         $instant = if ($NowUtc) { $NowUtc.ToUniversalTime() } else { [datetime]::UtcNow }
         $from = $instant.AddDays(-90)

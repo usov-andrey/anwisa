@@ -43,4 +43,5 @@ for verdict and remediation stamps; disputes about owner decisions follow
 APPROVED, so required body corrections must be CHANGES_REQUESTED.
 
 Behavioral side findings get separate issues through `scripts/issue-intake.ps1` after
-duplicate search; editorial findings go to the open weekly editorial issue.
+duplicate search; editorial findings go to the open weekly editorial issue. In anwisa, which
+accepts no automatically filed issues (ADR-014), both go into the review text instead.

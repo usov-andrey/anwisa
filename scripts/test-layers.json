@@ -444,6 +444,13 @@
       "reason": "New file: regression for scripts/non-code-findings-to-issue.ps1 and the verify.ps1/verify-main.yml wiring - a date, a budget and a flaky test do not turn main red; about a second, no external calls."
     },
     {
+      "file": "verify-findings-report.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "New file: regression for scripts/verify-findings-report.ps1, which puts the findings of verify-main and verify-daily into the run log and the job summary instead of an issue (ADR-014); a few seconds, no external calls."
+    },
+    {
       "file": "daily-red-to-issue.tests.ps1",
       "layer": "pr",
       "damageClass": null,

@@ -15,7 +15,9 @@ name: verify-daily
 # Cost. One full unscoped `scripts/verify.ps1` per day, split into lanes and shards (issue 4058,
 # scripts/test-lanes.json): the main lane as 5 jobs on `verify-main`, the post-merge lane
 # verify-main.yml already uses, and the template lane as 8 jobs on `probe`, one file each; never on a PR
-# `verify` runner. verify-daily-status files one defect list and publishes one status for all.
+# `verify` runner. verify-daily-status reports one list of failed items and publishes one status for
+# all. This repository accepts no automatically filed issues (ADR-014): the failed items go to the
+# run log and the job summary (scripts/verify-findings-report.ps1), not into an issue.
 # It is the price of every minute the tiered PR run saves - the "the saving is zero by construction"
 # note applies to the mechanism, not to this workflow: the saving appears only once a layout moves
 # real files into the daily layer, and this run is what makes that move legitimate.
@@ -36,9 +38,8 @@ permissions:
   # file. verify.yml does not need it because a pull_request run carries `pull-requests: read`,
   # which satisfies the same endpoint; verify-main.yml grants `issues: read` for the same
   # reason. A daily run that cannot go green is no place to defer files into.
-  # `write` (a superset of read) because a red run now files/updates its own
-  # defect through the built-in GITHUB_TOKEN - no personal token on the runner.
-  issues: write
+  # Read only: nothing in this workflow writes an issue or an issue comment.
+  issues: read
   statuses: write
 
 jobs:
@@ -120,7 +121,7 @@ jobs:
           pwsh ./scripts/step-timeout-trace.ps1 -Name "verify-daily (${{ matrix.shard }}/5)" -ExitFile "$RUNNER_TEMP/lane/verify.exit" -StartEpoch "$(cat "$RUNNER_TEMP/verify.start")" -LimitMinutes 115
 
       - name: keep the lane log for verify-daily-status
-        # verify-daily-status reads every shard's log and files one defect list for the run.
+        # verify-daily-status reads every shard's log and reports one list of failed items for the run.
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -202,7 +203,7 @@ jobs:
         run: exit 1
 
   verify-daily-status:
-    # One defect list and one commit status for all lane jobs: green only when every shard of
+    # One list of failed items and one commit status for all lane jobs: green only when every shard of
     # both lanes is green. On `verify-main`, which the main lane has released by then: a `gates`
     # job would make this a gates-lane workflow for scripts/pr-gates-invariants-check.ps1.
     needs: [verify-daily, verify-daily-template]
@@ -220,19 +221,19 @@ jobs:
           pattern: verify-daily-log-*
           path: ${{ runner.temp }}/lanes
 
-      - name: file a defect for the red daily
-        # No LLM dispatcher reads the "RED - main is broken" status any more, so the run itself
-        # opens the task: failed tests + run link, `type:defect wave:0`, born with no `status:*`; an open issue
-        # for the same test gets a "repeat" comment instead of a duplicate. One call for the
+      - name: report the failed items of the red daily
+        # This repository accepts no automatically filed issues (ADR-014): the failed items of the
+        # whole run and the run link go to the run log and the job summary. One call for the
         # whole run: every lane log goes in through -LogDir, so an item two shards both report
-        # is filed or commented once.
+        # is listed once. continue-on-error: a failed report never stops the status steps below.
         if: needs.verify-daily.result != 'success' || needs.verify-daily-template.result != 'success'
+        continue-on-error: true
         run: >-
-          pwsh ./scripts/daily-red-to-issue.ps1
+          pwsh ./scripts/verify-findings-report.ps1
+          -Title verify-daily
+          -Red
           -LogDir "${{ runner.temp }}/lanes"
           -RunUrl "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-        env:
-          GH_TOKEN: ${{ github.token }}
 
       - name: publish status (success)
         if: needs.verify-daily.result == 'success' && needs.verify-daily-template.result == 'success'

@@ -13,6 +13,8 @@ ACTIVE = '@ACTIVE_LABEL@'
 ACTIVE_ALT = '@ACTIVE_LABEL_ALT@'
 STUCK = '@STUCK_LABEL@'
 CLONE = Path('@DIR@/repo')
+# The controller-pinned anwisa clone; its factory manifest names the supplier repository.
+SUPPLIER_CLONE = Path('@DIR@/anwisa')
 
 
 class Refused(Exception):
@@ -23,6 +25,26 @@ def checkout():
     # The calling session works in a checkout of the task repository; elsewhere use the install clone.
     found = subprocess.run(['git', 'rev-parse', '--show-toplevel'], text=True, capture_output=True, timeout=10)
     return Path(found.stdout.strip()) if found.returncode == 0 and found.stdout.strip() else CLONE
+
+
+def supplier_repo(root):
+    """The supplier repository named by the pinned anwisa clone or the task checkout, '' when none is."""
+    for base in (SUPPLIER_CLONE, root):
+        try:
+            name = json.loads((base / '.anwisa/factory.json').read_text()).get('anwisaRepo')
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+    return ''
+
+
+def check_supplier(root):
+    """The supplier accepts no automatically filed issues (ADR-014); a consumer's own repository does."""
+    supplier = supplier_repo(root)
+    if supplier and supplier.lower() == REPO.lower():
+        raise Refused(f'{REPO} accepts no automatically filed issues or issue comments (ADR-014): '
+                      'report the work in the PR body instead')
 
 
 def check_acceptance(text, root):
@@ -141,8 +163,10 @@ def main():
     args = parser.parse_args()
     try:
         body = args.body_file.read_text()
+        root = checkout()
         # Refuse before any GitHub call: intake would reject the issue after it is queued.
-        check_acceptance(body + '\n\n' + marker_for(args.parent, args.kind, args.title), checkout())
+        check_supplier(root)
+        check_acceptance(body + '\n\n' + marker_for(args.parent, args.kind, args.title), root)
     except Refused as error:
         print(f'queue-child: refused, nothing filed: {error}.', file=sys.stderr)
         return 1

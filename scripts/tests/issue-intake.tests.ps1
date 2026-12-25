@@ -410,3 +410,101 @@ Describe "AC-2b: triage packet duplicate candidates and the structured PM answer
         (ConvertTo-TriagePlan -Decision ([pscustomobject]@{ issue = 9; decision = 'maybe'; reason = 'r' }) -Repo 'o/r' -Labels @()).Error | Should -Match 'not one of'
     }
 }
+
+# ADR-014, amendment of 2026-12-25: the supplier repository accepts no automatically filed issues
+# or issue comments. Its findings go to the run log and the job summary; a consumer's repository
+# keeps filing into itself through the same scripts.
+Describe "the supplier repository accepts no automatically filed issues" {
+    BeforeAll {
+        . (Join-Path (Split-Path -Parent $PSScriptRoot) 'lib\gh.ps1')
+        . (Join-Path (Split-Path -Parent $PSScriptRoot) 'lib\issue-intake.ps1')
+        $script:Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+        $script:Supplier = Get-AnwisaSupplierRepo
+        # Every executed line of every workflow of this repository, with its file and line number.
+        $script:WorkflowLines = foreach ($wf in @(Get-ChildItem -LiteralPath (Join-Path $script:Root '.github/workflows') -File | Where-Object { $_.Extension -in '.yml', '.yaml' })) {
+            $n = 0
+            foreach ($line in @(Get-Content -LiteralPath $wf.FullName -Encoding UTF8)) {
+                $n++
+                if ($line.TrimStart() -match '^#' -or -not $line.Trim()) { continue }
+                [pscustomobject]@{ File = $wf.Name; Line = $n; Text = $line }
+            }
+        }
+    }
+    BeforeEach {
+        $script:Created = @(); $script:Comments = @()
+        Mock Invoke-Gh {
+            param($GhExe, $GhArgs)
+            if ($GhArgs[1] -eq 'list') { return [pscustomobject]@{ ExitCode = 0; Output = (ConvertTo-Json -InputObject @([pscustomobject]@{ number = 5; body = (Get-IntakeBody -Body 'x' -Fingerprint 'test:a') }) -Depth 5); StdErr = '' } }
+            if ($GhArgs[1] -eq 'comment') { $script:Comments += , @($GhArgs); return [pscustomobject]@{ ExitCode = 0; Output = ''; StdErr = '' } }
+            if ($GhArgs[1] -eq 'create') { $script:Created += , @($GhArgs); return [pscustomobject]@{ ExitCode = 0; Output = "https://github.com/o/r/issues/77`n"; StdErr = '' } }
+            return [pscustomobject]@{ ExitCode = 0; Output = ''; StdErr = '' }
+        }
+    }
+    It "the manifest names the supplier this guard protects" {
+        $script:Supplier | Should -Be 'usov-andrey/anwisa'
+    }
+    It "New-IntakeIssue refuses the supplier before any GitHub call: no issue, no repeat comment" {
+        foreach ($repo in $script:Supplier, $script:Supplier.ToUpperInvariant()) {
+            foreach ($fingerprint in '', 'test:a') {
+                $r = New-IntakeIssue -GhExe gh -Repo $repo -Title 't' -Body 'b' -Labels @('type:defect') -Fingerprint $fingerprint
+                $r.Action | Should -Be 'refused'
+                $r.ExitCode | Should -Be 1
+                $r.Number | Should -Be 0
+                $r.StdErr | Should -Match 'accepts no automatically filed issues or issue comments \(ADR-014\)'
+            }
+        }
+        Should -Invoke Invoke-Gh -Times 0 -Exactly
+        $script:Created.Count | Should -Be 0
+        $script:Comments.Count | Should -Be 0
+    }
+    It "a consumer's own repository still files, and still gets the repeat comment" {
+        (New-IntakeIssue -GhExe gh -Repo 'owner-login/game-a' -Title 't' -Body 'b').Action | Should -Be 'created'
+        (New-IntakeIssue -GhExe gh -Repo 'owner-login/game-a' -Title 't' -Body 'b' -Fingerprint 'test:a').Action | Should -Be 'commented'
+        $script:Created.Count | Should -Be 1
+        $script:Comments.Count | Should -Be 1
+    }
+    It "Test-AnwisaSupplierRepo: only the manifest's supplier, and nothing when no manifest names one" {
+        Test-AnwisaSupplierRepo -Repo $script:Supplier | Should -BeTrue
+        Test-AnwisaSupplierRepo -Repo " $($script:Supplier) " | Should -BeTrue
+        Test-AnwisaSupplierRepo -Repo 'owner-login/game-a' | Should -BeFalse
+        Test-AnwisaSupplierRepo -Repo '' | Should -BeFalse
+        $empty = Join-Path ([IO.Path]::GetTempPath()) ('no-manifest-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $empty | Out-Null
+        try { Test-AnwisaSupplierRepo -Repo $script:Supplier -RepoRoot $empty | Should -BeFalse }
+        finally { Remove-Item -LiteralPath $empty -Recurse -Force }
+    }
+    It "the issue-intake.ps1 CLI exits 1 for the supplier and never runs gh" {
+        $dir = Join-Path ([IO.Path]::GetTempPath()) ('intake-cli-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        $marker = Join-Path $dir 'gh-was-called'
+        if ($IsWindows) {
+            $gh = Join-Path $dir 'gh.cmd'
+            Set-Content -LiteralPath $gh -Value "@echo called> `"$marker`"`r`n@echo https://github.com/o/r/issues/5`r`n@exit /b 0"
+        }
+        else {
+            $gh = Join-Path $dir 'gh.sh'
+            Set-Content -LiteralPath $gh -Encoding ascii -Value "#!/bin/sh`necho called > '$marker'`necho https://github.com/o/r/issues/5`nexit 0"
+            chmod +x $gh
+        }
+        try {
+            $out = & pwsh -NoProfile -File (Join-Path $script:Root 'scripts/issue-intake.ps1') -Repo $script:Supplier -Title 't' -Body 'b' -Label type:process -GhPath $gh 2>&1 | Out-String
+            $LASTEXITCODE | Should -Be 1
+            $out | Should -Match 'issue-intake: refused - .*accepts no automatically filed issues or issue comments \(ADR-014\)'
+            Test-Path -LiteralPath $marker | Should -BeFalse
+        }
+        finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    It "no workflow of this repository files an issue or an issue comment" {
+        # The filing scripts and commands; a consumer's own workflows run the same scripts for
+        # its own repository (scripts/onboard/game-main-red.steps.yml), which is not scanned here.
+        $filing = '\b(daily-red-to-issue|non-code-findings-to-issue|interactive-submit|gh-comment)\.ps1|scripts/issue-intake\.ps1|queue-child\.py|\bgh\s+issue\s+(create|comment|reopen)\b|\bgh\s+pr\s+comment\b|\s-OpenIssue\b|\s-PostComment\b|\s-IssueRepo\b|issues/[^\s''"]+/comments|\b(issues\.create|createComment)\b'
+        $offenders = @($script:WorkflowLines | Where-Object { $_.Text -match $filing } | ForEach-Object { "$($_.File):$($_.Line) $($_.Text.Trim())" })
+        $offenders | Should -BeNullOrEmpty
+    }
+    It "only expedite.yml keeps issues: write, for the priority:expedite label" {
+        $writers = @($script:WorkflowLines | Where-Object { $_.Text -match '^\s*issues:\s*write\b' } | ForEach-Object { $_.File } | Select-Object -Unique)
+        $writers | Should -Be @('expedite.yml')
+        $expedite = Get-Content -LiteralPath (Join-Path $script:Root 'scripts/expedite.ps1') -Raw -Encoding UTF8
+        $expedite | Should -Match '(?s)function Add-ExpComment[^{]*\{\s*if \(Test-AnwisaSupplierRepo -Repo \$script:ExpRepo\)'
+    }
+}

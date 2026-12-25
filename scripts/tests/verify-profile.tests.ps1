@@ -305,10 +305,12 @@ $wfText = [System.IO.File]::ReadAllText($wfPath, [System.Text.Encoding]::UTF8)
 Test-Case "runs on a Monday schedule" ($wfText -match 'cron:\s*["''][^"'']*\*\s*1["'']') "there is no Monday cron - AC-2 asks for a weekly Monday run"
 Test-Case "dedicated self-hosted verify-main lane" ($wfText -match "runs-on:[^\r\n]* \|\| 'verify-main' ") "the scheduled profile must use verify-main, leaving the verify lane for PR checks"
 Test-Case "timeout-minutes is set" ($wfText -match 'timeout-minutes:') "there is no timeout-minutes - a hung run would hold the runner for a long time"
-Test-Case "has permission to open issues" ($wfText -match 'issues:\s*write') "the workflow has no issues: write permission - it cannot open an issue"
+# This repository accepts no automatically filed issues (ADR-014): the report goes to the job summary.
+$wfCode = (($wfText -split "`r`n|`n") | Where-Object { $_.TrimStart() -notmatch '^#' }) -join "`n"
+Test-Case "writes the report to the job summary and opens no issue" ($wfCode -match '-OutFile "\$GITHUB_STEP_SUMMARY"' -and $wfCode -notmatch '-OpenIssue|-IssueRepo|issues:\s*write') "the workflow still opens an issue, or the report does not reach the job summary"
 # The second repository comes from the repository variable, so the workflow names
-# no private repository; both still go into one -Repo list, and the issue stays in this repository.
-Test-Case "profiles this repository plus VERIFY_PROFILE_EXTRA_REPOS in one -Repo list" ($wfText -match '-Repo \$\{\{ github\.repository \}\}\$\{\{ vars\.VERIFY_PROFILE_EXTRA_REPOS && format\(\x27,\{0\}\x27, vars\.VERIFY_PROFILE_EXTRA_REPOS\) \|\| \x27\x27 \}\}' -and $wfText -match '-IssueRepo \$\{\{ github\.repository \}\}') "workflow does not profile this repository together with the repositories of VERIFY_PROFILE_EXTRA_REPOS"
+# no private repository; both still go into one -Repo list.
+Test-Case "profiles this repository plus VERIFY_PROFILE_EXTRA_REPOS in one -Repo list" ($wfText -match '-Repo \$\{\{ github\.repository \}\}\$\{\{ vars\.VERIFY_PROFILE_EXTRA_REPOS && format\(\x27,\{0\}\x27, vars\.VERIFY_PROFILE_EXTRA_REPOS\) \|\| \x27\x27 \}\}') "workflow does not profile this repository together with the repositories of VERIFY_PROFILE_EXTRA_REPOS"
 
 Write-Case "Get-VerifyProfileRepoSlugs: -Repo as one comma-joined string from a bash step"
 # The seam AC-1 asks for directly: a bash `run:` step (verify-profile-weekly.yml) hands pwsh

@@ -1,5 +1,10 @@
 name: verify-frequency-audit-weekly
 
+# The weekly per-check cost/catch audit (scripts/verify-frequency-audit.ps1). This repository
+# accepts no automatically filed issues or issue comments (ADR-014), so the report goes to the run
+# log and the job summary, not to an audit issue. Issues are only read: the local verify journal
+# is found by label and title.
+
 on:
   schedule:
     # Runs after the verify profile job on their shared `verify-main` lane.
@@ -9,7 +14,7 @@ on:
 permissions:
   actions: read
   contents: read
-  issues: write
+  issues: read
   pull-requests: read
 
 jobs:
@@ -19,10 +24,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - name: audit verify checks and comment on the audit issue
+      - name: audit verify checks into the run log and the job summary
         run: >-
           pwsh ./scripts/verify-frequency-audit.ps1
           -Repo ${{ github.repository }}
-          -PostComment
+          -OutFile "$GITHUB_STEP_SUMMARY"
         env:
           GH_TOKEN: ${{ github.token }}

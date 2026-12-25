@@ -15,6 +15,8 @@
 # triage session in its next pass instead of the hourly round. Prints the issue URL.
 # A game-repo task naming an anwisa issue with area:ci|area:tooling|type:process and no
 # wires/paired marker body line (see lib/issue-intake.ps1) is refused.
+# The supplier repository itself (lib/supplier-repo.ps1) is refused before any GitHub call: it
+# accepts no automatically filed issues or issue comments (ADR-014).
 # Exit: 0 filed or commented, 1 gh failure or refused.
 
 [CmdletBinding()]
@@ -38,6 +40,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lib\issue-body-requirements.ps1')
 
 function Invoke-IssueIntakeMain {
+    if (Test-AnwisaSupplierRepo -Repo $Repo) { Write-Host "issue-intake: refused - $(Get-AnwisaSupplierNoFilingMessage -Repo $Repo)" -ForegroundColor Red; return 1 }
     $sourceError = Get-IntakeDefectSourceError -Labels (ConvertTo-IntakeLabels -Labels $Label)
     if ($sourceError) { Write-Host "issue-intake: refused - $sourceError" -ForegroundColor Red; return 1 }
     Set-GhOutputEncoding

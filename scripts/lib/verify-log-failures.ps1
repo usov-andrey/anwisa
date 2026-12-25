@@ -1,5 +1,6 @@
 # Shared parser for the failure summaries in a verify / verify-daily log.
-# Used by scripts/daily-red-to-issue.ps1 and scripts/pr-selection-replay.ps1 so a change of
+# Used by scripts/daily-red-to-issue.ps1, scripts/non-code-findings-to-issue.ps1,
+# scripts/verify-findings-report.ps1 and scripts/pr-selection-replay.ps1 so a change of
 # the summary format in verify.ps1 / run-tests.ps1 is fixed in one place.
 
 function Remove-VerifyLogPrefix {
@@ -62,4 +63,36 @@ function Get-VerifyLogRedItems {
         }
     }
     return $items.ToArray()
+}
+
+# Non-code findings of a verify log: `NONCODE-FINDING: <check> | <detail>` lines (printed by
+# scripts/verify.ps1; the first detail of a check wins), then one `flaky:<item>` finding per
+# item of -Flaky (a test that failed and passed on a re-run of the same sha).
+function Get-NonCodeFindings {
+    param([string[]]$Lines, [string[]]$Flaky = @())
+    $found = [ordered]@{}
+    foreach ($line in $Lines) {
+        if ($line -match '^NONCODE-FINDING:\s*([^|]+?)\s*\|\s*(.*)$') {
+            if (-not $found.Contains($Matches[1])) { $found[$Matches[1]] = $Matches[2] }
+        }
+    }
+    foreach ($item in $Flaky) {
+        if ($item) { $found["flaky:$item"] = "failed, then passed on a re-run of the same sha" }
+    }
+    return $found
+}
+
+# The lines of every lane log under $LogDir (sorted by job directory) and whether any lane was
+# killed by its step limit (a log with no verify.exit beside it).
+function Read-VerifyLaneLogs {
+    param([Parameter(Mandatory)][string]$LogDir, [string]$LogName = 'verify-daily.log')
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $timedOut = $false
+    $logs = @(Get-ChildItem -LiteralPath $LogDir -Filter $LogName -File -Recurse -ErrorAction SilentlyContinue |
+        Sort-Object { $_.FullName } -Culture ([cultureinfo]::InvariantCulture))
+    foreach ($log in $logs) {
+        foreach ($line in @(Get-Content -LiteralPath $log.FullName -Encoding UTF8)) { $lines.Add([string]$line) }
+        if (-not (Test-Path -LiteralPath (Join-Path $log.DirectoryName 'verify.exit') -PathType Leaf)) { $timedOut = $true }
+    }
+    return [pscustomobject]@{ Lines = $lines.ToArray(); TimedOut = $timedOut; Count = $logs.Count }
 }

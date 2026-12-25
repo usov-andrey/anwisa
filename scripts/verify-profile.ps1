@@ -7,11 +7,13 @@
 # because the only standing time gate is a flat 3x multiplier on TOTAL
 # (scripts/verify-budget.md): a run that grows from 2 to 30 minutes never gets near a ceiling
 # set at three times its baseline. This script is the missing
-# measurement, run weekly by .github/workflows/verify-profile-weekly.yml, which opens one issue
-# with its output. It measures and reports; it never edits a gate and never closes anything.
+# measurement, run weekly by .github/workflows/verify-profile-weekly.yml, which writes its output
+# to the run log and the job summary (-OutFile). It measures and reports; it never edits a gate
+# and never closes anything.
 #
 # READ-ONLY. Every GitHub call here is a GET. The one write in the whole mechanism is
-# `-OpenIssue`, which creates the weekly tracking issue and nothing else.
+# `-OpenIssue`, which creates the weekly tracking issue and nothing else. The supplier repository
+# accepts no automatically filed issues (ADR-014): the intake refuses -OpenIssue for it.
 #
 # API COST. Run listing is paginated (cheap). Job timings are fetched per run, which is one
 # call each, so the sample is bounded by -JobSample (default 60 this week / 30 last week). Stage

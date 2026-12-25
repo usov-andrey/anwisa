@@ -7,12 +7,11 @@ name: verify-profile-weekly
 # which a run growing from 2 to 30 minutes never approaches. So a process runs
 # automatically every week that improves verify and does not let it degrade. This workflow is
 # that process's clock; the judgment work -
-# deciding whether a growth is a bug to fix or a budget to revise - is done by whoever picks up
-# the issue it opens.
+# deciding whether a growth is a bug to fix or a budget to revise - is done by whoever reads
+# the report.
 #
-# The issue it opens goes to PM triage (no `status:*`) and from there into the queue as
-# ordinary work rather than sitting somewhere only this workflow knows about. That is the whole
-# difference between a measurement and a memo.
+# This repository accepts no automatically filed issues (ADR-014), so the report goes to the run
+# log and the job summary, not into a weekly issue.
 #
 # Self-hosted VPS runner: an always-on host, not a desktop that has to be logged in - and
 # because GitHub-hosted minutes are not used in this workspace at all.
@@ -25,11 +24,10 @@ on:
 
 permissions:
   contents: read
-  issues: write
   actions: read
 
 jobs:
-  open-verify-profile-issue:
+  verify-profile:
     # `verify-main`, not `[self-hosted, linux]`: the PR `verify` runners carry those default
     # labels too, so this scheduled job could take a PR check's runner.
     runs-on: ${{ github.repository == 'usov-andrey/anwisa' && github.event.repository.visibility == 'public' && 'ubuntu-latest' || 'verify-main' }}
@@ -44,23 +42,21 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
-      - name: profile verify for both repositories and open this week's issue
-        # Both repositories in one call and one issue (AC-1/AC-2): the two share a runner
+      - name: profile verify for both repositories into the run log and the job summary
+        # Both repositories in one call and one report (AC-1/AC-2): the two share a runner
         # fleet, so their queue numbers are only readable next to each other - a consumer's queue p90
-        # is anwisa's problem and the reverse. -IssueRepo pins the tracker: the issue is
-        # harness process work and belongs here, whichever repository the numbers describe.
-        # The second repository is the repository variable
+        # is anwisa's problem and the reverse. -OutFile writes the same Markdown the log shows to
+        # the job summary. The second repository is the repository variable
         # VERIFY_PROFILE_EXTRA_REPOS (comma-separated owner/name), so this file names no
         # private repository; unset, the run profiles this repository alone.
         run: >
           pwsh ./scripts/verify-profile.ps1
           -Repo ${{ github.repository }}${{ vars.VERIFY_PROFILE_EXTRA_REPOS && format(',{0}', vars.VERIFY_PROFILE_EXTRA_REPOS) || '' }}
-          -IssueRepo ${{ github.repository }}
-          -OpenIssue
+          -OutFile "$GITHUB_STEP_SUMMARY"
         env:
           # Both repositories are private, and a scheduled run's `github.token` is scoped to
           # THIS repository only - it cannot read the other repository's Actions API. When the
           # secret exists the run profiles both; when it does not, the run still profiles
-          # anwisa and the issue it opens names the repository it could not read, rather than
+          # anwisa and the report names the repository it could not read, rather than
           # dropping it silently (scripts/verify-profile.ps1 handles that half).
           GH_TOKEN: ${{ secrets.VERIFY_PROFILE_GH_TOKEN || github.token }}

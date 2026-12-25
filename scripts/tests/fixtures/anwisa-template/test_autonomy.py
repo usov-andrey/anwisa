@@ -218,6 +218,55 @@ class Autonomy(unittest.TestCase):
             self.assertEqual(len(created), 1)
             self.assertTrue(created[0][2]['body'].startswith(CRITERIA_ONLY))
 
+    def test_supplier_repository_files_nothing(self):
+        # ADR-014: the supplier repository accepts no automatically filed issues. The install's
+        # repository is the supplier when the pinned anwisa clone (or the task checkout) names it.
+        render = module('child_supplier_render', REPO / 'scripts/anwisa/mac/render.py')
+        with tempfile.TemporaryDirectory(prefix='queue-child-supplier-') as scratch:
+            scratch = Path(scratch)
+            tools = scratch / 'tools'; tools.mkdir()
+            gh = tools / 'gh'; gh.write_text(GH); gh.chmod(0o755)
+            state_path = scratch / 'state.json'
+            body = scratch / 'body.md'; body.write_text('Unmet criterion and exact resume action.')
+            install = scratch / 'install'
+            render.render(install, repo='owner/repo', directory=str(install), name='anwisa', slots=1,
+                          written_labels='anwisa', trusted_authors=['owner-login'], reviewer_login='owner-login')
+            plain = scratch / 'plain'; plain.mkdir()
+            subprocess.run(['git', 'init', '-q', str(plain)], check=True)
+            env = dict(os.environ, PATH=str(tools)+os.pathsep+os.environ['PATH'], CHILD_FIXTURE=str(state_path))
+
+            def manifest(base, supplier):
+                (base / '.anwisa').mkdir(parents=True, exist_ok=True)
+                (base / '.anwisa/factory.json').write_text(json.dumps({'anwisaRepo': supplier}))
+
+            def file():
+                state_path.write_text(json.dumps(dict(issues=[dict(number=7, id=700, state='open',
+                    labels=[{'name': 'anwisa:active'}], milestone=dict(number=13, title='Stage', state='open'))],
+                    calls=[], edges={})))
+                result = subprocess.run([sys.executable, '-B', str(install / 'queue-child.py'), '--parent', '7',
+                                         '--kind', 'remainder', '--title', 'Child work', '--body-file', str(body)],
+                                        capture_output=True, text=True, env=env, timeout=30, cwd=plain)
+                return result, json.loads(state_path.read_text())['calls']
+
+            # The pinned clone names the install's repository: refused before any GitHub call.
+            manifest(install / 'anwisa', 'Owner/Repo')
+            result, calls = file()
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn('refused, nothing filed: owner/repo accepts no automatically filed issues', result.stderr)
+            self.assertIn('ADR-014', result.stderr)
+            self.assertEqual(calls, [])
+            # A consumer install: the supplier is another repository, so the child is filed as before.
+            manifest(install / 'anwisa', 'supplier-owner/supplier')
+            result, calls = file()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(len([c for c in calls if c[:2] == ['POST', 'repos/owner/repo/issues']]), 1)
+            # No pinned clone: the task checkout's own manifest decides.
+            (install / 'anwisa/.anwisa/factory.json').unlink()
+            manifest(plain, 'owner/repo')
+            result, calls = file()
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertEqual(calls, [])
+
     def test_normal_update_delivers_to_three_install_profiles(self):
         sys.argv.insert(1, str(REPO))
         fixture = module('autonomy_update', Path(__file__).with_name('test_install_update.py'))

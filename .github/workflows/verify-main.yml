@@ -42,8 +42,10 @@ name: verify-main
 # failed test files of the red run (scripts/main-fast-recheck.ps1) and, when they pass, publishes
 # the green status that releases the red-main merge hold before the normal scoped verify runs; a final
 # `always()` step turns that status into `failure` if the full verify then does not finish green.
-# A red run files ONE defect (or comments on the open one) through
-# `scripts/daily-red-to-issue.ps1 -Kind main` and prints the race counter
+# This repository accepts no automatically filed issues (ADR-014): the findings of a run - a date
+# check, the run-time budget, a test green only on the re-run, the failed items of a red run - are
+# printed to the run log and the job summary by `scripts/verify-findings-report.ps1`, which makes
+# no GitHub call and never decides the verdict. A red run also prints the race counter
 # (`scripts/main-race-guard.ps1 -Action RaceCount`) as plain information only; the count
 # does not trigger any protection change. Settings: scripts/verify-main-config.json.
 #
@@ -68,7 +70,9 @@ concurrency:
 permissions:
   actions: write
   contents: read
-  issues: write
+  # Read only: scripts/label-dictionary-check.ps1 (run by verify.ps1) lists the labels. Nothing in
+  # this workflow writes an issue or an issue comment.
+  issues: read
   statuses: write
 
 jobs:
@@ -86,9 +90,9 @@ jobs:
     # ceiling is the sum of the step budgets plus headroom: the 8-minute fast check, the
     # 85-minute verify (the same cap as the PR lane, including its 80-minute infra watchdog,
     # because main's run can take longer than a PR's scoped run on the same tree) and the
-    # 10-minute retry total 103; 120 leaves 17 minutes for checkout, API calls, artifact upload
-    # and verdict/intake publication. It is a ceiling for a stuck run; making the run itself
-    # short is separate work.
+    # 10-minute retry total 103; 120 leaves 17 minutes for checkout, API calls, artifact upload,
+    # the findings report and verdict publication. It is a ceiling for a stuck run; making the run
+    # itself short is separate work.
     timeout-minutes: 120
 
     steps:
@@ -204,8 +208,8 @@ jobs:
         # A step killed by it fails and the job goes on to publish the red verdict; only a manual cancel of the
         # whole job skips the steps below.
         timeout-minutes: 85
-        # `| tee` leaves the log scripts/daily-red-to-issue.ps1 parses for the failed items;
-        # `shell: bash` makes the step fail on verify.ps1's exit code (pipefail).
+        # `| tee` leaves the log scripts/verify-findings-report.ps1 and the re-run plan parse for
+        # the failed items; `shell: bash` makes the step fail on verify.ps1's exit code (pipefail).
         # verify-main.exit is written only when verify.ps1 itself ended: its absence tells the next step that
         # the step limit killed it.
         shell: bash
@@ -235,7 +239,7 @@ jobs:
         id: retry
         # A red first run's failed test files run once more on the SAME sha - minutes, not a second full verify
         # (two full runs do not fit the job limit). Red twice = a real failure (red main, as
-        # before); red then green = a flaky test: reported as a task below, main stays green.
+        # before); red then green = a flaky test: reported below, main stays green.
         if: steps.guard.outputs.skip != 'true' && steps.verify.outcome == 'failure' && steps.decide.outputs.files != ''
         continue-on-error: true
         timeout-minutes: 10
@@ -244,21 +248,23 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-      - name: file tasks for non-code findings and flaky tests
-        # Date checks (GOALS.md), the run-time budget and a test green on the re-run are not a
-        # verdict on the code at this sha: one task per check, `main` is not touched. The findings
-        # are read from the full first run (the re-run covers only the failed test files).
-        if: steps.guard.outputs.skip != 'true' && (steps.verify.outcome == 'success' || steps.decide.outputs.timedout == 'false')
+      - name: report findings to the run log and the job summary
+        # This repository accepts no automatically filed issues (ADR-014). Date checks, the
+        # run-time budget and a test green on the re-run are not a verdict on the code at this
+        # sha; the failed items of a red run are. All of them are printed here and written to the
+        # job summary, read from the full first run (the re-run covers only the failed test
+        # files). continue-on-error: a failed report never stops the status steps below, and the
+        # script makes no GitHub call, so the step needs no token.
+        if: steps.guard.outputs.skip != 'true'
+        continue-on-error: true
         shell: bash
         run: |
           LOG="$RUNNER_TEMP/verify-main.log"
-          if [ "${{ steps.retry.outcome }}" = "success" ]; then
-            pwsh ./scripts/non-code-findings-to-issue.ps1 -LogPath "$LOG" -FlakyLogPath "$RUNNER_TEMP/verify-main.log" -RunUrl "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          else
-            pwsh ./scripts/non-code-findings-to-issue.ps1 -LogPath "$LOG" -RunUrl "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          fi
-        env:
-          GH_TOKEN: ${{ github.token }}
+          set -- -Title verify-main -LogPath "$LOG" -RunUrl "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          if [ "${{ steps.retry.outcome }}" = "success" ]; then set -- "$@" -FlakyLogPath "$LOG"; fi
+          if [ "${{ steps.verify.outcome }}" = "failure" ] && [ "${{ steps.retry.outcome }}" != "success" ]; then set -- "$@" -Red; fi
+          if [ "${{ steps.decide.outputs.timedout }}" = "true" ]; then set -- "$@" -TimedOut; fi
+          pwsh ./scripts/verify-findings-report.ps1 "$@"
 
       - name: keep the verify log for the next fast re-check
         if: always() && steps.guard.outputs.skip != 'true' && steps.verify.outcome == 'failure'
@@ -291,20 +297,6 @@ jobs:
           -State failure
           -Description "${{ steps.decide.outputs.timedout == 'true' && 'Post-merge verify.ps1 did not finish within its 85-min step limit: RED - main is not verified' || 'Post-merge verify.ps1 against main''s own tip (scoped to last-green..tip): RED - main is broken' }}"
           -TargetUrl "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-        env:
-          GH_TOKEN: ${{ github.token }}
-
-      - name: file or update one defect for the red main
-        # One open issue per failed item: a repeat becomes a comment, never a duplicate.
-        if: steps.guard.outputs.skip != 'true' && steps.verify.outcome == 'failure' && steps.retry.outcome != 'success'
-        run: >-
-          pwsh ./scripts/daily-red-to-issue.ps1
-          -Kind main
-          -QueueLabel anwisa:sortie
-          -HeadSha "${{ github.sha }}"
-          ${{ steps.decide.outputs.timedout == 'true' && '-TimedOut' || '' }}
-          -LogPath "$RUNNER_TEMP/verify-main.log"
-          -RunUrl "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
         env:
           GH_TOKEN: ${{ github.token }}
 

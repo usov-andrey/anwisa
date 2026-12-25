@@ -983,10 +983,11 @@ The latter enter implement with an existing issue-branch PR: that session adopts
 writes `.sortie/scm.json`, then the unchanged independent review/merge cycle takes over.
 Do not label a fresh import `stage-review`: it has no workspace SCM receipt yet.
 All installs use `anwisa:`, including the
-red-main producer's `-QueueLabel anwisa:sortie` argument to
-`scripts/daily-red-to-issue.ps1 -Kind main`. At rollout the controller must align
-the existing verify-main.yml producer with this namespace along with the live
-labels/configs. Repeats preserve review/stuck labels; native-blocker parks resume
+consumer red-main producer's `-QueueLabel anwisa:sortie` argument to
+`scripts/daily-red-to-issue.ps1 -Kind main` (`scripts/onboard/game-main-red.steps.yml`).
+anwisa's own `verify-main.yml` files nothing: anwisa accepts no automatically filed issues
+(ADR-014), so its red main goes to the run log and the job summary. At rollout the controller
+aligns the live labels/configs with this namespace. Repeats preserve review/stuck labels; native-blocker parks resume
 on the first poll after their last blocker closes unless held for the owner, backlog or a decision.
 
 Create `anwisa:` labels: sortie, stage-review, sortie-review, sortie-done,
@@ -1119,7 +1120,10 @@ protection, rehearsal and PAT retirement.
 ### Agent-created prerequisites and remainders
 
 Use the rendered `queue-child.py --parent N --kind prerequisite|remainder --title TITLE
---body-file FILE` for work derived from an active issue. Children inherit its open
+--body-file FILE` for work derived from an active issue. An install whose repository is the
+supplier named by the pinned anwisa clone's `.anwisa/factory.json` (`anwisaRepo`) is refused
+before any GitHub call: anwisa accepts no automatically filed issues (ADR-014), so the work
+goes into the PR body instead. Children inherit its open
 milestone. A missing or closed source milestone is logged for controller assignment;
 never add `no-roadmap`. Pipeline-own issues use `process_milestone` in render inputs
 (or `factoryLoop.currentMilestone` in the target repository's `scripts/gates.json`),

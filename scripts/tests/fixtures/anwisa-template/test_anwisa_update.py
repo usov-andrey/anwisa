@@ -484,7 +484,7 @@ class ConsumerKinds(Delivery):
         manifest = dict(manifest, schemaVersion=2, targetRepo=repo, anwisaRepo=LEGACY_SUPPLIER, pin=self.old,
                         projectId=name, maxPinAgeDays=14,
                         ciHosts={'runners': [{'repo': repo, 'name': 'runner', 'labels': ['self-hosted', 'gates']}]})
-        (root / pins.module.MANIFEST).write_text(json.dumps(manifest, indent=2) + '\n')
+        (root / pins.module.MANIFEST).write_text(json.dumps(manifest, indent=1) + '\n')
         pins.commit(root, 'consumer at the old pin')
         bare = self.home / (name + '.git')
         pins.module.run('git', 'clone', '--bare', '--quiet', str(root), str(bare))
@@ -547,7 +547,7 @@ class ConsumerKinds(Delivery):
         code, output, installed = self.execute()
         self.assertEqual(code, 0, output)
         self.assertEqual(sorted(call.args[:2] for call in installed.call_args_list),
-                         sorted((self.home / name, target) for name in self.installs))
+                         sorted(((self.home / name).resolve(), target) for name in self.installs))
         data = json.loads(self.api.read_text())
         self.assertEqual([pr['repo'] for pr in data['prs']], ['owner/example-consumer-a'])
         self.assertIn('supplier-install: installed ' + target, output)
@@ -575,17 +575,25 @@ class ConsumerKinds(Delivery):
         self.assertEqual(code, 0, output)
         head, changed = self.opened(repo, bare)
         self.assertEqual(changed, {pins.module.MANIFEST, 'AGENTS.md'})
-        manifest = json.loads(pins.git(bare, 'show', head + ':' + pins.module.MANIFEST))
-        self.assertEqual(manifest['pin'], self.target)
-        self.assertNotIn('gateSets', manifest)
+        # Only the pin value moves; the library keeps its own manifest formatting.
+        before = pins.git(bare, 'show', 'main:' + pins.module.MANIFEST)
+        self.assertEqual(pins.git(bare, 'show', head + ':' + pins.module.MANIFEST), before.replace(self.old, self.target))
+        self.assertNotIn('gateSets', json.loads(before))
         self.assertIn('anwisa:language', pins.git(bare, 'show', head + ':AGENTS.md'))
         self.assertEqual(installed.call_count, 1)
 
     def test_checkout_free_gates_take_a_pin_pr_that_moves_only_their_pin(self):
-        # The owned gate is checked with the bundled YAML reader of the target pin.
-        target = self.green_supplier_commit('bundled workflow reader', lambda source: shutil.copytree(
-            REPO / 'scripts/lib/workflow_yaml', source / 'scripts/lib/workflow_yaml',
-            ignore=shutil.ignore_patterns('__pycache__')))
+        # The target pin checks the owned gate with its bundled YAML reader, and the PR body
+        # with the pr-body gate's files, the ones a checkout-free consumer downloads for it.
+        listed = json.loads((REPO / 'scripts/onboard/checkout-free-files.json').read_text())['gates']['pr-body']
+
+        def pinned_files(source):
+            shutil.copytree(REPO / 'scripts/lib/workflow_yaml', source / 'scripts/lib/workflow_yaml',
+                            ignore=shutil.ignore_patterns('__pycache__'))
+            for name in listed:
+                (source / 'scripts' / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(REPO / 'scripts' / name, source / 'scripts' / name)
+        target = self.green_supplier_commit('bundled workflow reader and PR body gate', pinned_files)
         gates, body = '.github/workflows/anwisa-gates.yml', '.github/workflows/pr-body.yml'
         repo, bare = self.add_consumer('staged', {gates: STAGED_GATES, body: STAGED_BODY, 'AGENTS.md': '# Rules\n'}, {
             'secretName': 'READ_PAT', 'ownedWorkflows': [body, gates],

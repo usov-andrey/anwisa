@@ -858,8 +858,16 @@ function Invoke-OnboardMain {
                 throw 'ownedWorkflows: no generated workflow without gateSets'
             }
             Write-Host 'pin generation: .anwisa/factory.json has no gateSets; no gate workflow is generated and the language baseline is skipped, because no hosted-runner-check runs here. Only the pin moves.'
-            $manifest.pin = $Pin
-            [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 30) + "`n")
+            # Nothing else is rendered from this manifest, so keep the consumer's own formatting.
+            $text = [IO.File]::ReadAllText($manifestPath)
+            $pinValue = [regex]::new('("pin"\s*:\s*")' + [regex]::Escape([string]$manifest.pin) + '"')
+            if ($manifest.pin -and $pinValue.Matches($text).Count -eq 1) {
+                [IO.File]::WriteAllText($manifestPath, $pinValue.Replace($text, '${1}' + $Pin + '"'))
+            }
+            else {
+                $manifest.pin = $Pin
+                [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 30) + "`n")
+            }
             return 0
         }
         $runnerLabels = Get-OnboardRunnerLabels -ExistingJson ($manifest | ConvertTo-Json -Depth 30) -TargetRepo $TargetRepo

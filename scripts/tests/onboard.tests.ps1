@@ -374,12 +374,15 @@ jobs:
                 maxPinAgeDays = 14
             }
             $path = Join-Path $root '.anwisa/factory.json'
-            [IO.File]::WriteAllText($path, ($manifest | ConvertTo-Json -Depth 30) + "`n")
+            # The consumer's own formatting, which ConvertTo-Json would not reproduce.
+            $original = ($manifest | ConvertTo-Json -Depth 30 -Compress).Replace(',"', ",`n  `"") + "`n"
+            [IO.File]::WriteAllText($path, $original)
             $verify = Join-Path $root '.github/workflows/verify.yml'
             [IO.File]::WriteAllText($verify, "name: verify`non: pull_request`njobs:`n  verify:`n    runs-on: ubuntu-latest`n    steps:`n      - run: pwsh -NoProfile -File scripts/verify.ps1`n")
             $r = Invoke-Generate $root
             $r.Exit | Should -Be 0 -Because $r.Output
             $r.Output | Should -Match 'has no gateSets; no gate workflow is generated and the language baseline is skipped'
+            [IO.File]::ReadAllText($path) | Should -BeExactly $original.Replace($script:OldPin, $script:NewPin)
             $after = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
             $after.pin | Should -BeExactly $script:NewPin
             $after.PSObject.Properties.Name | Should -Not -Contain 'gateSets'

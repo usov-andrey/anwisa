@@ -333,9 +333,9 @@ with open('child.lock', 'w') as lock:
                     real = subprocess.run(['go', 'test', './internal/issuekit', '-count=1', '-v',
                                            '-run', '^TestLabelRenameBridge$'],
                                           cwd=source_tree, capture_output=True, text=True, timeout=300,
-                                          env=dict(os.environ, SORTIE_TEMPLATE_WORKFLOW=str(output / 'WORKFLOW.md'),
-                                                   SORTIE_TEMPLATE_LABEL_MAP=str(ROOT / 'label-names.json'),
-                                                   SORTIE_TEMPLATE_WRITTEN=written))
+                                          env=sortie_ci.go_test_env(SORTIE_TEMPLATE_WORKFLOW=str(output / 'WORKFLOW.md'),
+                                                                    SORTIE_TEMPLATE_LABEL_MAP=str(ROOT / 'label-names.json'),
+                                                                    SORTIE_TEMPLATE_WRITTEN=written))
                     self.assertEqual(real.returncode, 0, real.stdout + real.stderr)
                     self.assertIn('--- PASS: TestLabelRenameBridge', real.stdout)
                     shutil.rmtree(source_tree)
@@ -1149,7 +1149,7 @@ exec(sys.argv[-1])
             real = subprocess.run(['go', 'test', './internal/orchestrator', '-count=1', '-v', '-run',
                                    '^TestUntrustedAuthorsReachNoSession$|^TestTrustedAuthorsConfigRejectsBadLists$'],
                                   cwd=source_tree, capture_output=True, text=True, timeout=300,
-                                  env=dict(os.environ, SORTIE_TEMPLATE_WORKFLOW=str(output / 'WORKFLOW.md')))
+                                  env=sortie_ci.go_test_env(SORTIE_TEMPLATE_WORKFLOW=str(output / 'WORKFLOW.md')))
             self.assertEqual(real.returncode, 0, real.stdout + real.stderr)
             self.assertIn('--- PASS: TestUntrustedAuthorsReachNoSession', real.stdout)
             self.assertIn('msg="untrusted author ignored" source=review author=' + stranger, real.stdout)
@@ -1519,8 +1519,9 @@ path.write_text(json.dumps(state))
 ''')
         gh.chmod(0o755)
         state_file = self.base / 'github.json'
-        env = {**os.environ, 'PATH': str(tools) + os.pathsep + os.environ['PATH'],
-               'SORTIE_FIXTURE_STATE': str(state_file)}
+        # The fixture's own variables; the Go test below gets them without the caller's credentials.
+        fixture = {'PATH': str(tools) + os.pathsep + os.environ['PATH'], 'SORTIE_FIXTURE_STATE': str(state_file)}
+        env = {**os.environ, **fixture}
         stage = ['anwisa:sortie', 'anwisa:stage-review']
         verify = {'name': 'verify', 'bucket': 'pass'}
         verdict = {'name': 'review-required', 'bucket': 'pending'}
@@ -1631,8 +1632,8 @@ path.write_text(json.dumps(state))
                                               'checks': [], 'has_pr': False, 'issues': {'42': {'labels': stage}}}))
             real = subprocess.run(['go', 'test', './internal/orchestrator', '-run', '^TestSetupDeferralReturn',
                                    '-count=1', '-v'], cwd=source_tree, capture_output=True, text=True, timeout=300,
-                                  env=dict(env, SORTIE_TEMPLATE_RETURN_HOOK='python3 -B "' +
-                                           str(output / 'review-ready.py') + '"'))
+                                  env=sortie_ci.go_test_env(**fixture, SORTIE_TEMPLATE_RETURN_HOOK='python3 -B "' +
+                                                            str(output / 'review-ready.py') + '"'))
             self.assertEqual(real.returncode, 0, real.stdout + real.stderr)
             self.assertIn('--- PASS: TestSetupDeferralReturnReleasesStageRetry', real.stdout)
             state = json.loads(state_file.read_text())
@@ -1707,10 +1708,12 @@ printf "%s\\n" "$*" >> "$SORTIE_FIXTURE_GIT"
         state_file = self.base / 'ci.json'
         git_log = self.base / 'git.log'
         verdict = self.base / 'verdict.log'
-        env = {**os.environ, 'PATH': str(tools) + os.pathsep + os.environ['PATH'],
-               'SORTIE_FIXTURE_STATE': str(state_file), 'SORTIE_FIXTURE_GIT': str(git_log),
-               'SORTIE_FIXTURE_VERDICT': str(verdict), 'SORTIE_ISSUE_IDENTIFIER': '42',
-               'SORTIE_FIXTURE_PIN': json.loads((output / 'render-inputs.json').read_text())['anwisa_pin']}
+        # The fixture's own variables; the Go tests below get them without the caller's credentials.
+        fixture = {'PATH': str(tools) + os.pathsep + os.environ['PATH'],
+                   'SORTIE_FIXTURE_STATE': str(state_file), 'SORTIE_FIXTURE_GIT': str(git_log),
+                   'SORTIE_FIXTURE_VERDICT': str(verdict), 'SORTIE_ISSUE_IDENTIFIER': '42',
+                   'SORTIE_FIXTURE_PIN': json.loads((output / 'render-inputs.json').read_text())['anwisa_pin']}
+        env = {**os.environ, **fixture}
         shutil.copytree(ROOT, output / 'anwisa/scripts/anwisa/mac', ignore=shutil.ignore_patterns('__pycache__'))
         (output / 'bin').mkdir()
         binary = output / 'bin/sortie'
@@ -1884,9 +1887,10 @@ printf "%s\\n" "$*" >> "$SORTIE_FIXTURE_GIT"
             verdict.unlink(missing_ok=True)
             # Hook environments inherit only PATH, HOME and SORTIE_*; the same
             # stubs run inside the actual workspace lifecycle with that filter.
-            source_env = dict(env, SORTIE_TEMPLATE_BEFORE_RUN='/bin/sh "' + str(output / 'hooks/before_run.sh') + '"',
-                              SORTIE_TEMPLATE_WORKSPACE_ROOT=str(workspace.parent),
-                              SORTIE_TEMPLATE_PUBLICATION='a=/tmp/anwisa\n' + approve)
+            source_env = sortie_ci.go_test_env(
+                **fixture, SORTIE_TEMPLATE_BEFORE_RUN='/bin/sh "' + str(output / 'hooks/before_run.sh') + '"',
+                SORTIE_TEMPLATE_WORKSPACE_ROOT=str(workspace.parent),
+                SORTIE_TEMPLATE_PUBLICATION='a=/tmp/anwisa\n' + approve)
             real = subprocess.run(['go', 'test', './internal/orchestrator',
                                    '-run', '^TestSetupDeferral|^TestWorkspacePreparationBudget|^TestCredentialStartBudget', '-count=1'], cwd=source_tree,
                                   env=source_env, capture_output=True, text=True, timeout=180)

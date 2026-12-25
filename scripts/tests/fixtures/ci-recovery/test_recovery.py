@@ -59,8 +59,10 @@ class Recovery(unittest.TestCase):
         gh = bin_dir / 'gh'
         gh.write_text(f'#!{sys.executable}\n{FAKE_GH}')
         gh.chmod(0o755)
-        self.env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ['PATH'],
-                        RECOVERY_API=str(self.api_path), RECOVERY_CALLS=str(self.calls_path))
+        # The fixture's own variables; the real Sortie test gets them without the caller's credentials.
+        self.fixture = dict(PATH=str(bin_dir) + os.pathsep + os.environ['PATH'],
+                            RECOVERY_API=str(self.api_path), RECOVERY_CALLS=str(self.calls_path))
+        self.env = dict(os.environ, **self.fixture)
         self.pr = dict(state='OPEN', isDraft=False, headRefOid=SHA, baseRefName='main',
                        mergeStateStatus='BLOCKED', reviewDecision='APPROVED')
         def check(id, suite, conclusion, completed):
@@ -328,8 +330,8 @@ class Recovery(unittest.TestCase):
             subprocess.run(['git', 'apply', str(ROOT / f'sortie-{name}.patch')], cwd=build, check=True)
         target = build / 'internal/orchestrator/ci_recovery_test.go'
         shutil.copyfile(Path(__file__).with_name(target.name), target)
-        env = dict(self.env, RECOVERY_COMMAND=self.command, DIR=str(self.install), REPO='owner/game',
-                   STATE=str(self.install / '.watchdog'))
+        env = ci.go_test_env(**self.fixture, RECOVERY_COMMAND=self.command, DIR=str(self.install), REPO='owner/game',
+                             STATE=str(self.install / '.watchdog'))
         self.state.parent.mkdir(exist_ok=True)
         result = subprocess.run(['go', 'test', './internal/orchestrator', '-run', '^TestWatchdogCancelledRequiredRunThenMerge$',
                                  '-count=1', '-v'], cwd=build, env=env, capture_output=True, text=True, timeout=240)

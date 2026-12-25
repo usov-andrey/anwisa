@@ -1,5 +1,5 @@
 """anwisa-template runs Sortie's Go tests only when a PR can change Sortie's Go code, and without
-the caller's SORTIE_* settings and GitHub credentials."""
+the caller's SORTIE_* settings and credentials."""
 import importlib.util
 import json
 import os
@@ -247,7 +247,17 @@ printf '%s\n' "$FIXTURE_BASE"
                   'SORTIE_TEMPLATE_WORKFLOW': str(self.work / 'WORKFLOW.md'),
                   'GH_TOKEN': 'made-up-gh-token', 'GITHUB_TOKEN': 'made-up-github-token',
                   'GH_ENTERPRISE_TOKEN': 'made-up-enterprise-token',
-                  'GITHUB_ENTERPRISE_TOKEN': 'made-up-enterprise-token'}
+                  'GITHUB_ENTERPRISE_TOKEN': 'made-up-enterprise-token',
+                  # An agent's API key or login token is just as readable by a test, and printable.
+                  'ANTHROPIC_API_KEY': 'made-up-agent-key', 'CLAUDE_CODE_OAUTH_TOKEN': 'made-up-agent-token',
+                  'EXAMPLE_APIKEY': 'made-up-key', 'example_api_key': 'made-up-key',
+                  'EXAMPLE_CLIENT_SECRET': 'made-up-secret', 'EXAMPLE_PASSWORD': 'made-up-password',
+                  'EXAMPLE_PASSWD': 'made-up-password', 'EXAMPLE_PAT': 'made-up-pat',
+                  'EXAMPLE_CREDENTIALS_FILE': str(self.work / 'credentials.json')}
+        # Go's own settings stay, and so does a path list whose name only resembles `_PAT`.
+        kept = {'GOFLAGS': '-count=1', 'GOPATH': str(self.work / 'go-path'), 'GOCACHE': str(self.work / 'go-cache'),
+                'TMPDIR': tempfile.gettempdir(), 'HOME': str(Path.home()),
+                'PKG_CONFIG_PATH': str(self.work / 'pkg-config')}
         # The stand-in go records each command and the names in its environment, never values.
         seen = self.work / 'go-environments'
         (self.tools / 'go').write_text(f'#!{sys.executable}\nimport json, os, sys\n'
@@ -255,7 +265,7 @@ printf '%s\n' "$FIXTURE_BASE"
                                        '    stream.write(json.dumps([sys.argv[1:], sorted(os.environ)]) + "\\n")\n')
         ci, source = self.builder()
         with mock.patch.dict(os.environ, {'PATH': str(self.tools) + os.pathsep + os.environ['PATH'],
-                                          'GOFLAGS': '-count=1', **caller}):
+                                          **kept, **caller}):
             ci.main(['build', '--source', str(source), '--output', str(self.work / 'output')])
         tests = [(args, names) for args, names in map(json.loads, seen.read_text().splitlines())
                  if args[:1] == ['test']]
@@ -265,7 +275,7 @@ printf '%s\n' "$FIXTURE_BASE"
             with self.subTest(args=args):
                 self.assertEqual(sorted(set(names) & set(caller)), [])
                 # The rest of the caller's environment, Go settings included, still applies.
-                self.assertIn('GOFLAGS', names)
+                self.assertEqual(sorted(set(kept) - set(names)), [])
                 self.assertIn('PATH', names)
 
 

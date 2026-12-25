@@ -39,7 +39,7 @@ class Admission(unittest.TestCase):
                 ci.run = original
             subprocess.run(['go', 'test', './internal/scm/github', './internal/orchestrator',
                             './cmd/sortie', '-count=1', '-timeout=90s', '-run', '^TestAdmission_'],
-                           cwd=output, check=True, timeout=120)
+                           cwd=output, check=True, timeout=120, env=ci.go_test_env())
 
     def test_each_install_preserves_its_admission_settings(self):
         with tempfile.TemporaryDirectory(prefix='sortie-admission-render-') as scratch:

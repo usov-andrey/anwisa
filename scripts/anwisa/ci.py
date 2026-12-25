@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -26,10 +27,12 @@ PATCHES = ('latest-check-run', 'codex-maxline', 'priority-labels', 'setup-defer'
 # this builder (pinned tag, commit and test list) and the workflow (Go version, upstream clone).
 GO_PATHS = ('scripts/anwisa/mac/sortie-*.patch', '*.go', 'scripts/anwisa/ci.py',
             '.github/workflows/anwisa-template.yml')
-# Sortie's Go tests run without the caller's SORTIE_* settings and these GitHub credentials.
-# The patched tests read SORTIE_* variables: with SORTIE_GH_TOKEN_FILE set, for example, the
-# client under test sends that file's token instead of the test's own, and a failure prints it.
-GO_TEST_UNSET = ('GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN')
+# Sortie's Go tests run without the caller's SORTIE_* settings and any variable named like a
+# credential (GH_TOKEN, GITHUB_TOKEN, an agent API key and so on). The patched tests read SORTIE_*
+# variables: with SORTIE_GH_TOKEN_FILE set, for example, the client under test sends that file's
+# token instead of the test's own, and a failure prints it. Go's own settings (PATH, HOME, GOPATH,
+# GOCACHE, GOFLAGS, TMPDIR) match neither and still apply.
+CREDENTIAL_NAME = re.compile(r'(?i)(TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|_PAT$|CREDENTIAL)')
 
 
 def run(label, args, **kwargs):
@@ -43,10 +46,17 @@ def run(label, args, **kwargs):
         print('::endgroup::', flush=True)
 
 
+def go_test_env(**own):
+    """The caller's environment for `go test`, without SORTIE_* settings or credentials.
+
+    `own` holds the variables a test sets on purpose, such as SORTIE_TEMPLATE_WORKFLOW; they apply as given.
+    """
+    return {**{key: value for key, value in os.environ.items()
+               if not key.startswith('SORTIE_') and not CREDENTIAL_NAME.search(key)}, **own}
+
+
 def go_test(label, source, *args):
-    env = {key: value for key, value in os.environ.items()
-           if not key.startswith('SORTIE_') and key not in GO_TEST_UNSET}
-    run(label, ['go', 'test', *args], cwd=source, env=env)
+    run(label, ['go', 'test', *args], cwd=source, env=go_test_env())
 
 
 def go_tests_needed(paths):

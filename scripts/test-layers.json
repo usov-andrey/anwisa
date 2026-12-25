@@ -1424,6 +1424,13 @@
       "reason": "Issue 3954: explicit updates retire watchdog pin delivery and review routing."
     },
     {
+      "file": "session-bridge.tests.ps1",
+      "layer": "pr",
+      "damageClass": null,
+      "durationSeconds": null,
+      "reason": "Trust and delivery contract of the session bridge; real processes against a fake Telegram, about 90 s of mostly waiting."
+    },
+    {
       "file": "send-to-work.tests.ps1",
       "layer": "pr",
       "damageClass": null,

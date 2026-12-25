@@ -1049,7 +1049,8 @@ TEXT = {
     'found': '  {ok} Bot: @{bot}',
     'start': '\nStep 2 of 3. The chat with your new bot opens: press Start.',
     'owner': '  {ok} Sessions will write to you in this chat.',
-    'group': '\nStep 3 of 3. In the same chat press the button "{button}" and choose the group, or create it there.',
+    'group': '\nStep 3 of 3. In the same chat press the button "{button}" and choose the group, or create it there.\n'
+             '  Any other way works too, also on the phone: create a group with this bot and make the bot an administrator.',
     'button': 'Choose the factory group',
     'prompt': 'The last step. Press the button under the input field and choose the group where the sessions talk '
               'to each other. No group yet? Create it right there, for example "Factory".',
@@ -1108,18 +1109,19 @@ def copied_token(read, accept, pause=1):
 
 
 def messages(telegram):
-    """New messages while setup runs; the background process is stopped then."""
+    """New messages and changes of the bot's own rights while setup runs; the background process is stopped then."""
     offset = 0
     while True:
         try:
-            updates = telegram.call('getUpdates', 40, offset=offset, timeout=2, allowed_updates=['message'])
+            updates = telegram.call('getUpdates', 40, offset=offset, timeout=2,
+                                    allowed_updates=['message', 'my_chat_member'])
         except TelegramError as error:
             if error.status not in (0, 409, 429) and error.status < 500:
                 raise
             updates = time.sleep(3) or []   # no network, or the old process is still leaving
         for update in updates:
             offset = update['update_id'] + 1
-            yield update.get('message') or {}
+            yield update.get('message') or update.get('my_chat_member') or {}
         yield {}
         time.sleep(0.2)
 
@@ -1133,6 +1135,7 @@ def bind(telegram, bot, quiet):
                  and item['chat']['type'] == 'private')
     say('owner')
     say('group', button=TEXT['button'])
+    say('link', link=f"https://t.me/{bot['username']}?startgroup&admin=delete_messages")
     wanted = {'request_id': 1, 'chat_is_channel': False, 'chat_is_created': True, 'request_title': True,
               'user_administrator_rights': RIGHTS, 'bot_administrator_rights': RIGHTS}
     telegram.call('sendMessage', chat_id=owner, text=TEXT['prompt'], reply_markup={
@@ -1142,6 +1145,10 @@ def bind(telegram, bot, quiet):
         shared = item.get('chat_shared')
         if shared and item['chat']['id'] == owner:
             group, title, since = shared['chat_id'], shared.get('title', ''), time.time()
+        elif item.get('new_chat_member') and item['from']['id'] == owner and item['chat']['type'] in ('group', 'supergroup') \
+                and item['new_chat_member']['status'] in ('member', 'administrator'):
+            # The owner added the bot without the button: by the link or by hand.
+            group, title, since = item['chat']['id'], item['chat'].get('title', ''), time.time()
         elif group and item.get('migrate_to_chat_id') and item['chat']['id'] == group:
             group = item['migrate_to_chat_id']
         if not group:

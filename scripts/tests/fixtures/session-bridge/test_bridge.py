@@ -420,11 +420,25 @@ class Install(Case):
         self.telegram.person(OWNER, OWNER, f'/start {self.code(child)}', bot=MAC)
         self.telegram.person(OWNER, OWNER, bot=MAC, chat_shared={'request_id': 1, 'chat_id': FACTORY})
         for line in iter(child.stdout.readline, b''):
-            if b'startgroup' in line:
+            if b'not an administrator' in line:
                 break
         self.assertIsNone(child.poll())
         self.telegram.admins[FACTORY] = {MAC}
         self.assertIn('Factory group', child.communicate(timeout=60)[0].decode())
+
+    def test_group_may_be_connected_by_hand(self):
+        home = Path(self.root.name) / 'new'
+        child = self.setup_program(home, SETUP_TOKEN='token-mac')
+        self.telegram.admins[-666] = {MAC}
+        self.telegram.person(OWNER, OWNER, f'/start {self.code(child)}', bot=MAC)
+        until(lambda: self.texts(OWNER))
+        for person, chat in ((STRANGER, -666), (OWNER, FACTORY)):
+            with self.telegram.lock:
+                self.telegram.update('token-mac', my_chat_member={
+                    'chat': {'id': chat, 'type': 'group', 'title': str(chat)}, 'from': {'id': person},
+                    'new_chat_member': {'status': 'administrator'}})
+        self.assertEqual(child.wait(60), 0, child.communicate()[0])
+        self.assertEqual(json.loads((home / 'config.json').read_text())['factory'], FACTORY)
 
     def test_copied_token(self):
         good, bad = '123456789:' + 'g' * 35, '123456789:' + 'b' * 35

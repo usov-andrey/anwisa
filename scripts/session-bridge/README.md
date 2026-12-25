@@ -37,7 +37,8 @@ It opens the right Telegram screens and says what to press:
    clipboard and clears it. Each machine needs its own bot: Telegram gives every update to one reader.
 2. Press **Start** in the chat with the new bot. This makes you the owner.
 3. Press the button there and choose the factory group, or create it on the spot. The bot becomes
-   its administrator, which lets the bots see each other. The second machine uses the same group.
+   its administrator, which lets the bots see each other. Adding the bot by the printed link or by hand
+   works too. The second machine uses the same group.
 
 An interrupted setup goes on with the same bot. Repeat `--exclude '*/some-folder/*'` for folders whose
 sessions must stay out, such as the workspaces of an automated queue: a message must not wake a session

@@ -195,8 +195,20 @@ Test-Case 'a refused issue creation fails the run and posts nothing' ($refused.E
 $readOnly = Invoke-MadeUpAudit -Issues @() -NoPost
 Test-Case 'a run without -PostComment opens no issue' ($readOnly.Exit -eq 0 -and $readOnly.Creates.Count -eq 0 -and $script:posted.Count -eq 0) $readOnly.Text
 
+# The supplier repository accepts no automatically filed issues or automated report comments on
+# issues (ADR-014).
+$script:ghCalls = [System.Collections.Generic.List[object]]::new()
+$script:apiPaths = [System.Collections.Generic.List[string]]::new()
+$script:posted = [System.Collections.Generic.List[object]]::new()
+$supplierOutput = Invoke-VerifyFrequencyAuditMain -Repo (Get-AnwisaSupplierRepo) -GhPath $auditGh -PostComment `
+    -ApiReader { param($Path, $Jq, $Paginate) $script:apiPaths.Add($Path); return @() } `
+    -Commenter { param($Repo, $Number, $Body) $script:posted.Add($Number) } 6>&1
+$supplierText = @($supplierOutput) -join "`n"
+Test-Case 'the supplier repository refuses -PostComment before any API call' (@($supplierOutput)[-1] -eq 2 -and $script:apiPaths.Count -eq 0 -and $script:ghCalls.Count -eq 0 -and $script:posted.Count -eq 0 -and $supplierText -match 'accepts no automatically filed issues or automated report comments on issues \(ADR-014\)') $supplierText
+
 $weekly = [System.IO.File]::ReadAllText((Join-Path $script:RepoRoot '.github/workflows/verify-frequency-audit-weekly.yml'))
-Test-Case 'the weekly workflow audits the repository it runs in' ($weekly -match '-Repo \$\{\{ github\.repository \}\}\s+-PostComment') 'the workflow does not take the repository from github.repository'
+$weeklyCode = (($weekly -split "`r`n|`n") | Where-Object { $_.TrimStart() -notmatch '^#' }) -join "`n"
+Test-Case 'the weekly workflow audits the repository it runs in into the job summary, posting nothing' ($weeklyCode -match '-Repo \$\{\{ github\.repository \}\}\s+-OutFile "\$GITHUB_STEP_SUMMARY"' -and $weeklyCode -notmatch '-PostComment|issues:\s*write') 'the workflow does not take the repository from github.repository, or it still posts to an issue'
 Test-Case 'neither the workflow nor the script fixes an issue number' ("$weekly`n$auditSource" -notmatch '(?i)IssueNumber\s*=?\s*\d|issues/\d') 'an issue number is written in the workflow or the script'
 
 Complete-Tests

@@ -12,8 +12,9 @@
 # reported; the others are still applied. Exit: 0 all applied, 2 some refused, 1 gh failure.
 #
 # Hold decisions, for the two lists of the packet only: {"issue":N,"decision":"release-claim",
-# "reason":".."} (status:next - or status:backlog + a signal in the loop task when the claim expired
-# before), {"issue":N,"decision":"pr-to-next","reason":".."} and {"pr":M,"decision":"pr-close","reason":".."}.
+# "reason":".."} (status:next - or status:backlog when the claim expired before, with a
+# `triage-apply: SIGNAL ...` line for the PM in this output; it writes nowhere else),
+# {"issue":N,"decision":"pr-to-next","reason":".."} and {"pr":M,"decision":"pr-close","reason":".."}.
 
 [CmdletBinding()]
 param(
@@ -77,6 +78,8 @@ function Invoke-TriageApplyMain {
                 if ($r.ExitCode -ne 0) { Write-Host "triage-apply: gh $($call[0..2] -join ' ') failed: $($r.StdErr)" -ForegroundColor Red; return 1 }
             }
             Write-Host "triage-apply: $(if ($plan.Pr) { "PR #$($plan.Pr)" } else { "#$($plan.Issue)" }) -> $($plan.Decision)"
+            # The PM's signal is output only: no comment in another repository or issue.
+            if ($plan.Signal) { Write-Host "triage-apply: SIGNAL $($plan.Signal)" -ForegroundColor Yellow }
             continue
         }
         $labels = @()

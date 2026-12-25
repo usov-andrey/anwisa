@@ -291,11 +291,11 @@ try {
     $dailyCode = (($dailyText -split "`r`n|`n") | Where-Object { $_.TrimStart() -notmatch '^#' }) -join "`n"
     Test-Case "no AutoScopeBaseRef in any executed line" ($dailyCode -notmatch 'AutoScopeBaseRef') "range-narrowing here would recreate exactly the gap this workflow exists to close"
     $defaultBranchGuard = [regex]::Escape("github.ref == format('refs/heads/{0}', github.event.repository.default_branch)")
-    # One defect step for the whole run, in the status job, which runs only on the default branch.
-    Test-Case "defect filing requires the default branch" (
-        [regex]::Matches($dailyCode, "(?m)^\s*- name: file a defect for the red daily$").Count -eq 1 -and
-        $dailyCode -match "(?m)^  verify-daily-status:\n(?:\s+[^\n]*\n)*?\s+if: always\(\) && $defaultBranchGuard\n(?:\s+[^\n]*\n)*?\s*- name: file a defect for the red daily\n"
-    ) "a manual branch run must report its own job result without opening a main-red defect"
+    # One failed-items report for the whole run, in the status job, which runs only on the default branch.
+    Test-Case "the failed-items report requires the default branch" (
+        [regex]::Matches($dailyCode, "(?m)^\s*- name: report the failed items of the red daily$").Count -eq 1 -and
+        $dailyCode -match "(?m)^  verify-daily-status:\n(?:\s+[^\n]*\n)*?\s+if: always\(\) && $defaultBranchGuard\n(?:\s+[^\n]*\n)*?\s*- name: report the failed items of the red daily\n"
+    ) "a manual branch run must report its own job result without a main-red report"
     Test-Case "main status publication requires the default branch" (
         $dailyCode -match "(?m)^  verify-daily-status:\n(?:\s+[^\n]*\n)*?\s+if: always\(\) && $defaultBranchGuard$"
     ) "a manual branch run must report its own job result without publishing main's status"

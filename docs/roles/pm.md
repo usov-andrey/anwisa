@@ -7,7 +7,8 @@ recording owner decisions, not code, PR review or merging.
 ## Triage and owner decisions
 
 - Search before filing via `scripts/issue-intake.ps1`. Split pipeline-wide orders once.
-  Implement in anwisa. Game integration tasks carry `Wires anwisa#N`.
+  Implement in anwisa. Game integration tasks carry `Wires anwisa#N`. anwisa itself accepts
+  no automatically filed issues (ADR-014): the intake refuses it.
 - Use `anwisa:sortie` for the approved Sortie queue and `anwisa:sortie-done` for completed
   work; stage/state labels use `anwisa:*`. Do not queue unrelated side findings yourself.
 - Check `main-red` against current-main CI before queueing; if green, record the fixing

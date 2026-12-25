@@ -30,6 +30,12 @@ with (base / 'transaction.lock').open('w') as lock:
         output = '\n'.join(['OPEN', *state['labels']])
     elif args[:2] == ['pr', 'list']:
         output = '7'
+    elif args[:2] == ['pr', 'comment']:
+        # A PR comment by the install's App; later comment reads return it.
+        body = args[args.index('--body') + 1]
+        state.setdefault('pr_comments', []).append(body)
+        state.setdefault('comments', []).append({'body': body, 'created_at': '2026-10-23T02:00:00Z',
+                                                 'user': {'login': 'fixture-app[bot]', 'type': 'Bot'}})
     elif args[:2] == ['issue', 'list']:
         output = json.dumps(state['decisions'] if args[args.index('--state') + 1] == 'open'
                             else state.get('closed_decisions', []))

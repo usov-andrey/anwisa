@@ -47,7 +47,8 @@ require the corresponding issue contract, not a description-only permission patc
   action in `.sortie/progress.md`; use `.sortie/status` with `blocked` only when human
   intervention is needed, then end the turn for Sortie.
 - File side findings through `scripts/issue-intake.ps1` after searching for duplicates;
-  do not queue them yourself. Use `anwisa:*` for Sortie state labels.
+  do not queue them yourself. In anwisa, which accepts no automatically filed issues
+  (ADR-014), list them in the PR body instead. Use `anwisa:*` for Sortie state labels.
   For red `origin/main`, pass `-Label main-red`.
 - A blocker is a native blocked-by relation to an OPEN issue; record the concrete resume
   action. Re-read the premise when it closes. Owner questions go to the PM.

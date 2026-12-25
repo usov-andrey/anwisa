@@ -54,6 +54,8 @@ body in files outside the checkout. Run `pwsh -File scripts/interactive-submit.p
 It supplies Closes/tests-head and queues the ready PR for ordinary Sortie adoption → independent
 review → green-head merge, without an owner step. Retry after interruption.
 Text documents only; code changes use an ordinary task with its implementation/live-check contract.
+While anwisa accepts no automatically filed issues (ADR-014), the command refuses before its test
+run and any GitHub write: an interactive document goes up as an ordinary PR instead.
 
 One PR, one reason (advisory). Above 500 changed lines (excluding `worklogs/**`),
 add `PR size: <reason>`; run `scripts/pr-size-check.ps1` before opening.

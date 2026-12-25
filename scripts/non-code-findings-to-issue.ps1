@@ -9,6 +9,10 @@
 # -Flaky <test file> ... adds one `flaky:<item>` finding per item (green on the re-run); a
 # comma-joined value is split, as `pwsh -File` binds `-Flaky a,b` as one string.
 #
+# Consumer repositories call it for their own repository (scripts/onboard/game-main-red.steps.yml).
+# The supplier repository accepts no automatically filed issues (ADR-014): the intake refuses it,
+# and the supplier's own workflows print these findings with scripts/verify-findings-report.ps1.
+#
 #   pwsh scripts/non-code-findings-to-issue.ps1 -LogPath verify-main.log -RunUrl <url> [-Flaky a,b] [-Repo o/r]
 
 [CmdletBinding()]
@@ -31,20 +35,6 @@ $root = Split-Path -Parent $PSScriptRoot
 . "$PSScriptRoot\lib\gh.ps1"
 . "$PSScriptRoot\lib\issue-intake.ps1"
 . "$PSScriptRoot\lib\verify-log-failures.ps1"
-
-function Get-NonCodeFindings {
-    param([string[]]$Lines, [string[]]$Flaky = @())
-    $found = [ordered]@{}
-    foreach ($line in $Lines) {
-        if ($line -match '^NONCODE-FINDING:\s*([^|]+?)\s*\|\s*(.*)$') {
-            if (-not $found.Contains($Matches[1])) { $found[$Matches[1]] = $Matches[2] }
-        }
-    }
-    foreach ($item in $Flaky) {
-        if ($item) { $found["flaky:$item"] = "failed, then passed on a re-run of the same sha" }
-    }
-    return $found
-}
 
 function Invoke-NonCodeFindingsToIssue {
     param([string]$LogPath, [string]$RunUrl, [string]$Repo, [string]$GhPath, [string]$StartDir, [string[]]$Flaky, [string]$FlakyLogPath, [string[]]$Labels = @("type:defect", "area:ci"))

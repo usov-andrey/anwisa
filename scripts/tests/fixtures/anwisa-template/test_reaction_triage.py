@@ -159,6 +159,44 @@ class Reaction(unittest.TestCase):
         self.finish(self.start())
         self.assert_handoff()
 
+    def test_supplier_install_requests_the_decision_on_the_pr_and_files_no_issue(self):
+        # The pinned anwisa clone names this repository as the supplier, in another spelling.
+        manifest = self.install / 'anwisa/.anwisa/factory.json'
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps({'anwisaRepo': 'https://github.com/Owner/Game.git'}))
+        # The first attempt stops after the comment; the retry must not post it again.
+        self.save(fail_remove=True)
+        self.finish(self.start(), success=False)
+        self.finish(self.start())
+        state = self.state()
+        calls = [json.loads(line) for line in (self.base / 'calls.jsonl').read_text().splitlines()]
+        self.assertFalse([c for c in calls if c['call'].startswith('issue create')])
+        self.assertEqual(state['decisions'], [])
+        self.assertEqual(state['labels'], [])
+        self.assertEqual(len(state['pr_comments']), 1, state['pr_comments'])
+        request = state['pr_comments'][0]
+        self.assertTrue(request.startswith('This repository accepts no automatically filed issues (ADR-014)'), request)
+        self.assertIn('Unmet criteria for the owner', request)
+        issue, pr = '42', '7'
+        self.assertIn(f'Decision needed for [owner/game#{issue}]', request)
+        self.assertEqual(request.splitlines()[-1], f'decide-pr: owner/game#{pr}')
+        # A rejected round after the request asks again; the earlier request does not hide it.
+        self.save(labels=[ACTIVE, STAGE, HANDOFF], reviews=state['reviews'] + [
+            {'state': 'CHANGES_REQUESTED', 'body': 'verdict: CHANGES_REQUESTED\nagain', 'user': {'login': 'reviewer-login'},
+             'submitted_at': '2026-10-23T03:00:00Z', 'html_url': 'https://github.invalid/review'}])
+        self.finish(self.start())
+        self.assertEqual(len(self.state()['pr_comments']), 2)
+        self.assertEqual(self.state()['labels'], [])
+        self.assertEqual(self.state()['decisions'], [])
+
+    def test_consumer_install_beside_another_supplier_still_opens_the_decision_issue(self):
+        manifest = self.install / 'anwisa/.anwisa/factory.json'
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps({'anwisaRepo': 'owner/anwisa'}))
+        self.finish(self.start())
+        self.assert_handoff()
+        self.assertNotIn('pr_comments', self.state())
+
     def test_profile_triage_prompt_reaches_the_decision_verbatim(self):
         # The fragment reaches the hook's expanding here-document; shell syntax and the document's own
         # delimiter on a line of its own are prose.

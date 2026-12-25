@@ -207,17 +207,17 @@ function Select-TriageBacklogPrs {
     return @($out)
 }
 
-# Pure: one PM hold decision -> {Issue; Pr; Decision; Calls = gh arg arrays; Release; Error}.
+# Pure: one PM hold decision -> {Issue; Pr; Decision; Calls = gh arg arrays; Release; Signal; Error}.
 # release-claim {issue, reason}: (Release = $true) status:next - or, when the
 # claim already expired once before (PriorReleases >= 1), status:backlog with the reason prefixed "worker does not survive"
-# and a signal comment in -LoopIssue of -LoopRepo. pr-to-next {issue, wave, reason}: the held task goes
+# and a one-line Signal for the PM, which triage-apply.ps1 prints; every call stays in -Repo, on the
+# task itself. pr-to-next {issue, wave, reason}: the held task goes
 # backlog -> next, the PR moves on. pr-close {pr, reason}: the PR is closed with the reason.
 # -StaleClaims / -BacklogPrs are the rows the code listed: a decision on anything else is refused.
 function ConvertTo-TriageHoldPlan {
     param(
         [Parameter(Mandatory = $true)]$Decision, [Parameter(Mandatory = $true)][string]$Repo,
         [object[]]$StaleClaims = @(), [object[]]$BacklogPrs = @(), [string[]]$Labels = @(),
-        [string]$LoopRepo, [int]$LoopIssue = 1837,
         # The cycle's places, the status:next queue size now (the released task is not in it) and the task's
         # label events: the second release (-> status:backlog) goes through the shared queue guard (Places 0 = none).
         [int]$Places = 0, [int]$QueueSize = 0, [object[]]$StatusEvents = @()
@@ -226,7 +226,7 @@ function ConvertTo-TriageHoldPlan {
     $n = [int]$Decision.issue
     $pr = [int]$Decision.pr
     $reason = ([string]$Decision.reason).Trim()
-    $fail = { param($msg) [pscustomobject]@{ Issue = $n; Pr = $pr; Decision = $d; Calls = @(); Release = $false; Error = $msg } }
+    $fail = { param($msg) [pscustomobject]@{ Issue = $n; Pr = $pr; Decision = $d; Calls = @(); Release = $false; Signal = ''; Error = $msg } }
     if ($script:TriageHoldDecisions -notcontains $d) { return (& $fail "decision '$d' is not one of: $($script:TriageHoldDecisions -join ', ')") }
     if (-not $reason) { return (& $fail 'reason (one line) is required') }
     $calls = [System.Collections.Generic.List[object]]::new()
@@ -236,6 +236,7 @@ function ConvertTo-TriageHoldPlan {
             if (-not $row) { return (& $fail "#$n is not in the stale-claim list of this pass") }
             $toBacklog = ([int]$row.PriorReleases -ge 1)
             $kept = ''
+            $signal = ''
             if ($toBacklog -and $Places -gt 0) {
                 # The task would leave the queue path for the backlog; the guard may keep it in status:next.
                 $verdict = Test-QueueRemovalAllowed -Labels $Labels -QueueSize ($QueueSize + 1) -Places $Places -StatusEvents $StatusEvents -RuleId 'pm-release-claim'
@@ -244,14 +245,13 @@ function ConvertTo-TriageHoldPlan {
             if ($toBacklog) {
                 $calls.Add(@('issue', 'edit', "$n", '--repo', $Repo, '--add-label', 'status:backlog'))
                 $calls.Add(@('issue', 'comment', "$n", '--repo', $Repo, '--body', "$($script:TriageReleaseMarker): second time in a row, ``status:backlog``. Reason: the worker does not survive: $reason"))
-                if (-not $LoopRepo) { $LoopRepo = Get-AnwisaSupplierRepo }
-                $calls.Add(@('issue', 'comment', "$LoopIssue", '--repo', $LoopRepo, '--body', "PM: $Repo#$n went stale a second time in a row, moved to ``status:backlog``. The worker does not survive: $reason"))
+                $signal = "PM: $Repo#$n went stale a second time in a row, moved to ``status:backlog``. The worker does not survive: $reason"
             }
             else {
                 $calls.Add(@('issue', 'edit', "$n", '--repo', $Repo, '--add-label', 'status:next'))
                 $calls.Add(@('issue', 'comment', "$n", '--repo', $Repo, '--body', "${script:TriageReleaseMarker}: claim released (no activity for $($row.IdleMinutes) min, no live agent), ``status:next``.$(if ($kept) { " Second time in a row, but it does not go to the backlog - queue guard: $kept; a PM finding." }) $reason"))
             }
-            return [pscustomobject]@{ Issue = $n; Pr = 0; Decision = $d; Calls = $calls.ToArray(); Release = $true; Error = '' }
+            return [pscustomobject]@{ Issue = $n; Pr = 0; Decision = $d; Calls = $calls.ToArray(); Release = $true; Signal = $signal; Error = '' }
         }
         'pr-to-next' {
             $row = @($BacklogPrs | Where-Object { [int]$_.Issue -eq $n }) | Select-Object -First 1
@@ -265,7 +265,7 @@ function ConvertTo-TriageHoldPlan {
             $calls.Add(@('pr', 'close', "$pr", '--repo', $Repo, '--comment', "PM: PR closed, task #$($row.Issue) is in ``status:backlog``. Reason: $reason"))
         }
     }
-    return [pscustomobject]@{ Issue = $n; Pr = $pr; Decision = $d; Calls = $calls.ToArray(); Release = $false; Error = '' }
+    return [pscustomobject]@{ Issue = $n; Pr = $pr; Decision = $d; Calls = $calls.ToArray(); Release = $false; Signal = ''; Error = '' }
 }
 
 # A token that appears in more open issues than this says nothing about duplicates

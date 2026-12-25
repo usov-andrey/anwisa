@@ -3,6 +3,9 @@
 # Commit first. Supply an English task contract and an English PR body outside the checkout;
 # this command supplies Closes/tests-head. State in .sortie/interactive-submit.json resumes
 # recorded steps on the same head. No approval, merge, protection or live-install writes here.
+# The supplier repository that this source's manifest names accepts no automatically filed
+# issues (ADR-014, amendment of 2026-12-25): there the command refuses before the test run and
+# any GitHub write, and the document goes up as an ordinary pull request.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Title,
@@ -41,6 +44,7 @@ try {
     $repo = Invoke-SubmitCommand gh @('repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner')
     $supplier = Get-AnwisaSupplierRepo -RepoRoot $root
     if ($repo -ne $supplier) { throw "This intake is authorized only for $supplier." }
+    if (Test-AnwisaSupplierRepo -Repo $repo) { throw "interactive-submit: refused - $(Get-AnwisaSupplierNoFilingMessage -Repo $repo)" }
     $null = Invoke-SubmitCommand git @('fetch', 'origin', 'main')
     $sha = Invoke-SubmitCommand git @('rev-parse', 'HEAD')
     $diff = (Invoke-SubmitCommand git @('-c', 'core.quotePath=false', 'diff', '--name-status', '-M', 'origin/main...HEAD')) -split "`n"

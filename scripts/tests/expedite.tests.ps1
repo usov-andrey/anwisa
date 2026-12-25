@@ -158,6 +158,27 @@ Describe 'expedite lane' {
             ($log -join "`n") | Should -Match 'lane=expedite'
         }
 
+        It 'in the supplier repository: labels and dispatch as usual, the reason goes to the log and the job summary, no comment (ADR-014)' {
+            # The mocked repository o/r stands in for the supplier the manifest names.
+            Mock Get-AnwisaSupplierRepo { 'o/r' }
+            $summary = Join-Path ([IO.Path]::GetTempPath()) ('expedite-summary-' + [guid]::NewGuid().ToString('N') + '.md')
+            $saved = $env:GITHUB_STEP_SUMMARY
+            $env:GITHUB_STEP_SUMMARY = $summary
+            try {
+                $log = Invoke-ExpediteMain -Pr 1402 -Reason 'blocks every loop worker'
+                $script:Calls | Should -Contain 'api -X POST repos/o/r/issues/1402/labels -f labels[]=priority:expedite'
+                $script:Calls | Should -Contain 'api -X POST repos/o/r/issues/1401/labels -f labels[]=priority:expedite'
+                @($script:Calls | Where-Object { $_ -match '/comments\b|^(issue|pr) comment ' }).Count | Should -Be 0
+                $script:Calls | Should -Contain 'workflow run verify.yml --repo o/r --ref fix/issue-1401 -f pr=1402 -f lane=expedite'
+                @($log | Where-Object { $_ -match '^#140[12], not posted as a comment \(ADR-014\): .*blocks every loop worker' }).Count | Should -Be 2
+                ([IO.File]::ReadAllText($summary)) | Should -Match '(?s)#### expedite: #1402.*blocks every loop worker'
+            }
+            finally {
+                $env:GITHUB_STEP_SUMMARY = $saved
+                Remove-Item -LiteralPath $summary -Force -ErrorAction SilentlyContinue
+            }
+        }
+
         It 'an explicit call without -Reason is refused' {
             { Invoke-ExpediteMain -Pr 1402 } | Should -Throw '*-Reason*'
         }

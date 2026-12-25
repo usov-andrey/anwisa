@@ -16,7 +16,11 @@ foreach ($file in Get-ChildItem (Join-Path $script:RepoRoot 'scripts') -Recurse 
         $n -is [Management.Automation.Language.ExpandableStringExpressionAst]
     }, $true) | ForEach-Object { $_.Value }) -join "`n"
 }
-$workflowCalls = @(Get-ChildItem (Join-Path $script:RepoRoot '.github/workflows') -Filter '*.yml' | ForEach-Object {
+# The consumer workflow templates (scripts/onboard/*.yml) are rendered into every consumer's
+# workflows, so a call there is a production caller in the consumer's own repository.
+$workflowFiles = @(Get-ChildItem (Join-Path $script:RepoRoot '.github/workflows') -Filter '*.yml') +
+    @(Get-ChildItem (Join-Path $script:RepoRoot 'scripts/onboard') -Filter '*.yml')
+$workflowCalls = @($workflowFiles | ForEach-Object {
     Get-Content -LiteralPath $_.FullName | Where-Object { $_ -match '^\s*(?:run:\s*|pwsh\s+)' }
 }) -join "`n"
 $hookCommands = @()

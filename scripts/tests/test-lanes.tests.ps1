@@ -7,7 +7,8 @@
 #   2. The live lane data: every listed file exists once, the two lanes cover every file, and
 #      the daily's shards of each lane cover it once.
 #   3. Wiring: verify.ps1 narrows its selection by lane and shard before it plans coverage; the
-#      daily runs every shard as its own job and files one defect list and one status for all;
+#      daily runs every shard as its own job and reports one list of failed items and one status
+#      for all, filing nothing (ADR-014);
 #      the required PR check runs the main lane and depends on all template shards; every
 #      verify step that can time out starts the sampler, whose summary carries the load figures.
 #   4. The required PR verdict tolerates skipped lanes only on valid same-head reuse.
@@ -128,7 +129,7 @@ $lanePlanUse = $verifyCode.IndexOf('$script:coverage.Mode = $laneCoverage.Mode')
 Test-Case "verify.ps1 plans a lane job's coverage from the pre-lane scope" ($verifyCode -match "\`$preLaneMode = if \(\`$tieredApplied\) \{ 'tiered' \} elseif \(\`$OnlyInfraFiles\.Count -gt 0\) \{ 'narrowed' \} else \{ 'full' \}" -and $lanePlanCall -gt $verifyCode.IndexOf('$preLaneMode = ') -and $lanePlanUse -gt $modePlan) "plan call at $lanePlanCall, use at $lanePlanUse, mode plan at $modePlan"
 Test-Case "verify.ps1 keeps the lane scope over the child's label and prints the lane fields" ($verifyCode -match "if \(-not \`$script:coverage\.Lane\) \{ \`$script:coverage\.Mode = \`$groundTruth\.Mode \}" -and $verifyCode -match 'Test-InfraLaneChildMode -PreLaneMode \$script:coverage\.Mode -ChildMode \$groundTruth\.Mode' -and $verifyCode -match '-Lane \$reportLane -Shard \$script:coverage\.Shard -OtherLaneCount \$script:coverage\.OtherLaneFiles') 'a lane job would print scope=narrowed or drop its lane fields'
 
-Write-Case "verify-daily.yml runs every shard of both lanes and files one defect list and one status for all"
+Write-Case "verify-daily.yml runs every shard of both lanes and reports one list of failed items and one status for all"
 $daily = [System.IO.File]::ReadAllText((Join-Path $script:RepoRoot '.github/workflows/verify-daily.yml'), [System.Text.Encoding]::UTF8)
 $mainJob = Get-CodeLines (Get-JobBlock $daily 'verify-daily')
 $templateJob = Get-CodeLines (Get-JobBlock $daily 'verify-daily-template')
@@ -145,10 +146,10 @@ Test-Case "the template jobs do not wait for the main jobs" ($templateJob -notma
 foreach ($lane in @(@{ Name = 'main'; Text = $mainJob }, @{ Name = 'template'; Text = $templateJob })) {
     Test-Case "every $($lane.Name) shard keeps its log, even when red" ($lane.Text -match "if: always\(\)\s+uses: actions/upload-artifact@\S+ # v4\.6\.2\s+with:\s+name: verify-daily-log-$($lane.Name)-\$\{\{ matrix\.shard \}\}\s+path: \$\{\{ runner\.temp \}\}/lane/") $lane.Text
     Test-Case "a red $($lane.Name) shard fails its job" ($lane.Text -match "if: steps\.verify\.outcome == 'failure'\s+run: exit 1") $lane.Text
-    Test-Case "no $($lane.Name) shard files a defect or publishes the status itself" ($lane.Text -notmatch 'daily-red-to-issue|publish-ci-status') 'a shard would file per job or publish green for all'
+    Test-Case "no $($lane.Name) shard files a defect, reports the run or publishes the status itself" ($lane.Text -notmatch 'daily-red-to-issue|verify-findings-report|publish-ci-status') 'a shard would report per job or publish green for all'
 }
 Test-Case "the status job needs both lanes and runs when either fails" ($statusJob -match 'needs: \[verify-daily, verify-daily-template\]' -and $statusJob -match 'if: always\(\) && ') $statusJob
-Test-Case "the status job reads every lane log and files once for the run" ($statusJob -match 'pattern: verify-daily-log-\*' -and @([regex]::Matches($statusJob, 'daily-red-to-issue\.ps1')).Count -eq 1 -and $statusJob -match '-LogDir "\$\{\{ runner\.temp \}\}/lanes"') $statusJob
+Test-Case "the status job reads every lane log and reports once for the run, filing nothing" ($statusJob -match 'pattern: verify-daily-log-\*' -and @([regex]::Matches($statusJob, 'verify-findings-report\.ps1')).Count -eq 1 -and $statusJob -match '-LogDir "\$\{\{ runner\.temp \}\}/lanes"' -and $statusJob -notmatch 'daily-red-to-issue|non-code-findings-to-issue') $statusJob
 Test-Case "green status only when both lanes are green" ($statusJob -match "if: needs\.verify-daily\.result == 'success' && needs\.verify-daily-template\.result == 'success'\s+run: >-\s+pwsh \./scripts/publish-ci-status\.ps1[^\n]*\n[^\n]*\n[^\n]*\n\s+-State success") $statusJob
 Test-Case "red status when either lane is not green" ($statusJob -match "if: needs\.verify-daily\.result != 'success' \|\| needs\.verify-daily-template\.result != 'success'\s+run: >-\s+pwsh \./scripts/publish-ci-status\.ps1[^\n]*\n[^\n]*\n[^\n]*\n\s+-State failure") $statusJob
 

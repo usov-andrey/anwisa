@@ -7,7 +7,9 @@ name: expedite
 #   sync  - an issue or PR got priority:expedite / conveyor-blocker, or a PR opened:
 #           scripts/expedite.ps1 -Sync labels the PR + issue, records the reason and dispatches
 #           verify.yml onto the reserved runner (or frees a regular runner when that one is busy
-#           with another urgent PR). A non-urgent PR is a no-op.
+#           with another urgent PR). A non-urgent PR is a no-op. In this repository
+#           (ADR-014) expedite posts no comment: the reason and the preempt log go to the run
+#           log and the job summary.
 #   clear - a PR or issue carrying priority:expedite closed: scripts/expedite.ps1 -Clear removes
 #           the label.
 #
@@ -31,6 +33,8 @@ on:
   pull_request:
     types: [opened, reopened, labeled, closed]
 
+# issues: write and pull-requests: write edit the priority:expedite label only; scripts/expedite.ps1
+# posts no comment in this repository.
 permissions:
   contents: read
   issues: write

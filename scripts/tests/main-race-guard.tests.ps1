@@ -156,7 +156,7 @@ Describe ".github/workflows/verify-main.yml shape" {
         $steps.Count | Should -Be 3
         # The 07.10 incident: the first run took 50 min (18:09 -> 18:59); the full verify budget must hold it.
         [int][regex]::Match($script:Code, "(?s)- name: verify\n        id: verify\n.*?timeout-minutes: (\d+)").Groups[1].Value | Should -BeGreaterOrEqual 50
-        # Checkout, guard, last-green search and the publish/defect steps get the rest (>= 10 min).
+        # Checkout, guard, last-green search and the report/publish steps get the rest (>= 10 min).
         (($steps | Measure-Object -Sum).Sum + 10) | Should -BeLessOrEqual $job
         $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
         (Get-Content -LiteralPath (Join-Path $repoRoot 'scripts/lib/main-fix.ps1') -Raw) | Should -Match "\`$script:FactoryMainJobLimitMinutes = $job\b"
@@ -178,8 +178,22 @@ Describe ".github/workflows/verify-main.yml shape" {
         $m.Groups[1].Value | Should -Match "steps\.retry\.outcome != 'success'"
     }
 
-    It "a red run files or updates one defect and prints the race counter" {
-        $script:Code | Should -Match 'daily-red-to-issue\.ps1\s*\n\s*-Kind main'
+    It "a red run reports its failed items to the log and the job summary, files nothing, and prints the race counter" {
+        $script:Code | Should -Not -Match 'daily-red-to-issue\.ps1|non-code-findings-to-issue\.ps1|issue-intake\.ps1'
+        $m = [regex]::Match($script:Code, "(?s)- name: report findings to the run log and the job summary\n(.*?)\n      - name: ")
+        $m.Success | Should -BeTrue
+        $step = $m.Groups[1].Value
+        # Gated only by the guard, never by the verdict, so a red run reports too; a red verify
+        # reaches it because the verify step itself carries continue-on-error.
+        $step | Should -Match "(?m)^        if: steps\.guard\.outputs\.skip != 'true'$"
+        $verify = [regex]::Match($script:Code, "(?s)- name: verify\n(.*?)\n      - name: ")
+        $verify.Groups[1].Value | Should -Match '(?m)^        continue-on-error: true$'
+        $step | Should -Match '(?m)^        continue-on-error: true$'
+        $step | Should -Match 'pwsh \./scripts/verify-findings-report\.ps1 "\$@"'
+        $step | Should -Match "steps\.verify\.outcome \}\}`" = `"failure`" \] && \[ `"\$\{\{ steps\.retry\.outcome \}\}`" != `"success`" \]; then set -- `"\$@`" -Red"
+        $step | Should -Not -Match 'GH_TOKEN'
+        # Before both verdict steps, so a finding is in the summary whichever status the run publishes.
+        $script:Code.IndexOf('- name: report findings to the run log') | Should -BeLessThan $script:Code.IndexOf('- name: publish status (success)')
         $script:Code | Should -Match 'main-race-guard\.ps1 -Action RaceCount'
     }
 }

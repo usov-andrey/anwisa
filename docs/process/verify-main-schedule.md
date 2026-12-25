@@ -189,6 +189,30 @@ artifact) and, if they pass, publishes the green `verify-main-hourly` status tha
 red-main merge hold before the normal scoped verify. A failed item that is not a test file
 skips the fast path.
 
+## Findings go to the run log and the job summary
+
+This repository accepts no automatically filed issues or automated report comments on issues
+(ADR-014, amendment of 2026-12-25). `verify-main.yml` and `verify-daily.yml` therefore file
+nothing: their findings are
+printed by `scripts/verify-findings-report.ps1`, which makes no GitHub call, to the run log and
+to the job summary (`$GITHUB_STEP_SUMMARY`):
+
+- a non-code finding (a `NONCODE-FINDING:` line: a date check, the run-time budget) and a test
+  that failed and then passed on the re-run of the same sha, each also as a `::warning::`
+  annotation, since the run stays green;
+- on a red run, the failed items, or `unidentified failure` when the log names none (a verify
+  killed by its step limit).
+
+The report step makes no GitHub call and runs before the status steps with
+`continue-on-error`, so it never decides a status. `verify-main.yml` publishes the
+`verify-main-hourly` status and `verify-daily.yml` the `verify-daily-full` status under their own
+unchanged conditions, also when the report itself fails: a failed report no longer skips a red
+daily's failure status, as a failed filing step could. The weekly `verify-profile-weekly.yml`
+and `verify-frequency-audit-weekly.yml` write their reports to the job summary too. A consumer
+repository's own workflows still file into
+that repository (`scripts/onboard/game-main-red.steps.yml`); the intake
+(`scripts/lib/issue-intake.ps1`) refuses only the supplier named in `.anwisa/factory.json`.
+
 ## Scheduled sweeps share the `verify-main` lane
 
 GitHub can delay a scheduled cron by hours, so the daily run can start inside the working day.

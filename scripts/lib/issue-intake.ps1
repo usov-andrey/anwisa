@@ -18,6 +18,11 @@
 # PM triage session in its same pass instead of the hourly round. Allowed reasons are the canon
 # list in docs/roles/pm.md ("Triage of agent-filed tasks").
 #
+# The supplier repository (lib/supplier-repo.ps1) accepts no automatically filed issues or
+# automated report comments on issues (ADR-014): New-IntakeIssue refuses it before any GitHub
+# call, the repeat comment on an open finding included. A consumer's own repository is filed as
+# before.
+#
 # Requires lib/gh.ps1 (Invoke-Gh) to be dot-sourced by the caller.
 
 $script:IntakeMainRedLabels = @('status:next', 'wave:0', 'main-red')
@@ -174,7 +179,7 @@ function Get-IntakeRuleViolation {
     $paired = @([regex]::Matches($text, $pairedPattern) | Where-Object { $ClosedAnwisaIssues -notcontains [int]$_.Groups['n'].Value })
     if ($wires -or $paired.Count -gt 0) { return $none }
     $closedPair = [regex]::IsMatch($text, $pairedPattern)
-    $msg = 'A pipeline rule is made only in anwisa: file the "make" task in ' + $supplier + ', keep the "wire" task here and add the line `Wires anwisa#N` to its body (the mechanism is already merged). A temporary local patch in an emergency: the line `Paired task anwisa#N` (N is open and names the unification and the removal of the copy), and a temporary-copy header with a deadline in the file.'
+    $msg = 'A pipeline rule is made only in anwisa: the "make" task is the owner''s to file in ' + $supplier + ' (it accepts no automatically filed issues), keep the "wire" task here and add the line `Wires anwisa#N` to its body (the mechanism is already merged). A temporary local patch in an emergency: the line `Paired task anwisa#N` (N is open and names the unification and the removal of the copy), and a temporary-copy header with a deadline in the file.'
     if ($closedPair) { $msg = 'The paired anwisa task is closed: a pair stays open until the copy is removed. ' + $msg }
     return [pscustomobject]@{ Violates = $true; Message = $msg }
 }
@@ -239,6 +244,10 @@ function New-IntakeIssue {
     )
     if ($UrgentReason -and $script:IntakeUrgentReasons -notcontains $UrgentReason) {
         throw "New-IntakeIssue: -UrgentReason '$UrgentReason' is not one of: $($script:IntakeUrgentReasons -join ', ')"
+    }
+    # No issue and no repeat comment in the supplier repository, whoever calls.
+    if (Test-AnwisaSupplierRepo -Repo $Repo) {
+        return [pscustomobject]@{ ExitCode = 1; Output = ''; StdErr = (Get-AnwisaSupplierNoFilingMessage -Repo $Repo); Action = 'refused'; Number = 0 }
     }
     $born = @(Add-IntakeMainRedLabels -Labels (ConvertTo-IntakeLabels -Labels $Labels) -CallerLabels $Labels)
     $sourceError = Get-IntakeDefectSourceError -Labels $born

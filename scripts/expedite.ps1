@@ -12,7 +12,9 @@
 # What it does (explicit call, or -Sync when the PR / a closing issue already carries
 # `priority:expedite` or `conveyor-blocker`; never `wave:0`):
 #   1. puts `priority:expedite` on the issue(s) and the open PR(s) and records the reason in a
-#      comment on each (a -Sync call comments only when it added a label);
+#      comment on each (a -Sync call comments only when it added a label). In the supplier
+#      repository (ADR-014) these comments are suppressed: the reason and the preempt log go to
+#      the run log and the job summary, and only labels change;
 #   2. starts the PR's required `verify` job on the reserved runner (label `expedite`,
 #      registered with the scripts/vps/ runbook) through verify.yml's workflow_dispatch. A plain
 #      `gh run rerun` would not do: a rerun replays the ORIGINAL event payload, so the labels
@@ -56,6 +58,7 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\lib\expedite.ps1"
 . "$PSScriptRoot\lib\issue-references.ps1"
 . "$PSScriptRoot\lib\legacy-env.ps1"
+. "$PSScriptRoot\lib\supplier-repo.ps1"
 
 $script:ExpGhExe = $null
 $script:ExpRepo = $null
@@ -128,6 +131,14 @@ function Remove-ExpLabel([int]$Number) {
 }
 
 function Add-ExpComment([int]$Number, [string]$Body) {
+    if (Test-AnwisaSupplierRepo -Repo $script:ExpRepo) {
+        # No comment in the supplier repository (ADR-014): the text stays in the run log and the job summary.
+        Write-ExpLog "#${Number}, not posted as a comment (ADR-014): $Body"
+        if ($env:GITHUB_STEP_SUMMARY) {
+            [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, "#### expedite: #${Number}`n`n$Body`n`n", [Text.UTF8Encoding]::new($false))
+        }
+        return
+    }
     [void](Invoke-ExpGh -Mutation -GhArgs @('api', '-X', 'POST', "repos/$script:ExpRepo/issues/$Number/comments", '-f', "body=$Body"))
 }
 

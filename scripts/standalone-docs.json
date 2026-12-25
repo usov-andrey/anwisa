@@ -4,10 +4,11 @@
   "allowlist": [
     {
       "path": "scripts/tests/fixtures/anwisa-template/test_send_to_work.py",
-      "why": "Made-up issue numbers, closing lines and API routes are input and expected output for the rendered hand-over command.",
+      "why": "Made-up issue numbers, closing lines, API routes and the success follow-up text are input and expected output for the rendered hand-over command.",
       "data": [
         "Closes #\\d+",
-        "issues/\\d+"
+        "issues/\\d+",
+        "[Ii]ssue #\\d+"
       ]
     },
     {

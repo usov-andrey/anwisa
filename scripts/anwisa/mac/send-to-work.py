@@ -151,7 +151,21 @@ def send(number, checkout):
         return 1
     gh(f'issues/{number}/labels', {'labels': [ready]})
     print(f'Issue #{number} sent to the factory.')
+    print(follow_up(number, expected, default_branch))
     return 0
+
+
+def follow_up(number, branch, base):
+    """Next steps for the sending session: the factory's PR for the issue lives only on branch."""
+    prs = (f'gh pr list -R @REPO@ --head {branch} --base {shlex.quote(base)} '
+           '--state all --json number,state,mergedAt')
+    return '\n'.join([
+        f'Next: check issue #{number} every 6 hours until its change is merged into {base}. '
+        'If you can schedule wake-ups, schedule a check in 6 hours now and again after each check.',
+        f'Check (read-only): {prs} && gh issue view {number} -R @REPO@ --json state,stateReason',
+        f'Stop only when that PR list shows a PR with state MERGED: the change has reached {base}.',
+        'If the issue shows state CLOSED and no PR is MERGED, stop and report to the user '
+        f'that issue #{number} was closed without a merge.'])
 
 
 def main():

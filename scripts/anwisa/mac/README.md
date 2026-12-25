@@ -863,6 +863,9 @@ It selects the newest green anwisa main commit, opens or reuses a `no-issue` pin
 the selected repositories with a consumer manifest, enables squash auto-merge,
 and updates every explicitly selected install to that exact commit. Repeat
 `--directory <path>` for each install; these example paths are made up.
+An install of the supplier repository itself (its receipt `repo` is the supplier, or its
+manifest names the repository as its own `anwisaRepo`) takes no pin PR: its manifest describes
+its own gates, and the install update is its whole delivery.
 Run `anwisa-update --directory <dir> --version latest --supplier <owner/name>` to switch an install and record the supplier as `anwisa_repo` in its receipt after a successful update.
 To switch a consumer, set `anwisaRepo` in its `.anwisa/factory.json` and run the matching install update to regenerate its pin and managed workflows.
 

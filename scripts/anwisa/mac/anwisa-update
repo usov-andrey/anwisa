@@ -46,6 +46,23 @@ def target_version(client, version):
     return target
 
 
+def supplies_itself(directory, inputs, upstream):
+    """True for an install of the supplier repository: it pins nothing, so it takes no pin PR.
+
+    The receipt names the supplier, or (after a supplier switch) the install's own manifest
+    records the repository as its own supplier.
+    """
+    repo = inputs.get('repo')
+    if isinstance(repo, str) and repo.casefold() == upstream.casefold():
+        return True
+    try:
+        manifest = json.loads((directory / 'repo' / channel.MANIFEST).read_text())
+    except (OSError, ValueError):
+        return False
+    target = manifest.get('targetRepo') if isinstance(manifest, dict) else None
+    return isinstance(target, str) and target.casefold() == str(manifest.get('anwisaRepo')).casefold()
+
+
 class InvalidSupplier(ValueError):
     pass
 
@@ -198,6 +215,10 @@ def execute(directories, supplier_checkout, version, dry_run, ci_timeout=3600, s
         target = target_version(client, version)
         for index, (directory, inputs) in enumerate(receipts):
             if not inputs.get('games') and not (directory / 'repo' / channel.MANIFEST).is_file():
+                continue
+            if supplies_itself(directory, inputs, upstream):
+                # The supplier's own manifest describes its gates, not a pin to move: the
+                # install update below is its whole delivery.
                 continue
             name = directory.name
             try:

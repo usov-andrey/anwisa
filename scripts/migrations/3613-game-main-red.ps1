@@ -3,11 +3,16 @@
 param([Parameter(Mandatory)][string]$TargetPath)
 $ErrorActionPreference = 'Stop'
 $path = Join-Path $TargetPath '.github/workflows/verify-main.yml'
-if (-not (Test-Path -LiteralPath $path)) { return }
+if (-not (Test-Path -LiteralPath $path)) { Write-Host '3613-game-main-red: skipped: no .github/workflows/verify-main.yml'; return }
 $workflow = [IO.File]::ReadAllText($path).Replace("`r`n", "`n")
-if ($workflow.Contains('# anwisa game main-red v1')) { return }
+if ($workflow.Contains('# anwisa game main-red v1')) { Write-Host '3613-game-main-red: skipped: already applied'; return }
 # Capability-based: the game owns its product test runner and verify command.
-if (-not (Test-Path -LiteralPath (Join-Path $TargetPath 'scripts/tests/run-tests.ps1'))) { return }
+if (-not (Test-Path -LiteralPath (Join-Path $TargetPath 'scripts/tests/run-tests.ps1'))) { Write-Host '3613-game-main-red: skipped: no scripts/tests/run-tests.ps1'; return }
+# A game names its product verify step; a workflow without that step is not a game's verify-main.
+if ($workflow -notmatch '(?m)^      - name: verify (?:main|game and toolchain)\n') {
+    Write-Host "3613-game-main-red: skipped: verify-main.yml has no 'verify main' or 'verify game and toolchain' step"
+    return
+}
 $pattern = '(?m)^      - name: verify (?:main|game and toolchain)\n(?:(?:        [^\n]*|          [^\n]*)\n)*?        run: (?<command>pwsh -NoProfile -File scripts/verify\.ps1[^\n]*)\n?'
 $verifySteps = [regex]::Matches($workflow, $pattern)
 if ($verifySteps.Count -ne 1) { throw 'game verify-main command shape changed; expected one product verify step' }

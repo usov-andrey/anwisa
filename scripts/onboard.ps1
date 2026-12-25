@@ -810,7 +810,8 @@ function Test-ConsumerLanguageDeployment {
         throw 'The consumer language policy requires hosted-runner-check in .anwisa/factory.json gateSets.treeGates. Enable the existing fast tree gate before updating the pin, or use the default -TreeGateSet when onboarding.'
     }
     if ($OwnedWorkflows -ccontains '.github/workflows/anwisa-gates.yml') {
-        & python3 -IB (Join-Path $PSScriptRoot 'consumer-language.py') verify-owned-gate $TargetPath --supplier $Supplier --pin $OldPin
+        # Prints where the baseline check runs when the owned workflow has checkout-free gates.
+        & python3 -IB (Join-Path $PSScriptRoot 'onboard/owned-gate.py') $TargetPath --supplier $Supplier --pin $OldPin | Out-Host
         if ($LASTEXITCODE -ne 0) { throw 'Could not validate the language gate in the consumer-owned workflow.' }
     }
 }
@@ -849,6 +850,18 @@ function Invoke-OnboardMain {
             throw 'pin generation: repository mismatch'
         }
         if ($Pin -notmatch '^[0-9a-f]{40}$') { throw 'pin generation requires a full commit SHA' }
+        if ($manifest.PSObject.Properties.Name -notcontains 'gateSets') {
+            # A consumer without gateSets (a library) runs no anwisa PR gate: nothing to render,
+            # and no tree gate to run the language baseline check, so no baseline is seeded.
+            # The AGENTS.md rule comes from its migration. Full onboarding adds the gates.
+            if (@(Get-OwnedWorkflows -Manifest $manifest -PrGateSet @() -TargetPath $TargetPath).Count) {
+                throw 'ownedWorkflows: no generated workflow without gateSets'
+            }
+            Write-Host 'pin generation: .anwisa/factory.json has no gateSets; no gate workflow is generated and the language baseline is skipped, because no hosted-runner-check runs here. Only the pin moves.'
+            $manifest.pin = $Pin
+            [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 30) + "`n")
+            return 0
+        }
         $runnerLabels = Get-OnboardRunnerLabels -ExistingJson ($manifest | ConvertTo-Json -Depth 30) -TargetRepo $TargetRepo
         if (-not $runnerLabels) { throw 'pin generation requires consumer runner labels' }
         $runnerToolchain = (Test-Path (Join-Path $TargetPath '.github/actions/runner-toolchain/action.yml')) -or (Test-Path (Join-Path $TargetPath '.github/actions/runner-toolchain/action.yaml'))

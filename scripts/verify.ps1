@@ -880,7 +880,8 @@ try {
     # missing half of the deleted `independent-approve` gate. Review is no longer a verify step;
     # docs/process/review-policy.md describes the current review policy.
 
-    # Pin reachability check: a historical-commit pin in scripts/tests/** that
+    # Pin reachability check: a historical-commit pin in scripts/tests/**, or the pin of this
+    # repository's own .anwisa/factory.json, that
     # -Ref (origin/main here, the default) cannot reach is a build failure - see
     # scripts/pin-reachability-check.ps1's own header for why this class of defect is worth a
     # dedicated gate. No -SkipPinReachabilityCheck flag exists, for the same reason

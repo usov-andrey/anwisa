@@ -305,6 +305,97 @@ Describe "onboard.ps1" {
             Test-Path (Join-Path $root '.anwisa/baselines/comment-language.json') | Should -BeTrue
         }
 
+        It 'accepts checkout-free owned gates, says where the language check runs, and updates only their pin' {
+            $root = New-OwnedConsumer 'checkout-free' @('.github/workflows/anwisa-gates.yml') @('linked-issue')
+            # Made-up shape: every job runs one staged gate that downloads its pinned files.
+            $template = @'
+name: anwisa-gates
+# A trusted script stages the PR files and the pinned anwisa files; no job checks out a repository.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+permissions:
+  contents: read
+  statuses: write
+# anwisa pin: __PIN__
+jobs:
+  environment-contract:
+    runs-on: [gates]
+    steps:
+      - &gate
+        name: staged gate
+        shell: bash
+        run: python3 -I trusted-gate.py "$GITHUB_JOB"
+  linked-issue:
+    needs: environment-contract
+    runs-on: [gates]
+    steps:
+      - *gate
+  hosted-runner-check:
+    needs: environment-contract
+    if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}
+    runs-on: [gates]
+    steps:
+      - *gate
+'@
+            $workflow = Join-Path $root '.github/workflows/anwisa-gates.yml'
+            $path = Join-Path $root '.anwisa/factory.json'
+            $before = [IO.File]::ReadAllText($path)
+            foreach ($broken in @(
+                    $template.Replace("  hosted-runner-check:`n    needs: environment-contract`n", "  hosted-runner-check:`n    needs: environment-contract`n    continue-on-error: true`n"),
+                    $template.Replace("    if: `${{ !(github.event.action == 'edited' && !github.event.changes.base) }}`n", ''),
+                    $template.Replace('opened, edited, ', 'opened, '))) {
+                $broken | Should -Not -BeExactly $template
+                [IO.File]::WriteAllText($workflow, $broken.Replace('__PIN__', $script:OldPin))
+                $r = Invoke-Generate $root
+                $r.Exit | Should -Not -Be 0
+                $r.Output | Should -Match 'ownedWorkflows: .*anwisa-gates.yml is missing the language gate contract'
+                [IO.File]::ReadAllText($path) | Should -BeExactly $before
+            }
+            $owned = $template.Replace('__PIN__', $script:OldPin)
+            [IO.File]::WriteAllText($workflow, $owned)
+            $r = Invoke-Generate $root
+            $r.Exit | Should -Be 0 -Because $r.Output
+            $r.Output | Should -Match 'runs checkout-free gates'
+            $r.Output | Should -Match 'consumer-language\.py check'
+            $r.Output | Should -Match 'scripts/onboard/checkout-free-files\.json'
+            [IO.File]::ReadAllText($workflow) | Should -BeExactly $template.Replace('__PIN__', $script:NewPin)
+            (Get-Content -LiteralPath $path -Raw | ConvertFrom-Json).pin | Should -BeExactly $script:NewPin
+            Test-Path (Join-Path $root '.anwisa/baselines/comment-language.json') | Should -BeTrue
+        }
+
+        It 'moves only the pin of a manifest without gateSets and states why' {
+            $root = Join-Path $TestDrive 'library'
+            [IO.Directory]::CreateDirectory((Join-Path $root '.anwisa')) | Out-Null
+            [IO.Directory]::CreateDirectory((Join-Path $root '.github/workflows')) | Out-Null
+            $manifest = [ordered]@{
+                schemaVersion = 2; targetRepo = 'acme/widgets'; anwisaRepo = 'usov-andrey/anwisa'; pin = $script:OldPin
+                ciHosts = [ordered]@{ runners = @([ordered]@{ repo = 'acme/widgets'; labels = @('gates') }) }
+                maxPinAgeDays = 14
+            }
+            $path = Join-Path $root '.anwisa/factory.json'
+            [IO.File]::WriteAllText($path, ($manifest | ConvertTo-Json -Depth 30) + "`n")
+            $verify = Join-Path $root '.github/workflows/verify.yml'
+            [IO.File]::WriteAllText($verify, "name: verify`non: pull_request`njobs:`n  verify:`n    runs-on: ubuntu-latest`n    steps:`n      - run: pwsh -NoProfile -File scripts/verify.ps1`n")
+            $r = Invoke-Generate $root
+            $r.Exit | Should -Be 0 -Because $r.Output
+            $r.Output | Should -Match 'has no gateSets; no gate workflow is generated and the language baseline is skipped'
+            $after = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+            $after.pin | Should -BeExactly $script:NewPin
+            $after.PSObject.Properties.Name | Should -Not -Contain 'gateSets'
+            @(Get-ChildItem -LiteralPath (Join-Path $root '.github/workflows') -Name) | Should -Be @('verify.yml')
+            Test-Path (Join-Path $root '.anwisa/baselines') | Should -BeFalse
+
+            $after | Add-Member -NotePropertyName ownedWorkflows -NotePropertyValue @('.github/workflows/anwisa-gates.yml')
+            $owned = ($after | ConvertTo-Json -Depth 30) + "`n"
+            [IO.File]::WriteAllText($path, $owned)
+            [IO.File]::WriteAllText((Join-Path $root '.github/workflows/anwisa-gates.yml'), "# pin $script:NewPin`n")
+            $r = Invoke-Generate $root
+            $r.Exit | Should -Not -Be 0
+            $r.Output | Should -Match 'ownedWorkflows: no generated workflow'
+            [IO.File]::ReadAllText($path) | Should -BeExactly $owned
+        }
+
         It "AC-1: changes only the anwisa pin references of a declared file" {
             $root = New-OwnedConsumer 'owned' @('.github/workflows/pr-body.yml')
             $r = Invoke-Generate $root

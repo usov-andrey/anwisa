@@ -254,4 +254,33 @@ Test-Case "exit 2 - a gate that read nothing is a failure" ($res6.ExitCode -eq 2
 Test-Case "names the empty scan explicitly" ($res6.Output -match 'EMPTY SCAN') $res6.Output
 Test-Case "prints the machine-readable scanned count" ($res6.Output -match 'gate=pin-reachability .*scanned=0') $res6.Output
 
+# --- the supplier's own manifest pin -----------------------------------------------------------
+#
+# A repository whose .anwisa/factory.json names itself as its supplier (targetRepo equals
+# anwisaRepo) pins one of its own commits there. A pin from a history the repository no longer
+# holds rots the same way a test pin does. A consumer's manifest pins another repository.
+
+function Write-OwnManifest([string]$root, [string]$target, [string]$pin) {
+    Write-ScopeFile $root ".anwisa/factory.json" ("{`n  `"targetRepo`": `"$target`",`n  `"anwisaRepo`": `"owner/supplier`",`n  `"pin`": `"$pin`"`n}`n")
+}
+
+Write-Case "the supplier manifest pin must be a commit main reaches"
+$r8 = New-GitFixtureRepo "own-manifest"
+$own8 = Add-FixtureCommit $r8 "README.md" "hello`n" "init"
+Write-ScopeFile $r8 "scripts/tests/example.tests.ps1" "# no pin here`n"
+$lost8 = ("4" * 36) + "abcd"
+Write-OwnManifest $r8 'owner/supplier' $lost8
+$res8 = Invoke-PinCheck $r8 "main" "scripts/tests"
+Test-Case "exit 1 - a supplier manifest pin from a lost history fails the gate" ($res8.ExitCode -eq 1) $res8.Output
+Test-Case "names the manifest, its pin line and the pin" `
+    ($res8.Output -match ('\.anwisa/factory\.json:4\s+' + [regex]::Escape($lost8)) -and $res8.Output -match 'set pin to a commit of main') $res8.Output
+Write-OwnManifest $r8 'owner/supplier' $own8
+$res8fixed = Invoke-PinCheck $r8 "main" "scripts/tests"
+Test-Case "exit 0 once the manifest pins a commit of main" ($res8fixed.ExitCode -eq 0) $res8fixed.Output
+Test-Case "counts the manifest pin" ($res8fixed.Output -match 'Pins found: 1 .*own \.anwisa/factory\.json') $res8fixed.Output
+Write-OwnManifest $r8 'owner/consumer' $lost8
+$res8consumer = Invoke-PinCheck $r8 "main" "scripts/tests"
+Test-Case "exit 0 - a consumer manifest pins another repository and is not checked" `
+    ($res8consumer.ExitCode -eq 0 -and $res8consumer.Output -match 'Pins found: 0(?!\d)') $res8consumer.Output
+
 Complete-Tests

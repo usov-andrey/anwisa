@@ -10,14 +10,14 @@ $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHa
 $policy = $manifest.gateSets.prBody
 # Only consumers already on the common gate. Removal also runs after this migration was
 # applied: an earlier pin may have left its temporary kit class adapter behind.
-if (-not $policy -or @($manifest.gateSets.prGates) -notcontains 'pr-body') { return }
+if (-not $policy -or @($manifest.gateSets.prGates) -notcontains 'pr-body') { Write-Host '3636-pr-body-copies: skipped: the manifest has no pr-body gate'; return }
 $plan = Get-Content -LiteralPath (Join-Path $PSScriptRoot '3636-pr-body-copies.json') -Raw | ConvertFrom-Json
 foreach ($relative in $plan.remove) {
     $path = Join-Path $TargetPath $relative
     if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
 }
 # Later game edits to documents stay the game's own.
-if ($policy.roadmap -eq $false) { return }
+if ($policy.roadmap -eq $false) { Write-Host '3636-pr-body-copies: documents skipped: already applied'; return }
 foreach ($edit in $plan.edits) {
     $path = Join-Path $TargetPath $edit.file
     if (-not (Test-Path -LiteralPath $path)) { continue }

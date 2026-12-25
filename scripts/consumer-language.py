@@ -121,64 +121,6 @@ def install_rule(root):
         path.write_bytes(updated)
 
 
-def verify_owned_gate(root, supplier, pin):
-    # Reuse the bundled Actions YAML parser. The runtime check needs no YAML reader.
-    scripts = Path(__file__).resolve().parent
-    sys.path.insert(0, str(scripts / 'lib'))
-    from workflow_yaml import MappingNode, SequenceNode, YAMLError, compose
-
-    def read_node(node):
-        if isinstance(node, MappingNode):
-            result = {}
-            for key, value in node.value:
-                if not isinstance(key.value, str) or key.value in result or key.value == '<<':
-                    raise ValueError('ambiguous workflow mapping')
-                result[key.value] = read_node(value)
-            return result
-        if isinstance(node, SequenceNode):
-            return [read_node(child) for child in node.value]
-        return node.value
-
-    def read_workflow(path):
-        return read_node(compose(path.read_text(encoding='utf-8-sig')))
-
-    try:
-        workflow = read_workflow(root / '.github/workflows/anwisa-gates.yml')
-        header = read_workflow(scripts / 'onboard/gates-header.yml')
-        template = read_workflow(scripts / 'onboard/tree-gate-job.yml')['jobs']['__GATE_ID__']
-        job = workflow['jobs']['hosted-runner-check']
-        if workflow['on']['pull_request'] != header['on']['pull_request']:
-            raise ValueError('pull_request trigger does not match the generated trigger')
-        if job.get('if') != template['if'] or 'continue-on-error' in job:
-            raise ValueError('hosted-runner-check must run for tree changes and fail on violations')
-
-        expected = {step['name']: step for step in template['steps']}
-        names = ('checkout this repository', 'checkout anwisa@pin', 'hosted-runner-check', 'publish verdict')
-        steps = [step for step in job['steps'] if step.get('name') in names]
-        if tuple(step['name'] for step in steps) != names:
-            raise ValueError('hosted-runner-check is missing or reorders checkout, gate or verdict steps')
-        consumer, upstream, gate, verdict = steps
-        if consumer != expected[names[0]]:
-            raise ValueError('use the generated depth-two consumer checkout')
-        inputs = upstream['with']
-        if (upstream.get('uses') != expected[names[1]]['uses'] or inputs.get('path') != 'anwisa-canon'
-                or inputs.get('ref') != pin or inputs.get('repository') != supplier
-                or 'if' in upstream or 'continue-on-error' in upstream):
-            raise ValueError('the supplier checkout must load anwisa@pin at anwisa-canon')
-        for step, name in ((gate, '__GATE_ID__'), (verdict, 'publish verdict')):
-            fields = {key: value.replace('__GATE_ID__', 'hosted-runner-check')
-                      .replace('__GATE_SCRIPT__', 'scripts/hosted-runner-check.ps1')
-                      if isinstance(value, str) else value for key, value in expected[name].items()}
-            if step != fields:
-                raise ValueError('use the generated tree gate invocation and verdict steps')
-    except (AttributeError, KeyError, TypeError, ValueError, YAMLError) as exc:
-        raise ValueError(
-            'ownedWorkflows: .github/workflows/anwisa-gates.yml is missing the language gate contract. '
-            'Use the generated pull_request trigger and hosted-runner-check job with fetch-depth: 2 '
-            f'in the consumer checkout before updating the pin. Preserve supplier authentication. ({exc})'
-        ) from exc
-
-
 def parse_baseline(data):
     entries = json.loads(data)
     if not isinstance(entries, dict) or any(
@@ -244,16 +186,11 @@ def check(root, prune, base):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=('rule', 'init', 'check', 'prune', 'verify-owned-gate'))
+    parser.add_argument('mode', choices=('rule', 'init', 'check', 'prune'))
     parser.add_argument('root', type=Path)
     parser.add_argument('--base', help='local PR base commit for the CI check')
-    parser.add_argument('--supplier', help='repository of the current Anwisa pin')
-    parser.add_argument('--pin', help='current Anwisa pin in the owned workflow')
     args = parser.parse_args()
     try:
-        if args.mode == 'verify-owned-gate':
-            verify_owned_gate(args.root, args.supplier, args.pin)
-            return 0
         if args.mode in ('rule', 'init'):
             install_rule(args.root)
             if args.mode == 'init' and not (args.root / BASELINE).exists():

@@ -31,6 +31,10 @@
 # pre-push protocol and in ref-deletion pushes - never a commit pin - and is excluded outright,
 # not treated as a violation.
 #
+# Also the `pin` of the repository's own .anwisa/factory.json when it names the repository as its
+# own supplier (targetRepo equals anwisaRepo): that pin is then a commit of this repository and
+# rots the same way. A consumer's manifest pins another repository and is not checked here.
+#
 # Usage (defaults are the real project; -RepoRoot/-Ref/-Scope exist for scripts/tests fixtures):
 #   .\scripts\pin-reachability-check.ps1                 # gate: exit 1 if any pin is unreachable
 
@@ -118,7 +122,24 @@ foreach ($f in $files) {
     }
 }
 
-Write-Host ("Pins found: {0} (in {1} file(s) under {2})" -f $pins.Count, $files.Count, $Scope)
+$manifestNote = ''
+$manifestPath = Join-Path $RepoRoot '.anwisa/factory.json'
+if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
+    $manifestText = [System.IO.File]::ReadAllText($manifestPath, [System.Text.Encoding]::UTF8)
+    $manifest = $manifestText | ConvertFrom-Json
+    if ($manifest.pin -and $manifest.targetRepo -and $manifest.targetRepo -eq $manifest.anwisaRepo) {
+        $manifestLines = $manifestText -split "`r`n|`n|`r"
+        $pinLine = 1 + [array]::FindIndex($manifestLines, [Predicate[string]] { param($l) $l -match '"pin"\s*:' })
+        [void]$pins.Add([pscustomobject]@{
+                File = '.anwisa/factory.json'
+                Line = $pinLine
+                Sha  = ([string]$manifest.pin).ToLowerInvariant()
+            })
+        $manifestNote = ', plus the pin of the own .anwisa/factory.json'
+    }
+}
+
+Write-Host ("Pins found: {0} (in {1} file(s) under {2}{3})" -f $pins.Count, $files.Count, $Scope, $manifestNote)
 
 $mainSha = ''
 if ($GitHubRepo -and $pins.Count) {
@@ -172,6 +193,9 @@ if ($bad.Count -gt 0) {
     Write-Host 'ordinary branch cleanup silently breaks the test instead of an assert. Replace the pin with' -ForegroundColor Red
     Write-Host 'an ancestor of main, a fixture file next to the test, or literal text right in the' -ForegroundColor Red
     Write-Host 'test itself.' -ForegroundColor Red
+    if (@($bad | Where-Object { $_.Pin.File -eq '.anwisa/factory.json' }).Count -gt 0) {
+        Write-Host 'For .anwisa/factory.json, set pin to a commit of main.' -ForegroundColor Red
+    }
     exit 1
 }
 

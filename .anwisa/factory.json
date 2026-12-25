@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "targetRepo": "usov-andrey/anwisa",
   "anwisaRepo": "usov-andrey/anwisa",
-  "pin": "202c0ede6c6ffe31ef5fc8879353a24883b0b4b1",
+  "pin": "70d6e34c5db78c21c3448365791db25b2ff0751b",
   "projectId": "anwisa",
   "requiredChecks": [
     "ci-history-check", "exec-bit-check", "verify-stage-id-map-check", "declared-paths-check", "workflow-timeout-check",

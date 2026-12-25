@@ -70,11 +70,18 @@ function Hide-Ipv4Address([string]$Text) {
 }
 
 # Masks what ssh's own messages add to an address: the SSH user in `<user>@<host>` and the port in
-# `port <n>` (for example "Permission denied (publickey)" or "connect to host ... port 22").
+# `port <n>` or `[<host>]:<n>` (for example "Permission denied (publickey)", "connect to host ...
+# port 22" or "Permanently added '[<host>]:2222'"). Before an IPv4 literal or an alias the user is
+# masked wherever it appears. Before any other host name it is masked only in ssh's own forms,
+# `<user>@<host>: Permission denied` and `<user>@<host>'`, so a systemd unit such as
+# user@1000.service in status or journal lines stays as printed.
 function Hide-HostDetails([string]$Text) {
     if (-not $Text) { return $Text }
     $masked = Hide-Ipv4Address $Text
     $masked = [regex]::Replace($masked, '[A-Za-z0-9._-]+@(?=<ipv4>|anwisa-vps[12]\b)', '<user>@')
+    $masked = [regex]::Replace($masked,
+        "[A-Za-z0-9._-]+@(?=[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\s+Permission denied\b|'))", '<user>@')
+    $masked = [regex]::Replace($masked, '(?<=\[[^\[\]\s]+)\]:\d{1,5}(?!\d)', ']:<port>')
     return [regex]::Replace($masked, '\b[Pp]ort \d{1,5}\b', 'port <port>')
 }
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check an issue hand-over and submit it to factory ordering."""
 import argparse
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
@@ -150,8 +151,27 @@ def send(number, checkout):
             print('send-to-work: ' + error, file=sys.stderr)
         return 1
     gh(f'issues/{number}/labels', {'labels': [ready]})
+    sent_at = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
     print(f'Issue #{number} sent to the factory.')
+    print(follow_up(number, expected, default_branch, sent_at))
     return 0
+
+
+def follow_up(number, branch, base, sent_at):
+    """Next steps for the sending session: the factory's PR for the issue lives only on branch.
+
+    A reopened issue reuses its branch, so only a merge after this send counts.
+    """
+    prs = (f'gh pr list -R @REPO@ --head {branch} --base {shlex.quote(base)} '
+           '--state all --json number,state,mergedAt')
+    return '\n'.join([
+        f'Next: check issue #{number} every 6 hours until its change is merged into {base}. '
+        'If you can schedule wake-ups, schedule a check in 6 hours now and again after each check.',
+        f'Check (read-only), issue first: gh issue view {number} -R @REPO@ --json state,stateReason && {prs}',
+        f'Stop when that PR list shows a PR with state MERGED and mergedAt later than {sent_at} '
+        f'(this send): the change has reached {base}. A PR merged before the send does not count.',
+        f'Also stop if the issue shows state CLOSED and no PR was merged after {sent_at}: report to the '
+        f'user that issue #{number} was closed without a merge.'])
 
 
 def main():

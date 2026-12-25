@@ -1,6 +1,8 @@
 """Exercise the rendered CLI with a made-up repository and fake GitHub responses."""
+from datetime import datetime, timezone
 import json
 import os
+import re
 import shlex
 from pathlib import Path
 import subprocess
@@ -44,6 +46,8 @@ from pathlib import Path
 base = Path(os.environ['FAKE_GH'])
 args = sys.argv
 if '--method' in args:
+    if (base / 'write-fails').exists():
+        sys.exit(1)
     target = base / 'writes.json'
     writes = json.loads(target.read_text()) if target.exists() else []
     writes.append({'method': args[args.index('--method') + 1], 'path': args[2], 'payload': json.loads(sys.stdin.read() or 'null')})
@@ -248,7 +252,7 @@ else:
                 (self.base / 'writes.json').unlink(missing_ok=True)
                 result = self.run_cli()
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(len(result.stdout.splitlines()), 1)
+                self.assertEqual(result.stdout.splitlines()[0], 'Issue #42 sent to the factory.')
                 self.assertEqual(json.loads((self.base / 'writes.json').read_text()), [{'method': 'POST', 'path': 'repos/example/widget/issues/42/labels', 'payload': {'labels': [label]}}])
 
     def test_task_only_unrelated_checkout(self):
@@ -282,6 +286,57 @@ else:
         self.assertIn(line, text)
         self.assertIn(line, (ROOT / 'scripts/anwisa/mac/README.md').read_text().replace('@DIR@', str(self.install)))
         self.assertFalse((self.install / 'AGENTS.md').exists())
+
+
+class FollowUp(unittest.TestCase):
+    """What a successful send tells the calling session to do next; reuses the hand-over fixture."""
+    setUp, run_cli = Handoff.setUp, Handoff.run_cli
+
+    def test_success_names_interval_command_and_stop(self):
+        for branch in ('main', 'trunk'):
+            with self.subTest(branch=branch):
+                self.default_branch = branch
+                subprocess.run(['git', '-C', str(self.repo), 'switch', '-q', '-C', branch], check=True)
+                before = datetime.now(timezone.utc).replace(microsecond=0)
+                result = self.run_cli()
+                after = datetime.now(timezone.utc)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                first, *rest = result.stdout.splitlines()
+                self.assertEqual(first, 'Issue #42 sent to the factory.')
+                self.assertLessEqual(len(rest), 5)
+                text = '\n'.join(rest)
+                # The send time bounds the merge that counts: a reopened issue reuses its branch,
+                # so a PR merged before this send must not end the follow-up.
+                stamps = set(re.findall(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z', text))
+                self.assertEqual(len(stamps), 1, text)
+                sent_at = stamps.pop()
+                stamp = datetime.strptime(sent_at, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
+                self.assertTrue(before <= stamp <= after, (before, sent_at, after))
+                for part in ('check issue #42 every 6 hours', f'until its change is merged into {branch}',
+                             'schedule a check in 6 hours',
+                             'Check (read-only), issue first: gh issue view 42 -R example/widget --json state,stateReason && '
+                             f'gh pr list -R example/widget --head feature/issue-42 --base {branch} '
+                             '--state all --json number,state,mergedAt',
+                             f'Stop when that PR list shows a PR with state MERGED and mergedAt later than {sent_at} '
+                             f'(this send): the change has reached {branch}. A PR merged before the send does not count.',
+                             f'Also stop if the issue shows state CLOSED and no PR was merged after {sent_at}: report '
+                             'to the user that issue #42 was closed without a merge.'):
+                    self.assertIn(part, text)
+
+    def test_nothing_sent_prints_no_follow_up(self):
+        # A refused hand-over, then a valid one whose label write fails.
+        body = self.issue['body']
+        self.issue['body'] = ''
+        rejected = self.run_cli()
+        self.issue['body'] = body
+        (self.base / 'write-fails').touch()
+        unwritten = self.run_cli()
+        for result in (rejected, unwritten):
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertEqual(result.stdout, '')
+            self.assertNotIn('6 hours', result.stderr)
+            self.assertNotIn('sent to the factory', result.stderr)
+        self.assertFalse((self.base / 'writes.json').exists())
 
 
 if __name__ == '__main__':

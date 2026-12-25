@@ -137,6 +137,37 @@ as before.
 App-mode manifests require a target pin that can render App access. The channel rejects
 rollbacks to pins whose generator predates App access.
 
+A manifest without `gateSets` (a library that runs no anwisa PR gate) takes pin updates too.
+Each declared migration prints why it skips, and `-GenerateOnly` moves only the pin: it
+renders no gate workflow and seeds no language baseline, because no `hosted-runner-check`
+runs there. The language rule still lands in `AGENTS.md` through its migration.
+
+## Checkout-free PR gates
+
+A consumer may own `.github/workflows/anwisa-gates.yml` with gates that check out no
+repository: a trusted script stages the PR files it judges and downloads the pinned anwisa
+files each gate runs. [checkout-free-files.json](onboard/checkout-free-files.json) lists those
+files per gate id, as paths under `scripts/`: the gate's script, what its generated job
+template runs (`publish-ci-status.ps1`) and every file they read. Gates the generator supports
+without such a list are named under `notCheckoutFree` with the reason.
+`python3 -IB scripts/checkout-free-files.py` fails, naming the file, when a listed file reads
+a file its gate's list omits, or a generated gate has neither a list nor a reason; take the
+lists for the new pin from there. Pin generation accepts such a workflow when:
+
+- no step uses `actions/checkout` (in any case) or a local action (`uses: ./...`), and no step
+  runs `git clone` or `git fetch`; any of those makes it check the generated shape instead;
+- the `pull_request` trigger and the `hosted-runner-check` job condition match the generated
+  ones;
+- neither that job nor any of its steps has `continue-on-error`, and none of its steps has `if:`;
+- one of its steps runs the gate: its `run` names `hosted-runner-check` or passes the job id
+  (`$GITHUB_JOB` or `${{ github.job }}`), and does not discard the exit code (`|| true`).
+
+It then prints where the language check runs.
+The pin update installs the language rule and baseline. The pinned `hosted-runner-check.ps1`
+runs the baseline check only on a consumer checkout, so a checkout-free consumer enforces it
+from its trusted gate: run `python3 -IB scripts/consumer-language.py check <staged-root>
+--base <base-sha>` on a tree with the PR's merge commit and its base parent.
+
 # Consumer PR body rollout
 
 The anwisa-update command applies the PR-body migrations before rendering workflows.

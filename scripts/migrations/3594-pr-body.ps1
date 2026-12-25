@@ -7,7 +7,9 @@ $manifestPath = Join-Path $TargetPath '.anwisa/factory.json'
 $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable
 # This is a one-time transition, not ownership of the game's future verify workflow.
 # Check the applied marker before inspecting capabilities or any game-owned files.
-if ($manifest.gateSets.prBody -and @($manifest.gateSets.prGates) -contains 'pr-body') { return }
+if ($manifest.gateSets.prBody -and @($manifest.gateSets.prGates) -contains 'pr-body') { Write-Host '3594-pr-body: skipped: already applied'; return }
+# The rule moves into a PR gate. A manifest without gateSets runs no anwisa PR gate (a library).
+if (-not $manifest.Contains('gateSets')) { Write-Host '3594-pr-body: skipped: .anwisa/factory.json has no gateSets, so no anwisa PR gate runs here'; return }
 $reviewPolicy = Join-Path $TargetPath 'review-policy.json'
 $classes = if (Test-Path -LiteralPath $reviewPolicy) {
     (Get-Content -LiteralPath $reviewPolicy -Raw | ConvertFrom-Json -AsHashtable).goldenRun
@@ -15,7 +17,7 @@ $classes = if (Test-Path -LiteralPath $reviewPolicy) {
 # Capability-based profiles: no target repository names in the harness implementation.
 $kind = if ($classes.full -and $classes.room) { 'golden' }
     elseif (Test-Path -LiteralPath (Join-Path $TargetPath 'kit/tools/readability-check.ps1')) { 'readability' }
-    else { return }
+    else { Write-Host '3594-pr-body: skipped: neither golden-run classes nor kit/tools/readability-check.ps1'; return }
 $verifyPath = Join-Path $TargetPath '.github/workflows/verify.yml'
 $verify = (Get-Content -LiteralPath $verifyPath -Raw).Replace("`r`n", "`n")
 # Refuse drift rather than accidentally leave edited enabled or delete a code tier.

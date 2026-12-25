@@ -408,6 +408,226 @@ class Delivery(pins.PinChannel):
         self.assertEqual(self.api.read_bytes(), before)
 
 
+# Made-up consumer shapes: a library that runs no anwisa PR gate, and gates that check out no
+# repository but stage the files they judge.
+LIBRARY_FILES = {
+    '.github/workflows/verify.yml': 'name: verify\non: pull_request\njobs:\n  verify:\n    runs-on: ubuntu-latest\n'
+                                    '    steps:\n      - uses: actions/checkout@v5\n'
+                                    '      - run: pwsh -NoProfile -File scripts/verify.ps1\n',
+    '.github/workflows/verify-main.yml': 'name: verify-main\non:\n  push:\n    branches: [main]\njobs:\n  verify:\n'
+                                         '    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v5\n'
+                                         '      - run: pwsh -NoProfile -File scripts/verify.ps1\n',
+    'kit/tools/readability-check.ps1': 'param([string]$Path)\n',
+    'scripts/tests/run-tests.ps1': 'exit 0\n',
+    'AGENTS.md': '# Library rules\n',
+}
+STAGED_GATES = """name: anwisa-gates
+# A trusted script stages the PR files and the pinned anwisa files; no job checks out a repository.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+permissions:
+  contents: read
+  statuses: write
+# anwisa pin: __PIN__
+jobs:
+  environment-contract:
+    if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}
+    runs-on: [gates]
+    steps:
+      - &gate
+        name: staged gate
+        shell: bash
+        run: python3 -I trusted-gate.py "$GITHUB_JOB"
+  linked-issue:
+    needs: environment-contract
+    runs-on: [gates]
+    steps:
+      - *gate
+  new-tests-check:
+    needs: environment-contract
+    runs-on: [gates]
+    steps:
+      - *gate
+  hosted-runner-check:
+    needs: environment-contract
+    if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}
+    runs-on: [gates]
+    steps:
+      - *gate
+"""
+STAGED_BODY = """name: pr-body
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+jobs:
+  pr-body:
+    runs-on: [gates]
+    steps:
+      # anwisa pin: __PIN__
+      - run: python3 -I trusted-gate.py pr-body
+"""
+
+
+class ConsumerKinds(Delivery):
+    """The supplier's own install, a library without gate sets, and checkout-free gates."""
+
+    def add_consumer(self, name, files, manifest):
+        """An install at the old pin of a new consumer repository owner/example-<name>."""
+        repo = 'owner/example-' + name
+        root = self.home / name / 'repo'
+        pins.init(root)
+        for path, text in files.items():
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(text.replace('__PIN__', self.old))
+        (root / '.anwisa').mkdir(exist_ok=True)
+        manifest = dict(manifest, schemaVersion=2, targetRepo=repo, anwisaRepo=LEGACY_SUPPLIER, pin=self.old,
+                        projectId=name, maxPinAgeDays=14,
+                        ciHosts={'runners': [{'repo': repo, 'name': 'runner', 'labels': ['self-hosted', 'gates']}]})
+        (root / pins.module.MANIFEST).write_text(json.dumps(manifest, indent=1) + '\n')
+        pins.commit(root, 'consumer at the old pin')
+        bare = self.home / (name + '.git')
+        pins.module.run('git', 'clone', '--bare', '--quiet', str(root), str(bare))
+        data = json.loads(self.api.read_text())
+        data['remotes'][repo] = str(bare)
+        self.api.write_text(json.dumps(data))
+        index = int(os.environ['GIT_CONFIG_COUNT'])
+        os.environ.update({'GIT_CONFIG_COUNT': str(index + 1),
+                           f'GIT_CONFIG_KEY_{index}': f'url.{bare}.insteadOf',
+                           f'GIT_CONFIG_VALUE_{index}': f'https://github.com/{repo}.git'})
+        (self.home / name / 'render-inputs.json').write_text(json.dumps({'anwisa_pin': self.old, 'repo': repo}))
+        return repo, bare
+
+    def green_supplier_commit(self, message, change):
+        source = self.home / 'supplier-install/anwisa'
+        change(source)
+        sha = pins.commit(source, message)
+        pins.git(source, 'push', '--quiet', str(self.home / 'supplier.git'), 'HEAD:main')
+        data = json.loads(self.api.read_text())
+        data['green'].append(sha)
+        self.api.write_text(json.dumps(data))
+        return sha
+
+    def opened(self, repo, bare):
+        prs = [pr for pr in json.loads(self.api.read_text())['prs'] if pr['repo'] == repo and pr['state'] == 'OPEN']
+        self.assertEqual(len(prs), 1, prs)
+        head = prs[0]['headRefOid']
+        return head, set(pins.git(bare, 'diff', '--name-only', 'main', head).splitlines())
+
+    def test_supplier_install_takes_its_install_update_and_no_pin_pr(self):
+        # The supplier's own install: its checkout is the supplier, whose manifest names itself
+        # as its supplier and describes its own gates.
+        def own_manifest(source):
+            (source / '.anwisa').mkdir(exist_ok=True)
+            (source / pins.module.MANIFEST).write_text(json.dumps(
+                {'schemaVersion': 2, 'targetRepo': LEGACY_SUPPLIER, 'anwisaRepo': LEGACY_SUPPLIER,
+                 'pin': self.target, 'gateSets': {'prGates': ['linked-issue'], 'treeGates': ['hosted-runner-check']}}))
+        target = self.green_supplier_commit('supplier manifest', own_manifest)
+        pins.module.run('git', 'clone', '--quiet', str(self.home / 'supplier.git'), str(self.home / 'supplier-install/repo'))
+        # The supplier repository answers like any other, so only the receipt decides.
+        data = json.loads(self.api.read_text())
+        data['remotes'][LEGACY_SUPPLIER] = str(self.home / 'supplier.git')
+        self.api.write_text(json.dumps(data))
+        self.installs = ('supplier-install', 'consumer-a')
+        before = self.api.read_bytes()
+        code, output, installed = self.execute(dry=True)
+        self.assertEqual(code, 0, output)
+        lines = output.splitlines()
+        self.assertEqual(len(lines), 3, output)
+        self.assertTrue(lines[0].startswith('owner/example-consumer-a: plan ' + target + ' open no-issue PR;'), output)
+        self.assertEqual(lines[1:], [
+            'supplier-install: plan ' + self.old + ' -> ' + target + '; wait for session drain',
+            'consumer-a: plan ' + self.old + ' -> ' + target + '; wait for session drain'])
+        self.assertEqual(self.api.read_bytes(), before)
+        installed.assert_not_called()
+        code, output, installed = self.execute()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(sorted(call.args[:2] for call in installed.call_args_list),
+                         sorted(((self.home / name).resolve(), target) for name in self.installs))
+        data = json.loads(self.api.read_text())
+        self.assertEqual([pr['repo'] for pr in data['prs']], ['owner/example-consumer-a'])
+        self.assertIn('supplier-install: installed ' + target, output)
+        # After a supplier switch the receipt keeps the old name; the manifest still names itself.
+        self.assertTrue(update.supplies_itself(self.home / 'supplier-install', {'repo': LEGACY_SUPPLIER}, ALTERNATE_SUPPLIER))
+        self.assertFalse(update.supplies_itself(self.home / 'consumer-a', {'repo': 'owner/example-consumer-a'}, LEGACY_SUPPLIER))
+        # A fork whose checkout carries a copy of the supplier's manifest is still a consumer.
+        self.assertFalse(update.supplies_itself(self.home / 'supplier-install', {'repo': 'owner/example-fork'}, ALTERNATE_SUPPLIER))
+
+    def test_library_without_gate_sets_takes_a_pin_pr_of_manifest_and_rule(self):
+        repo, bare = self.add_consumer('library', LIBRARY_FILES, {})
+        with self.channel.tree(self.supplier, self.target) as supplier:
+            # Each declared migration applies or names why it skips; none throws on a library.
+            # Every migration gets a fresh tree, so one's changes do not count for the next.
+            for entry in self.channel.migrations(supplier):
+                name = Path(entry['script']).stem
+                with self.subTest(migration=name), self.channel.tree(bare, 'main') as root:
+                    output = pins.module.run('pwsh', '-NoProfile', '-File', str(supplier / entry['script']),
+                                             '-TargetPath', str(root))
+                    pins.git(root, 'add', '--all')
+                    changed = pins.git(root, 'diff', '--cached', '--name-only')
+                    self.assertTrue(changed or output.startswith(name + ': skipped: '), (output, changed))
+                    if name in ('3594-pr-body', '3613-game-main-red'):
+                        self.assertRegex(output, '^' + name + ': skipped: .*gateSets')
+            # The same workflows under a manifest with gateSets are a game's that drifted: both
+            # migrations still refuse them instead of skipping.
+            for name in ('3594-pr-body', '3613-game-main-red'):
+                with self.subTest(game_migration=name), self.channel.tree(bare, 'main') as root:
+                    path = root / pins.module.MANIFEST
+                    manifest = json.loads(path.read_text())
+                    manifest['gateSets'] = {'prGates': ['linked-issue'], 'treeGates': ['hosted-runner-check']}
+                    path.write_text(json.dumps(manifest, indent=1) + '\n')
+                    with self.assertRaises(RuntimeError):
+                        pins.module.run('pwsh', '-NoProfile', '-File', str(supplier / 'scripts/migrations' / (name + '.ps1')),
+                                        '-TargetPath', str(root))
+        self.installs = ('library',)
+        code, output, installed = self.execute(dry=True)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(output.splitlines()[0], repo + ': plan ' + self.target + ' open no-issue PR; auto-merge squash; pin files=2')
+        installed.assert_not_called()
+        code, output, installed = self.execute()
+        self.assertEqual(code, 0, output)
+        head, changed = self.opened(repo, bare)
+        self.assertEqual(changed, {pins.module.MANIFEST, 'AGENTS.md'})
+        # Only the pin value moves; the library keeps its own manifest formatting.
+        before = pins.git(bare, 'show', 'main:' + pins.module.MANIFEST)
+        self.assertEqual(pins.git(bare, 'show', head + ':' + pins.module.MANIFEST), before.replace(self.old, self.target))
+        self.assertNotIn('gateSets', json.loads(before))
+        self.assertIn('anwisa:language', pins.git(bare, 'show', head + ':AGENTS.md'))
+        self.assertEqual(installed.call_count, 1)
+
+    def test_checkout_free_gates_take_a_pin_pr_that_moves_only_their_pin(self):
+        # The target pin checks the owned gate with its bundled YAML reader, and the PR body
+        # with the pr-body gate's files, the ones a checkout-free consumer downloads for it.
+        listed = json.loads((REPO / 'scripts/onboard/checkout-free-files.json').read_text())['gates']['pr-body']
+
+        def pinned_files(source):
+            shutil.copytree(REPO / 'scripts/lib/workflow_yaml', source / 'scripts/lib/workflow_yaml',
+                            ignore=shutil.ignore_patterns('__pycache__'))
+            for name in listed:
+                (source / 'scripts' / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(REPO / 'scripts' / name, source / 'scripts' / name)
+        target = self.green_supplier_commit('bundled workflow reader and PR body gate', pinned_files)
+        gates, body = '.github/workflows/anwisa-gates.yml', '.github/workflows/pr-body.yml'
+        repo, bare = self.add_consumer('staged', {gates: STAGED_GATES, body: STAGED_BODY, 'AGENTS.md': '# Rules\n'}, {
+            'secretName': 'READ_PAT', 'ownedWorkflows': [body, gates],
+            'gateSets': {'prGates': ['linked-issue', 'pr-body', 'new-tests-check'], 'treeGates': ['hosted-runner-check'],
+                         'prBody': {'roadmap': False, 'verifyLine': False, 'goldenRun': {'full': [], 'room': []},
+                                    'liveCheck': {'enabled': False, 'evidenceLine': 'Live-Check:', 'carryOver': []}}}})
+        self.installs = ('staged',)
+        code, output, installed = self.execute(dry=True)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(output.splitlines()[0], repo + ': plan ' + target + ' open no-issue PR; auto-merge squash; pin files=5')
+        installed.assert_not_called()
+        code, output, installed = self.execute()
+        self.assertEqual(code, 0, output)
+        head, changed = self.opened(repo, bare)
+        self.assertEqual(changed, {pins.module.MANIFEST, gates, body, 'AGENTS.md', '.anwisa/baselines/comment-language.json'})
+        self.assertEqual(pins.git(bare, 'show', head + ':' + gates), STAGED_GATES.replace('__PIN__', target).rstrip('\n'))
+        self.assertEqual(pins.git(bare, 'show', head + ':' + body), STAGED_BODY.replace('__PIN__', target).rstrip('\n'))
+        self.assertEqual(json.loads(pins.git(bare, 'show', head + ':' + pins.module.MANIFEST))['pin'], target)
+        self.assertEqual(installed.call_count, 1)
+
+
 class Drain(installs.InstallUpdate):
     def test_version_wait_finishes_session_naturally_and_allows_rollback(self):
         target = self.target('notes.txt', 'clone-only target\n')
@@ -517,7 +737,7 @@ class PreviousReceipt(installs.InstallUpdateFixture):
 
 def load_tests(loader, tests, pattern):
     # Reuse existing git/process fixture setup, without rerunning their inherited cases.
-    return unittest.TestSuite(cls(name) for cls in (Delivery, Drain, PreviousReceipt) for name in cls.__dict__ if name.startswith('test_'))
+    return unittest.TestSuite(cls(name) for cls in (Delivery, ConsumerKinds, Drain, PreviousReceipt) for name in cls.__dict__ if name.startswith('test_'))
 
 
 if __name__ == '__main__':

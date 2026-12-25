@@ -1,0 +1,64 @@
+{
+  "description": "Files a consumer with checkout-free PR gates downloads from anwisa at its pin, per gate id, as paths under scripts/ (scripts/onboard.md, 'Checkout-free PR gates'). Each list holds the gate's script, the files its generated job template runs, and every file they read. scripts/checkout-free-files.py fails, naming the file, when a listed file reads a file its gate's list does not name, and when a gate scripts/onboard.ps1 generates has neither a list nor a notCheckoutFree reason; the pr-body list is also the sparse checkout of the generated pr-body.yml.",
+  "gates": {
+    "environment-contract": [
+      "publish-ci-status.ps1",
+      "lib/gh.ps1",
+      "lib/gh-encoding.ps1"
+    ],
+    "linked-issue": [
+      "linked-issue-check.ps1",
+      "publish-ci-status.ps1",
+      "lib/gh.ps1",
+      "lib/gh-encoding.ps1",
+      "lib/issue-references.ps1"
+    ],
+    "new-tests-check": [
+      "new-tests-check.ps1",
+      "publish-ci-status.ps1",
+      "lib/gh.ps1",
+      "lib/gh-encoding.ps1",
+      "lib/new-tests-rule.ps1",
+      "lib/issue-body-requirements.ps1"
+    ],
+    "pr-body": [
+      "pr-body-check.ps1",
+      "linked-issue-check.ps1",
+      "publish-ci-status.ps1",
+      "lib/gh.ps1",
+      "lib/gh-encoding.ps1",
+      "lib/git-output.ps1",
+      "lib/github-revisions.ps1",
+      "lib/issue-references.ps1",
+      "lib/issue-body-requirements.ps1",
+      "lib/consumer-pr-body.ps1",
+      "lib/new-tests-rule.ps1",
+      "migrations/3594-pr-body.ps1",
+      "migrations/4095-live-check.ps1",
+      "migrations/4095-live-check.json"
+    ],
+    "hosted-runner-check": [
+      "hosted-runner-check.ps1",
+      "publish-ci-status.ps1",
+      "lib/gh.ps1",
+      "lib/gh-encoding.ps1",
+      "lib/hosted-runners.ps1",
+      "ci-history-check.py",
+      "consumer-language.py",
+      "lib/workflow_yaml/__init__.py",
+      "lib/workflow_yaml/composer.py",
+      "lib/workflow_yaml/error.py",
+      "lib/workflow_yaml/events.py",
+      "lib/workflow_yaml/nodes.py",
+      "lib/workflow_yaml/parser.py",
+      "lib/workflow_yaml/reader.py",
+      "lib/workflow_yaml/scanner.py",
+      "lib/workflow_yaml/tokens.py"
+    ]
+  },
+  "notCheckoutFree": {
+    "pr-overlap": "Fetches the heads of other open pull requests and compares them with git merge-tree, so it needs a git repository.",
+    "rule-answer-check": "No list yet: no checkout-free consumer runs it. Add its list here, and run the check, before a checkout-free workflow wires it.",
+    "verify-evidence": "No list yet: no checkout-free consumer runs it. Add its list here, and run the check, before a checkout-free workflow wires it."
+  }
+}

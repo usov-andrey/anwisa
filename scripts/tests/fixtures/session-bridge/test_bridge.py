@@ -375,11 +375,11 @@ class Processes(Case):
 
 
 class Install(Case):
-    def setup_program(self, home, **env):
+    def setup_program(self, home, *options, **env):
         texts = Path(self.root.name) / 'texts.json'
         texts.write_text(json.dumps({'button': 'Wybierz grup\u0119'}), encoding='utf-8')
         return subprocess.Popen([sys.executable, str(BRIDGE), 'setup', '--machine', 'mac', '--api', self.telegram.base,
-                                 '--token-env', 'SETUP_TOKEN', '--files-only', '--texts', str(texts)],
+                                 '--token-env', 'SETUP_TOKEN', '--files-only', '--texts', str(texts), *options],
                                 env={**self.mac.env(), 'SESSION_BRIDGE_HOME': str(home), **env}, stdout=subprocess.PIPE)
 
     def code(self, child):
@@ -393,7 +393,7 @@ class Install(Case):
         self.code(child)
         child.kill()                                                    # interrupted: the bot is remembered
         child.communicate()
-        child = self.setup_program(home)
+        child = self.setup_program(home, '--group')
         code = self.code(child)
         self.telegram.person(STRANGER, STRANGER, '/start guess', bot=MAC)
         self.telegram.person(FACTORY, STRANGER, f'/start {code}')
@@ -416,7 +416,7 @@ class Install(Case):
 
     def test_group_without_rights_is_not_accepted(self):
         self.telegram.admins[FACTORY] = set()
-        child = self.setup_program(Path(self.root.name) / 'new', SETUP_TOKEN='token-mac')
+        child = self.setup_program(Path(self.root.name) / 'new', '--group', SETUP_TOKEN='token-mac')
         self.telegram.person(OWNER, OWNER, f'/start {self.code(child)}', bot=MAC)
         self.telegram.person(OWNER, OWNER, bot=MAC, chat_shared={'request_id': 1, 'chat_id': FACTORY})
         for line in iter(child.stdout.readline, b''):
@@ -428,7 +428,7 @@ class Install(Case):
 
     def test_group_may_be_connected_by_hand(self):
         home = Path(self.root.name) / 'new'
-        child = self.setup_program(home, SETUP_TOKEN='token-mac')
+        child = self.setup_program(home, '--group', SETUP_TOKEN='token-mac')
         self.telegram.admins[-666] = {MAC}
         self.telegram.person(OWNER, OWNER, f'/start {self.code(child)}', bot=MAC)
         until(lambda: self.texts(OWNER))
@@ -439,6 +439,24 @@ class Install(Case):
                     'new_chat_member': {'status': 'administrator'}})
         self.assertEqual(child.wait(60), 0, child.communicate()[0])
         self.assertEqual(json.loads((home / 'config.json').read_text())['factory'], FACTORY)
+
+    def test_one_machine_needs_only_start(self):
+        home = Path(self.root.name) / 'new'
+        child = self.setup_program(home, SETUP_TOKEN='token-mac')
+        self.telegram.person(OWNER, OWNER, f'/start {self.code(child)}', bot=MAC)
+        self.assertEqual(child.wait(60), 0, child.communicate()[0])
+        conf = json.loads((home / 'config.json').read_text())
+        self.assertEqual((conf['factory'], conf['owner']), (None, OWNER))
+        self.mac.conf['factory'] = None
+        (self.mac.home / 'config.json').write_text(json.dumps(self.mac.conf), encoding='utf-8')
+        self.mac.start()
+        other = self.listen(self.mac, B)
+        self.mac.cli(A, 'send', 'mac/bbb2', 'Hello')
+        self.assertIn('Hello', self.woken(other))
+        self.assertNotIn('win', self.mac.cli(A, 'who'))
+        until(lambda: self.mac.rows('SELECT COUNT(*) FROM outbox') == [(0,)])
+        self.assertEqual(self.mac.rows("SELECT state FROM mail WHERE box='out'"), [('read',)])
+        self.assertEqual(self.texts(FACTORY), [])
 
     def test_copied_token(self):
         good, bad = '123456789:' + 'g' * 35, '123456789:' + 'b' * 35

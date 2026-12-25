@@ -331,8 +331,10 @@ def wire(conf, mail):
     return f"{emoji} {mail['kind']} {mail['id']} {mail['src']} {ARROW} {mail['dst']}{reply}\n{mail['title']}\n\n{mail['body']}"
 
 
-def remote_sessions(db, machine=None, wait=12):
+def remote_sessions(db, conf, machine=None, wait=12):
     """Ask the other machines who is there; the background process carries the question."""
+    if not conf.get('factory'):
+        return []
     asked = time.time()
     if asked - float(get(db, 'who', 0)) > 30:
         put(db, 'who', asked)
@@ -378,7 +380,7 @@ def send(db, conf, sender, target, text, kind, reply=None):
         known = db.execute('SELECT name FROM peers WHERE machine=? AND code=?', (machine, wanted)).fetchone()
         address, title = f'{machine}/{wanted}', known['name'] if known else ''
     else:
-        peer = pick(remote_sessions(db, machine), wanted, show_remote)
+        peer = pick(remote_sessions(db, conf, machine), wanted, show_remote)
         address, title = f"{machine}/{peer['code']}", peer['name']
     recent = db.execute("SELECT COUNT(*) FROM mail WHERE created>? AND kind!='system' AND ((box='out' AND src=? AND dst=?)"
                         " OR (box='in' AND src=? AND dst=?))",
@@ -495,7 +497,7 @@ class Bridge:
     # receiving
 
     def chat(self, ident):
-        return next((name for name in ('factory', 'owner') if self.conf[name] == ident), None)
+        return next((name for name in ('factory', 'owner') if self.conf.get(name) == ident), None)
 
     def peer(self, sender):
         """Another machine's bot is trusted while the owner keeps it an administrator of the factory group."""
@@ -729,6 +731,11 @@ class Bridge:
         kind, ref = row['kind'], row['ref']
         mail = ref and db.execute('SELECT * FROM mail WHERE id=? AND box=?', (
             ref, 'owner' if kind in ('owner', 'answered') else 'out')).fetchone()
+        if row['chat'] == 'factory' and not self.conf.get('factory'):   # one machine: nobody else to tell
+            if kind == 'mail':
+                db.execute("UPDATE mail SET sent=?, state=CASE state WHEN 'queued' THEN 'sent' ELSE state END"
+                           " WHERE id=? AND box='out'", (time.time(), ref))
+            return
         if kind == 'ack':
             rows = db.execute("SELECT n, text FROM outbox WHERE kind='ack' ORDER BY n LIMIT 100").fetchall()
             self.post('factory', f'{OK} ack ' + ' '.join(sorted({item['text'] for item in rows})))
@@ -1032,24 +1039,24 @@ def service(install):
 
 
 TEXT = {
-    'intro': 'This connects the computer to Telegram: three short steps, about two minutes.\n'
+    'intro': 'This connects the computer to Telegram: two short steps, about a minute.\n'
              'It installs, for your user only:\n'
              '  - the program, its database and the bot token in {home}\n'
              '  - SessionStart and Stop hooks in the Claude Code settings.json (a backup is kept)\n'
              '  - a background process that starts at login\n'
              'If Telegram asks you to log in, do that first; every step waits for you.',
-    'bot': '\nStep 1 of 3. Create a bot. The chat with @BotFather opens with /newbot typed in: send it.\n'
+    'bot': '\nStep 1 of 2. Create a bot. The chat with @BotFather opens with /newbot typed in: send it.\n'
            '  Name, for example:     Factory {machine}\n'
            '  Username, for example: {username}\n'
            '  Then copy the token from the answer, or the whole answer. This program is watching the\n'
            '  clipboard for it: nothing to paste here.',
     'token': 'Bot token from @BotFather (hidden): ',
-    'known': '\nStep 1 of 3. The bot @{bot} is already connected.',
+    'known': '\nStep 1 of 2. The bot @{bot} is already connected.',
     'refused': '  Telegram does not accept this token. Copy it again.',
     'found': '  {ok} Bot: @{bot}',
-    'start': '\nStep 2 of 3. The chat with your new bot opens: press Start.',
+    'start': '\nStep 2 of 2. The chat with your new bot opens: press Start.',
     'owner': '  {ok} Sessions will write to you in this chat.',
-    'group': '\nStep 3 of 3. In the same chat press the button "{button}" and choose the group, or create it there.\n'
+    'group': '\nOne more step. In the same chat press the button "{button}" and choose the group, or create it there.\n'
              '  Any other way works too, also on the phone: create a group with this bot and make the bot an administrator.',
     'button': 'Choose the factory group',
     'prompt': 'The last step. Press the button under the input field and choose the group where the sessions talk '
@@ -1057,7 +1064,7 @@ TEXT = {
     'admin': '  The bot is not an administrator of that group yet. Open the link and confirm the rights.',
     'connected': '  {ok} Factory group: {title}',
     'ready': 'Connected. Sessions write to you here: questions with buttons, finished results, blockers. '
-             'The factory group is silent, there is nothing to mute.',
+             'Everything else stays out of this chat.',
     'settings': '  Could not switch the bot settings ({error}). In @BotFather turn on Bot-to-Bot Communication Mode '
                 'and turn off Group Privacy for this bot.',
     'link': '  Link: {link}',
@@ -1126,7 +1133,7 @@ def messages(telegram):
         time.sleep(0.2)
 
 
-def bind(telegram, bot, quiet):
+def bind(telegram, bot, quiet, group):
     """The person who presses Start with the one-time code is the owner; that person then picks the group."""
     code_, inbox = secrets.token_hex(8), messages(telegram)
     say('start')
@@ -1134,6 +1141,9 @@ def bind(telegram, bot, quiet):
     owner = next(item['from']['id'] for item in inbox if item.get('text') == f'/start {code_}'
                  and item['chat']['type'] == 'private')
     say('owner')
+    if not group:
+        telegram.call('sendMessage', chat_id=owner, text=TEXT['ready'])
+        return None, owner
     say('group', button=TEXT['button'])
     say('link', link=f"https://t.me/{bot['username']}?startgroup&admin=delete_messages")
     wanted = {'request_id': 1, 'chat_is_channel': False, 'chat_is_created': True, 'request_title': True,
@@ -1218,7 +1228,7 @@ def setup(args):
         telegram.call('setMySettings', can_communicate_with_bots=True, can_read_all_group_messages=True)
     except TelegramError as error:
         say('settings', error=error)
-    factory, owner = bind(telegram, bot, quiet)
+    factory, owner = bind(telegram, bot, quiet, args.group)
     save_config({**old, 'machine': args.machine, 'api': args.api, 'bot_id': bot['id'], 'bot': bot['username'],
                  'factory': factory, 'owner': owner, 'owner_id': owner,
                  'exclude': args.exclude if args.exclude is not None else old.get('exclude', []),
@@ -1299,6 +1309,7 @@ def main(argv=None):
     add('setup', 'connect this machine (run it yourself in a terminal)',
         (('--machine',), {'required': True, 'help': 'short name, for example mac'}),
         (('--exclude',), {'action': 'append', 'help': 'folder pattern whose sessions stay out, for example "*/worker/*"'}),
+        (('--group',), {'action': 'store_true', 'help': 'also connect the group through which several machines talk'}),
         (('--texts',), {'help': 'JSON file with the texts of setup in your language'}),
         (('--api',), {'default': 'https://api.telegram.org', 'help': argparse.SUPPRESS}),
         (('--token-env',), {'help': argparse.SUPPRESS}), (('--files-only',), {'action': 'store_true', 'help': argparse.SUPPRESS}))
@@ -1319,7 +1330,7 @@ def main(argv=None):
                 return status(db, conf)
             if args.command == 'who':
                 print('\n'.join([*map(show_local(conf), local_sessions(db, conf)),
-                                 *map(show_remote, remote_sessions(db))]))
+                                 *map(show_remote, remote_sessions(db, conf))]))
                 return 0
             sender = me(db, conf)
             if args.command == 'send':

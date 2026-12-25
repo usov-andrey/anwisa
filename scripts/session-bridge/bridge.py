@@ -524,19 +524,7 @@ class Bridge:
         invite, bot = json.loads(get(db, 'invite', '{}')), made['bot']
         if made['user']['id'] != self.conf['owner'] or invite.get('until', 0) < time.time():
             return None
-        token = self.telegram.call('getManagedBotToken', user_id=bot['id'])
-        Telegram(token, self.telegram.base).call('setMySettings', can_communicate_with_bots=True)
-        machine = invite['machine']
-        self.conf['peers'] = {**self.conf.get('peers', {}), machine: {'id': bot['id'], 'bot': bot['username']}}
-        save_config(self.conf)
-        ticket = '.'.join(map(str, (token, self.conf['owner'], machine, self.conf['machine'], self.conf['bot_id'],
-                                    self.conf['bot'])))
-        line = invite['command'].format(source=invite['source'], ticket=ticket)
-        keyboard = {'inline_keyboard': [[{'text': invite['copy'], 'copy_text': {'text': line}}]]} if units(line) <= 256 else None
-        sent = self.telegram.call('sendMessage', chat_id=self.conf['owner'], parse_mode='HTML', reply_markup=keyboard,
-                                  link_preview_options={'is_disabled': True},
-                                  text=f"{html.escape(invite['run'])}\n\n<pre>{html.escape(line)}</pre>")
-        put(db, 'invite', json.dumps({'joining': machine, 'message': sent['message_id'], 'joined': invite['joined']}))
+        hand_over(self.telegram, self.conf, db, invite, bot, self.telegram.call('getManagedBotToken', user_id=bot['id']))
         return None
 
     def joined(self, db, machine):
@@ -948,6 +936,8 @@ def start_background():
 
 def hook():
     """SessionStart and Stop hook with `asyncRewake`: wait for mail, then exit 2 to wake the session."""
+    if os.environ.get('CLAUDE_CODE_SESSION_ATTENDED') != '1':
+        return 0   # `claude -p` waits for its hooks, so a waiting one would hang it
     data = json.loads(sys.stdin.buffer.read() or b'{}')
     sid = data.get('session_id')
     try:
@@ -1172,19 +1162,52 @@ def greet(telegram, bot, owner, quiet):
     return telegram.call('sendMessage', chat_id=owner, text=TEXT['ready'])
 
 
+def hand_over(telegram, conf, db, invite, bot, token):
+    """Record the bot of another machine and give the owner the one command to run there."""
+    Telegram(token, telegram.base).call('setMySettings', can_communicate_with_bots=True)
+    machine = invite['machine']
+    conf['peers'] = {**conf.get('peers', {}), machine: {'id': bot['id'], 'bot': bot['username']}}
+    save_config(conf)
+    ticket = '.'.join(map(str, (token, conf['owner'], machine, conf['machine'], conf['bot_id'], conf['bot'])))
+    line = invite['command'].format(source=invite['source'], ticket=ticket)
+    keyboard = {'inline_keyboard': [[{'text': invite['copy'], 'copy_text': {'text': line}}]]} if units(line) <= 256 else None
+    sent = telegram.call('sendMessage', chat_id=conf['owner'], parse_mode='HTML', reply_markup=keyboard,
+                         link_preview_options={'is_disabled': True},
+                         text=f"{html.escape(invite['run'])}\n\n<pre>{html.escape(line)}</pre>")
+    put(db, 'invite', json.dumps({'joining': machine, 'message': sent['message_id'], 'joined': invite['joined']}))
+
+
 def invite(db, conf, args):
     """Ask the owner to create a bot for another machine; the background process does the rest."""
     if args.texts:
         TEXT.update(json.loads(Path(args.texts).read_text(encoding='utf-8')))
     if not MACHINE.fullmatch(args.machine) or args.machine in (conf['machine'], 'owner'):
         raise Refused('Give the new machine another short name: a-z, 0-9 and "-".')
+    try:
+        with urllib.request.urlopen(args.source, timeout=30) as answer:
+            same = answer.read() == Path(__file__).read_bytes()
+    except (OSError, ValueError) as error:
+        raise Refused(f'Cannot read {args.source}: {error}') from None
+    if not same:   # the other machine would install a version that may not know this invitation
+        raise Refused('That address serves another version of bridge.py. Publish this one, or give the address of its commit.')
     telegram = Telegram((HOME / 'token').read_text().strip(), conf['api'])
     telegram.call('setMySettings', can_manage_bots=True, can_communicate_with_bots=True)
     windows = 'irm {source} -OutF b.py;python b.py setup --invite {ticket}'
     unix = 'curl -fsSo /tmp/b.py {source} && python3 /tmp/b.py setup --invite {ticket}'
-    put(db, 'invite', json.dumps({
+    earlier = json.loads(get(db, 'invite', '{}'))
+    plan = {
         'machine': args.machine, 'until': time.time() + 86400, 'source': args.source, 'command': unix if args.mac else windows,
-        'copy': TEXT['copy'], **{name: TEXT[name].format(machine=args.machine) for name in ('run', 'joined')}}))
+        'copy': TEXT['copy'], **{name: TEXT[name].format(machine=args.machine) for name in ('run', 'joined')}}
+    known = conf.get('peers', {}).get(args.machine)
+    if known:   # the same bot with a new token: an earlier command stops working
+        db.execute("DELETE FROM kv WHERE k='invite'")
+        hand_over(telegram, conf, db, plan, {'id': known['id'], 'username': known['bot']},
+                  telegram.call('replaceManagedBotToken', user_id=known['id']))
+        if earlier.get('message'):
+            with contextlib.suppress(TelegramError):
+                telegram.call('deleteMessage', chat_id=conf['owner'], message_id=earlier['message'])
+        return print('The owner has a new command in Telegram. The old one no longer works.')
+    put(db, 'invite', json.dumps(plan))
     user = f'factory_{args.machine.replace("-", "_")}_{secrets.token_hex(2)}_bot'
     link = f"https://t.me/newbot/{conf['bot']}/{user}?name=Factory+{args.machine}"
     telegram.call('sendMessage', chat_id=conf['owner'], text=TEXT['create'].format(machine=args.machine),

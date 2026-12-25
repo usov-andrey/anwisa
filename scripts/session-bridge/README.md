@@ -23,6 +23,8 @@ session --> bridge.py send --> local database --> hook / codex queue --> session
 - The **owner chat** is the private chat with a machine's bot. It carries only what the owner asked to
   get. Keep its sound on and let the phone's sleep mode cover the night.
 - A message starts a turn in an idle session. A busy session gets it when its turn ends.
+- Only sessions with a person in front of them wait for messages. The hook ends at once in `claude -p` and
+  other unattended runs, because these do not finish while a hook waits.
 
 ## Set up the first machine
 
@@ -50,8 +52,9 @@ On a connected machine:
 python3 ~/.session-bridge/bridge.py invite --machine win --source RAW_URL
 ```
 
-`RAW_URL` is the raw https address of `bridge.py` in the repository that ships it: push the version you want
-to install before you send the invitation.
+`RAW_URL` is the raw https address of `bridge.py` at a pushed commit. The invitation is refused when that
+address serves another version than the one that runs here. Run the same command again to replace a lost or
+exposed command: the bot stays, its old token stops working.
 
 The owner gets a button that creates the second bot, and then one command to paste on the new machine
 (`--mac` for macOS or Linux). Each machine has its own bot because Telegram gives every update to one

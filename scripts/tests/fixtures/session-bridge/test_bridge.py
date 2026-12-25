@@ -83,7 +83,7 @@ class Machine:
 
     def hook(self, sid, cwd='/project', **env):
         child = subprocess.Popen([sys.executable, str(self.home / 'bridge.py'), 'hook'], stdin=subprocess.PIPE,
-                                 stderr=subprocess.PIPE, env={**self.env(), **env})
+                                 stderr=subprocess.PIPE, env={**self.env(), 'CLAUDE_CODE_SESSION_ATTENDED': '1', **env})
         child.stdin.write(json.dumps({'session_id': sid, 'cwd': cwd}).encode())
         child.stdin.close()
         child.stdin = None
@@ -355,6 +355,8 @@ class Processes(Case):
         self.assertEqual(old.wait(10), 0)
         self.assertIsNone(new.poll())
         self.assertEqual(self.mac.hook(B, cwd='/x/worker/12').wait(20), 0)
+        for mark in ('0', ''):                                          # `claude -p` does not finish while a hook waits
+            self.assertEqual(self.mac.hook(B, CLAUDE_CODE_SESSION_ATTENDED=mark).wait(20), 0)
         gone = subprocess.Popen([sys.executable, '-c', ''])
         gone.wait()
         self.assertEqual(self.mac.hook(B, CLAUDE_PID=str(gone.pid)).wait(20), 0)
@@ -411,14 +413,18 @@ class Install(Case):
         (self.mac.home / 'config.json').write_text(json.dumps(self.mac.conf), encoding='utf-8')
         self.telegram.silent.add(WIN)
         self.mac.start()
-        self.assertIn(f'https://t.me/newbot/bot{MAC}/factory_win_', self.mac.cli(None, 'invite', '--machine', 'win',
-                                                                                       '--source', 'https://example.test/bridge.py'))
+        invite = ('invite', '--machine', 'win', '--source')
+        self.assertIn('another version', self.mac.cli(None, *invite, Path(__file__).as_uri(), ok=False))
+        self.assertIn(f'https://t.me/newbot/bot{MAC}/factory_win_', self.mac.cli(None, *invite, BRIDGE.as_uri()))
         with self.telegram.lock:
             for person, bot in ((STRANGER, ROGUE), (OWNER, WIN)):
                 self.telegram.update('token-mac', managed_bot={'user': {'id': person},
                                                                'bot': {'id': bot, 'username': f'bot{bot}'}})
-        line = until(lambda: next((text.split('<pre>')[1].split('</pre>')[0] for text in self.texts(OWNER)
-                                   if '<pre>' in text), None))
+        lines = lambda: [text.split('<pre>')[1].split('</pre>')[0] for text in self.texts(OWNER) if '<pre>' in text]
+        first = until(lines)
+        self.assertIn('old one no longer works', self.mac.cli(None, *invite, BRIDGE.as_uri()))
+        line, = lines()                                                 # the first command is gone from the chat
+        self.assertNotEqual([line], first)
         home = Path(self.root.name) / 'new-win'
         child = subprocess.Popen([sys.executable, str(BRIDGE), *line.split(';python b.py ')[1].split(), '--api', self.telegram.base,
                                   '--files-only'], env={**self.win.env(), 'SESSION_BRIDGE_HOME': str(home)}, stdout=subprocess.PIPE)

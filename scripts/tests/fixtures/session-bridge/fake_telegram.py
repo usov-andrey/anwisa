@@ -101,6 +101,12 @@ class FakeTelegram:
             return {'id': bot, 'username': f'bot{bot}'}
         if method == 'getManagedBotToken':
             return self.token(values['user_id'])
+        if method == 'replaceManagedBotToken':
+            bot = values['user_id']
+            self.updates[f'token-new-{bot}'] = self.updates.pop(self.token(bot))
+            del self.bots[self.token(bot)]
+            self.bots[f'token-new-{bot}'] = bot
+            return self.token(bot)
         if method == 'getFile':
             return {'file_path': values['file_id']}
         chat = str(values.get('chat_id', 0))

@@ -36,7 +36,8 @@ class CredentialProbe(unittest.TestCase):
             with patch.object(ci, 'run', patch_step):
                 ci.build(Path(os.environ.get('SORTIE_SOURCE_DIR') or os.environ['SORTIE_CREDENTIAL_SOURCE_DIR']), output)
             subprocess.run(['go', 'test', './internal/orchestrator', '-count=1', '-timeout=60s',
-                            '-run', '^TestCredentialProbe_'], cwd=output, check=True, timeout=90)
+                            '-run', '^TestCredentialProbe_'], cwd=output, check=True, timeout=90,
+                           env=ci.go_test_env())
 
 
     @unittest.skipUnless(os.environ.get('SORTIE_CREDENTIAL_DIAGNOSTIC_WORKSPACE'),

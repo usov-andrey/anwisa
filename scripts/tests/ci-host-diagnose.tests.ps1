@@ -102,6 +102,31 @@ Describe "ci-host-diagnose.ps1" {
             $output | Should -Match 'connect to host anwisa-vps1 port <port>'
             $output | Should -Match '<user>@anwisa-vps1: Permission denied'
         }
+
+        It "masks the SSH user before any host name in ssh's Permission denied and quoted forms" {
+            # An alias whose HostName is a DNS name makes ssh print that name, not an address.
+            $invoker = { param($alias, $cmd, $timeout) @{ ExitCode = 255; Output = "ops-user@example.com: Permission denied (publickey).`nops-user@ci-host: Permission denied (publickey,password).`nops-user@example.invalid's password:" } }
+            $output = Invoke-CiHostDiagnoseMain -Section "load" -HostAlias "anwisa-vps1" -ConnectTimeoutSec 5 -SshInvoker $invoker 6>&1 | Out-String
+            $output | Should -Not -Match 'ops-user'
+            $output | Should -Match '<user>@example\.com: Permission denied \(publickey\)\.'
+            $output | Should -Match '<user>@ci-host: Permission denied \(publickey,password\)\.'
+            $output | Should -Match "<user>@example\.invalid's password:"
+        }
+
+        It "masks the port in ssh's bracketed [host]:port form" {
+            # accept-new prints the first form on a host's first connection; -v prints the second.
+            Hide-HostDetails "Warning: Permanently added '[203.0.113.7]:2222' (ED25519) to the list of known hosts." |
+                Should -Be "Warning: Permanently added '[<ipv4>]:<port>' (ED25519) to the list of known hosts."
+            Hide-HostDetails "Authenticated to example.com ([example.com]:2201) using `"publickey`"." |
+                Should -Be "Authenticated to example.com ([example.com]:<port>) using `"publickey`"."
+        }
+
+        It "leaves words ending in 'port' and systemd's per-user unit alone" {
+            # systemd names each user's manager unit user@<uid>.service; status and journal lines print it.
+            $uid = 1000
+            $text = "Report 12 lines; Support 3 hosts`nCGroup: /user.slice/user-$uid.slice/user@$uid.service/init.scope`nuser@$uid.service: Deactivated successfully."
+            Hide-HostDetails $text | Should -Be $text
+        }
     }
 
     Context "happy path (one section)" {

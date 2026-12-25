@@ -13,6 +13,9 @@ import unittest
 ROOT = Path(sys.argv.pop(1)).resolve()
 # Made-up accounts; the template has no built-in owner or reviewer.
 OWNER_ARGS = ['--trusted-author', 'owner-login', '--trusted-author', 'reviewer-login', '--reviewer-login', 'reviewer-login']
+# The CLI runs nine hours east of UTC, so a local time written with a Z suffix misses the send window.
+# A POSIX zone string needs no zone database on the runner.
+ZONE = {'TZ': 'JST-9'}
 
 
 class Handoff(unittest.TestCase):
@@ -71,7 +74,8 @@ else:
         (self.base / 'branches.json').write_text(json.dumps(self.branches))
         return subprocess.run([sys.executable, '-B', str(self.install / 'send-to-work.py'), '42',
                                '--repo-root', str(self.repo)], text=True, capture_output=True,
-                              env=dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ['PATH'], FAKE_GH=str(self.base)))
+                              env=dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ['PATH'], FAKE_GH=str(self.base),
+                                       **ZONE))
 
     def pr(self, **changes):
         pr = {'number': 7, 'body': 'Closes #42\n', 'draft': False,
@@ -293,6 +297,10 @@ class FollowUp(unittest.TestCase):
     setUp, run_cli = Handoff.setUp, Handoff.run_cli
 
     def test_success_names_interval_command_and_stop(self):
+        # The zone really applies to the CLI's interpreter; otherwise UTC hides a local stamp.
+        zone = subprocess.run([sys.executable, '-c', 'import time; print(time.strftime("%z"))'],
+                              env=dict(os.environ, **ZONE), capture_output=True, text=True, check=True)
+        self.assertEqual(zone.stdout.strip(), '+0900')
         for branch in ('main', 'trunk'):
             with self.subTest(branch=branch):
                 self.default_branch = branch

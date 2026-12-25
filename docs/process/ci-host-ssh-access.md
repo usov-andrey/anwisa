@@ -17,7 +17,11 @@ command is in scope. Procedures are in the runbook,
   addresses a host by its alias. Setting up a new device: runbook, "Access from every device".
 - **Host details stay private.** Host addresses, SSH users and ports live only in each device's
   SSH configuration. They never appear in this repository, an issue, a PR, a commit message or a
-  log. The diagnostics tool masks IPv4 addresses, SSH users and ports in its output for the same reason.
+  log. The diagnostics tool masks them in its output for the same reason: IPv4 addresses, the user
+  in ssh's `<user>@<host>` messages and the port in `port <n>` and `[<host>]:<n>`. Before a DNS
+  name the user is masked only in ssh's `: Permission denied` and quoted forms, and host names stay
+  as printed, so a `HostName` set to a DNS name shows in ssh's error lines: read the output before
+  pasting it anywhere and replace such a name.
 - **Keys never travel.** A private key is never printed, committed, or copied into git, an issue,
   a PR or a chat, and never moves to another device. Only public keys are exchanged.
 - **Non-interactive only.** Commands run with `ssh -o BatchMode=yes`; no step waits for a password

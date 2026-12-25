@@ -518,7 +518,7 @@ class Reaction(unittest.TestCase):
                 real = subprocess.run(['go', 'test', './internal/orchestrator', '-count=1', '-v', '-run',
                                        f'^TestTrustedAuthorsAppReviewStartsOneTriage$/^{case}$'],
                                       cwd=source, capture_output=True, text=True, timeout=600,
-                                      env=dict(os.environ, SORTIE_TEMPLATE_TRIAGE=triage))
+                                      env=ci.go_test_env(SORTIE_TEMPLATE_TRIAGE=triage))
                 self.assertEqual(real.returncode, 0, real.stdout + real.stderr)
                 self.assertIn(f'--- PASS: TestTrustedAuthorsAppReviewStartsOneTriage/{case}', real.stdout)
                 self.assertEqual(real.stdout.count('msg="reaction triage started"'), 1, real.stdout)

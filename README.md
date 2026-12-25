@@ -55,6 +55,10 @@ produce `build/sortie/bin/sortie` with one command (the output directory must no
 python3 scripts/anwisa/ci.py build --output build/sortie
 ```
 
+The Go tests run without the caller's credentials: the build removes every `SORTIE_*`
+variable and every credential-like one (a name with `TOKEN`, `SECRET`, `PASSWORD` or
+`API_KEY`, for example) from their environment.
+
 Create the installation. Onboarding checks reviewer write access or a write invitation
 before creating the install, clones the target into `repo/` and Anwisa into a clean,
 detached `anwisa/` at the receipt's pin, copies the binary, checks drift and creates

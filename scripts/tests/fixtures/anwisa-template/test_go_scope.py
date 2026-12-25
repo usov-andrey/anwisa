@@ -1,4 +1,5 @@
-"""anwisa-template runs Sortie's Go tests only when a PR can change Sortie's Go code."""
+"""anwisa-template runs Sortie's Go tests only when a PR can change Sortie's Go code, and without
+the caller's SORTIE_* settings and GitHub credentials."""
 import importlib.util
 import json
 import os
@@ -205,22 +206,28 @@ printf '%s\n' "$FIXTURE_BASE"
         rehearsal, _ = step('follow every README command in a scratch repository')
         self.assertEqual(rehearsal, 'python3 -B scripts/tests/fixtures/anwisa-onboard/rehearse.py .')
 
-    def test_build_runs_go_tests_only_without_the_flag(self):
+    def builder(self):
+        """ci.py whose pinned commit is a tiny local source, with no patches."""
         source = self.work / 'source'
-        source.mkdir()
-        git(self.work, 'init', '-q', str(source))
-        (source / 'file').write_text('source')
-        git(source, 'add', '.')
-        git(source, 'commit', '-qm', 'source')
         template = self.work / 'template'
-        template.mkdir()
-        # Signing has its own suite; build() and every Git and tool command here are production.
-        (template / 'sign-sortie.py').write_text('')
+        if not source.exists():
+            source.mkdir()
+            git(self.work, 'init', '-q', str(source))
+            (source / 'file').write_text('source')
+            git(source, 'add', '.')
+            git(source, 'commit', '-qm', 'source')
+            template.mkdir()
+            # Signing has its own suite; build() and every Git and tool command here are production.
+            (template / 'sign-sortie.py').write_text('')
+        ci = load_ci()
+        ci.COMMIT, ci.TEMPLATE, ci.PATCHES = git(source, 'rev-parse', 'HEAD'), template, ()
+        return ci, source
+
+    def test_build_runs_go_tests_only_without_the_flag(self):
         env = {'PATH': str(self.tools) + os.pathsep + os.environ['PATH']}
         for flag, expected in [([], GO_TESTS), (['--no-go-tests'], [])]:
             with self.subTest(flag=flag):
-                ci = load_ci()
-                ci.COMMIT, ci.TEMPLATE, ci.PATCHES = git(source, 'rev-parse', 'HEAD'), template, ()
+                ci, source = self.builder()
                 self.calls.write_text('')
                 output = self.work / ('output' + '-'.join(flag))
                 with mock.patch.dict(os.environ, env):
@@ -230,6 +237,36 @@ printf '%s\n' "$FIXTURE_BASE"
                     [c for c in calls if c[0] == 'test'], expected)], expected)
                 self.assertEqual(len([c for c in calls if c[0] == 'test']), len(expected))
                 self.assertEqual(calls[-1], ['make', 'build', 'VERSION=1.27.0-mac24', 'BIN=bin/sortie'])
+
+    def test_build_go_tests_get_no_caller_credentials(self):
+        # With sortie-token-file.patch the GitHub client under test sends the token from
+        # SORTIE_GH_TOKEN_FILE, and a failing test prints its Authorization header.
+        token_file = self.work / 'token.json'
+        token_file.write_text('{"token": "made-up-file-token"}')
+        caller = {'SORTIE_GH_TOKEN_FILE': str(token_file), 'SORTIE_GH_TOKEN': 'made-up-sortie-token',
+                  'SORTIE_TEMPLATE_WORKFLOW': str(self.work / 'WORKFLOW.md'),
+                  'GH_TOKEN': 'made-up-gh-token', 'GITHUB_TOKEN': 'made-up-github-token',
+                  'GH_ENTERPRISE_TOKEN': 'made-up-enterprise-token',
+                  'GITHUB_ENTERPRISE_TOKEN': 'made-up-enterprise-token'}
+        # The stand-in go records each command and the names in its environment, never values.
+        seen = self.work / 'go-environments'
+        (self.tools / 'go').write_text(f'#!{sys.executable}\nimport json, os, sys\n'
+                                       f'with open({str(seen)!r}, "a") as stream:\n'
+                                       '    stream.write(json.dumps([sys.argv[1:], sorted(os.environ)]) + "\\n")\n')
+        ci, source = self.builder()
+        with mock.patch.dict(os.environ, {'PATH': str(self.tools) + os.pathsep + os.environ['PATH'],
+                                          'GOFLAGS': '-count=1', **caller}):
+            ci.main(['build', '--source', str(source), '--output', str(self.work / 'output')])
+        tests = [(args, names) for args, names in map(json.loads, seen.read_text().splitlines())
+                 if args[:1] == ['test']]
+        self.assertEqual([args[:len(want)] for (args, _), want in zip(tests, GO_TESTS)], GO_TESTS)
+        self.assertEqual(len(tests), len(GO_TESTS))
+        for args, names in tests:
+            with self.subTest(args=args):
+                self.assertEqual(sorted(set(names) & set(caller)), [])
+                # The rest of the caller's environment, Go settings included, still applies.
+                self.assertIn('GOFLAGS', names)
+                self.assertIn('PATH', names)
 
 
 if __name__ == '__main__':

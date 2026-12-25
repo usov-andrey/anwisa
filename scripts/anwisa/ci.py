@@ -26,6 +26,10 @@ PATCHES = ('latest-check-run', 'codex-maxline', 'priority-labels', 'setup-defer'
 # this builder (pinned tag, commit and test list) and the workflow (Go version, upstream clone).
 GO_PATHS = ('scripts/anwisa/mac/sortie-*.patch', '*.go', 'scripts/anwisa/ci.py',
             '.github/workflows/anwisa-template.yml')
+# Sortie's Go tests run without the caller's SORTIE_* settings and these GitHub credentials.
+# The patched tests read SORTIE_* variables: with SORTIE_GH_TOKEN_FILE set, for example, the
+# client under test sends that file's token instead of the test's own, and a failure prints it.
+GO_TEST_UNSET = ('GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN')
 
 
 def run(label, args, **kwargs):
@@ -37,6 +41,12 @@ def run(label, args, **kwargs):
         raise
     finally:
         print('::endgroup::', flush=True)
+
+
+def go_test(label, source, *args):
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith('SORTIE_') and key not in GO_TEST_UNSET}
+    run(label, ['go', 'test', *args], cwd=source, env=env)
 
 
 def go_tests_needed(paths):
@@ -114,14 +124,14 @@ def build(source, output, go_tests=True):
         patch = TEMPLATE / f'sortie-{name}.patch'
         run(f'patch {patch.name}', ['git', 'apply', patch], cwd=output, env=patch_env)
     if go_tests:
-        run('GitHub adapter', ['go', 'test', './internal/scm/github'], cwd=output)
-        run('worker, exit handler and retry', ['go', 'test', './internal/orchestrator', '-run',
-            'TestSetupDeferral|TestWorkspacePreparationBudget|TestCredentialStartBudget|TestReviewDeferr|TestHandleWorkerExit|TestHandleRetryTimer|'
-            'TestUntrustedAuthors|TestTrustedAuthors|TestRetryPriority|TestAdmission|TestMergeCompletionClosed|TestNativeBlockerResume|TestCredentialProbe_|TestSetupSlots|TestDispatchReserve'], cwd=output)
-        run('WIP command', ['go', 'test', './cmd/sortie', '-run', 'TestAdmission'], cwd=output)
-        run('workspace hooks', ['go', 'test', './internal/workspace', '-run', 'TestPrepare|TestHookEnv'], cwd=output)
-        run('agent accounting', ['go', 'test', './internal/agent/claude', './internal/agent/agentcore'], cwd=output)
-        run('label states and tracker config', ['go', 'test', './internal/issuekit', './internal/config'], cwd=output)
+        go_test('GitHub adapter', output, './internal/scm/github')
+        go_test('worker, exit handler and retry', output, './internal/orchestrator', '-run',
+                'TestSetupDeferral|TestWorkspacePreparationBudget|TestCredentialStartBudget|TestReviewDeferr|TestHandleWorkerExit|TestHandleRetryTimer|'
+                'TestUntrustedAuthors|TestTrustedAuthors|TestRetryPriority|TestAdmission|TestMergeCompletionClosed|TestNativeBlockerResume|TestCredentialProbe_|TestSetupSlots|TestDispatchReserve')
+        go_test('WIP command', output, './cmd/sortie', '-run', 'TestAdmission')
+        go_test('workspace hooks', output, './internal/workspace', '-run', 'TestPrepare|TestHookEnv')
+        go_test('agent accounting', output, './internal/agent/claude', './internal/agent/agentcore')
+        go_test('label states and tracker config', output, './internal/issuekit', './internal/config')
     run(f'build {VERSION}', ['make', 'build', f'VERSION={VERSION}', 'BIN=bin/sortie'], cwd=output)
 
     run('sign Sortie', [sys.executable, '-I', '-B', TEMPLATE / 'sign-sortie.py', output / 'bin/sortie'])

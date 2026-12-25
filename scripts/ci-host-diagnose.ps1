@@ -74,7 +74,7 @@ function Hide-Ipv4Address([string]$Text) {
 # port 22" or "Permanently added '[<host>]:2222'"). Before an IPv4 literal or an alias the user is
 # masked wherever it appears. Before any other host name it is masked only in ssh's own forms,
 # `<user>@<host>: Permission denied` and `<user>@<host>'`, so a systemd unit such as
-# user@1000.service in status or journal lines stays as printed.
+# user@<uid>.service in status or journal lines stays as printed.
 function Hide-HostDetails([string]$Text) {
     if (-not $Text) { return $Text }
     $masked = Hide-Ipv4Address $Text

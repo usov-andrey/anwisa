@@ -28,11 +28,11 @@ PATCHES = ('latest-check-run', 'codex-maxline', 'priority-labels', 'setup-defer'
 GO_PATHS = ('scripts/anwisa/mac/sortie-*.patch', '*.go', 'scripts/anwisa/ci.py',
             '.github/workflows/anwisa-template.yml')
 # Sortie's Go tests run without the caller's SORTIE_* settings and any variable named like a
-# credential (GH_TOKEN, GITHUB_TOKEN, an agent API key and so on). The patched tests read SORTIE_*
+# credential (GH_TOKEN, GITHUB_TOKEN, an agent API key, a private key and so on). The patched tests read SORTIE_*
 # variables: with SORTIE_GH_TOKEN_FILE set, for example, the client under test sends that file's
 # token instead of the test's own, and a failure prints it. Go's own settings (PATH, HOME, GOPATH,
 # GOCACHE, GOFLAGS, TMPDIR) match neither and still apply.
-CREDENTIAL_NAME = re.compile(r'(?i)(TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|_PAT$|CREDENTIAL)')
+CREDENTIAL_NAME = re.compile(r'(?i)(TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|API_KEY|APIKEY|PRIVATE_KEY|AUTH_JSON|_PAT$|CREDENTIAL)')
 
 
 def run(label, args, **kwargs):

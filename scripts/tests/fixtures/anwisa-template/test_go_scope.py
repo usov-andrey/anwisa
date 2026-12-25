@@ -253,11 +253,14 @@ printf '%s\n' "$FIXTURE_BASE"
                   'EXAMPLE_APIKEY': 'made-up-key', 'example_api_key': 'made-up-key',
                   'EXAMPLE_CLIENT_SECRET': 'made-up-secret', 'EXAMPLE_PASSWORD': 'made-up-password',
                   'EXAMPLE_PASSWD': 'made-up-password', 'EXAMPLE_PAT': 'made-up-pat',
-                  'EXAMPLE_CREDENTIALS_FILE': str(self.work / 'credentials.json')}
-        # Go's own settings stay, and so does a path list whose name only resembles `_PAT`.
+                  'EXAMPLE_CREDENTIALS_FILE': str(self.work / 'credentials.json'),
+                  # The shapes this repository itself uses for an App key and an agent login.
+                  'EXAMPLE_APP_PRIVATE_KEY': 'made-up-private-key', 'EXAMPLE_AUTH_JSON': '{}',
+                  'EXAMPLE_KEY_PASSPHRASE': 'made-up-passphrase'}
+        # Go's own settings stay, and so do a path list whose name only resembles `_PAT` and git's author.
         kept = {'GOFLAGS': '-count=1', 'GOPATH': str(self.work / 'go-path'), 'GOCACHE': str(self.work / 'go-cache'),
                 'TMPDIR': tempfile.gettempdir(), 'HOME': str(Path.home()),
-                'PKG_CONFIG_PATH': str(self.work / 'pkg-config')}
+                'PKG_CONFIG_PATH': str(self.work / 'pkg-config'), 'GIT_AUTHOR_NAME': 'example'}
         # The stand-in go records each command and the names in its environment, never values.
         seen = self.work / 'go-environments'
         (self.tools / 'go').write_text(f'#!{sys.executable}\nimport json, os, sys\n'

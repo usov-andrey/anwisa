@@ -52,9 +52,9 @@ function ConvertTo-SelfHostedRunsOn([string]$Value) {
 }
 
 # Runner labels a consumer declares for itself in <Root>/.anwisa/factory.json: ciHosts.runners[].labels,
-# or privateRunners.labels when the inventory is private ops data in another repository (anwisa's
-# own manifest). A workflow may name such a label instead of the literal `self-hosted`
-# (anwisa's own runners carry `gates`, `verify`, ...). A missing or unreadable manifest yields none.
+# or privateRunners.labels when the runner inventory is not in the repository (anwisa's own
+# manifest). A workflow may name such a label instead of the literal `self-hosted`
+# (anwisa's own manifest declares `gates`, `verify`, ...). A missing or unreadable manifest yields none.
 function Get-DeclaredRunnerLabels([string]$Root) {
     $manifest = Join-Path $Root '.anwisa/factory.json'
     if (-not (Test-Path -LiteralPath $manifest)) { return @() }

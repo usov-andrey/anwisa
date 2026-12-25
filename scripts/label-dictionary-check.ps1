@@ -129,7 +129,7 @@
 # reproduction scope, not `scripts/**` recursively: `scripts/tests/**` fixtures invent
 # label-shaped strings on purpose to drive negative-path tests, and counting those as "code
 # referencing a label" would make this gate's own test suite a source of false findings.
-# `scripts/hooks/**` (and the VPS scripts, now in the private ops repository) are also out of this scope for the
+# `scripts/hooks/**` and `scripts/vps/**` (shell scripts run on the CI hosts) are also out of this scope for the
 # same reason the original repro left them out - widening the scope later is a deliberate,
 # separate decision (same "declared, not silently everything" shape as gate-scan-declared.json),
 # not something this script infers.

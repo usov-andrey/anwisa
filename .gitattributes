@@ -61,8 +61,10 @@ scripts/tests/helpers/fake-gh-statuses              text eol=lf
 # Same CRLF-shebang trap as the launchers above, for lefthook.yml's pre-push job launcher.
 scripts/hooks/lefthook-verify                       text eol=lf
 
-# The LF rule for the VPS shell scripts moved with them to the private ops repository, which
-# keeps it.
+# The VPS shell scripts run on Linux CI hosts, fed to `bash -s` over SSH from a Mac or a Windows
+# PC (scripts/vps/README.md). A CRLF checkout on Windows would hand bash a carriage return at the
+# end of every line, so they stay LF on every device.
+scripts/vps/*.sh                                    text eol=lf
 
 # scripts/tests/fixtures/*.sh (baked pre-fix .githooks/pre-push texts) removed with the seven
 # hook regression tests that used them: those tests drove the real hook through a real

@@ -349,9 +349,25 @@
     {
       "path": "scripts/publish-scan.json",
       "tests": [
-        "publish-scan.tests.ps1"
+        "publish-scan.tests.ps1",
+        "factory-config-check.tests.ps1"
       ],
-      "source": "The scanner reads its allowlists from this file (ADR-014)"
+      "source": "The scanner reads its allowlists from this file (ADR-014); the factory-config test pins its allowed networks"
+    },
+    {
+      "path": "scripts/vps/bootstrap-ci-runner.sh",
+      "tests": [
+        "bootstrap-ci-runner-configure.tests.ps1",
+        "bootstrap-ci-runner-rokit-shims.tests.ps1"
+      ],
+      "source": "Both tests extract blocks of this script by marker lines and run them under bash"
+    },
+    {
+      "path": "docs/process/ci-host-ssh-access.md",
+      "tests": [
+        "ci-host-diagnose.tests.ps1"
+      ],
+      "source": "The diagnostics test checks that this document names the same five read-only categories as the script"
     },
     {
       "path": "scripts/standalone-docs.json",

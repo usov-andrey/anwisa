@@ -1,5 +1,5 @@
 {
-  "description": "Configuration of scripts/publish-scan.ps1, the tree scanner that ADR-014 keeps as the public-tree gate (3.1 O5). allowedNetworks: IPv4 addresses or CIDRs that are not findings. scanAllowlist: token patterns the entropy pass ignores. markerExceptions: a marker accepted in one path (and, with value, only that literal). Moved here from the deleted mirror manifest. privateRepositoryHashes: SHA-256 (hex, of the lower-case owner/name) of private repositories whose slug may appear only under a Markdown History heading; hashes keep the names out of the public config. homePathPlaceholders: user names after /Users/, /home/ or <drive>:\\\\Users\\\\ that are examples, not people. textRules: named regular expressions for publication text, checked per match against markerExceptions. For rules with hashMatch, the exception value is the lowercase SHA-256 hex digest of the exact UTF-8 match. The owner-login rule skips the public repository's own slug, with or without .git, in every path; a bare login and a longer slug are still findings. The cyrillic-text ranges match the language gate. This file is the rule set: the scanner does not scan it.",
+  "description": "Configuration of scripts/publish-scan.ps1, the tree scanner that ADR-014 keeps as the public-tree gate (3.1 O5). allowedNetworks: IPv4 addresses or CIDRs that are not findings: loopback and the three documentation ranges only, so a real host address anywhere in the tree is a finding. scanAllowlist: token patterns the entropy pass ignores. markerExceptions: a marker accepted in one path (and, with value, only that literal). Moved here from the deleted mirror manifest. privateRepositoryHashes: SHA-256 (hex, of the lower-case owner/name) of private repositories whose slug may appear only under a Markdown History heading; hashes keep the names out of the public config. homePathPlaceholders: user names after /Users/, /home/ or <drive>:\\\\Users\\\\ that are examples, not people. textRules: named regular expressions for publication text, checked per match against markerExceptions. For rules with hashMatch, the exception value is the lowercase SHA-256 hex digest of the exact UTF-8 match. The owner-login rule skips the public repository's own slug, with or without .git, in every path; a bare login and a longer slug are still findings. The cyrillic-text ranges match the language gate. This file is the rule set: the scanner does not scan it.",
   "textRules": [
     {
       "name": "owner-login",
@@ -23,11 +23,7 @@
     "127.0.0.0/8",
     "203.0.113.0/24",
     "198.51.100.0/24",
-    "192.0.2.0/24",
-    "10.0.0.0/8",
-    "192.168.0.0/16",
-    "0.0.0.0",
-    "255.255.255.255"
+    "192.0.2.0/24"
   ],
   "scanAllowlist": [
     {
@@ -247,6 +243,18 @@
     {
       "pattern": "ipv4",
       "path": "scripts/tests/publish-scan.tests.ps1",
+      "value": "10.20.30.40",
+      "reason": "Planted private-network literal that proves loopback and the documentation ranges are the only allowed networks; value-scoped, so any other literal of the class in this file is still a finding"
+    },
+    {
+      "pattern": "ipv4",
+      "path": "scripts/tests/publish-scan.tests.ps1",
+      "value": "192.168.77.5",
+      "reason": "Planted private-network literal that proves loopback and the documentation ranges are the only allowed networks; value-scoped, so any other literal of the class in this file is still a finding"
+    },
+    {
+      "pattern": "ipv4",
+      "path": "scripts/tests/publish-scan.tests.ps1",
       "value": "198.18.7.7",
       "reason": "Planted literal that proves the rule fires; value-scoped, so any other literal of the class in this file is still a finding"
     },
@@ -389,6 +397,24 @@
       "path": "scripts/tests/publish-scan.tests.ps1",
       "value": "Studio",
       "reason": "Planted literal used to test the tracked publication scan."
+    },
+    {
+      "pattern": "home-path",
+      "path": "scripts/vps/*",
+      "value": "/home/rfg",
+      "reason": "Home directory of rfg, the runner service account that scripts/vps/bootstrap-vps.sh creates on the CI hosts; a fixed system path, not a person. Value-scoped: any other home path in these files is still a finding"
+    },
+    {
+      "pattern": "home-path",
+      "path": "scripts/ci-host-diagnose.ps1",
+      "value": "/home/rfg",
+      "reason": "Home directory of rfg, the runner service account that scripts/vps/bootstrap-vps.sh creates on the CI hosts; a fixed system path, not a person. Value-scoped: any other home path in these files is still a finding"
+    },
+    {
+      "pattern": "home-path",
+      "path": "scripts/tests/bootstrap-ci-runner-rokit-shims.tests.ps1",
+      "value": "/home/rfg",
+      "reason": "Home directory of rfg, the runner service account that scripts/vps/bootstrap-vps.sh creates on the CI hosts; a fixed system path, not a person. Value-scoped: any other home path in these files is still a finding"
     }
   ]
 }

@@ -74,7 +74,7 @@ ask next time.
 The owner buys a VPS, pays for it and hands over the access credentials into the secrets store.
 Everything after that — bootstrap, runner registration, package upgrades, kills, restarts,
 rebuild from scratch — is an agent action under D1. A VPS that an agent broke is wiped and
-rebuilt from the VPS scripts (in the private ops repository); it is not an incident that needs the owner, and it is not a reason
+rebuilt from the VPS scripts (`scripts/vps/`); it is not an incident that needs the owner, and it is not a reason
 to halt. Corollary for the harness: the bootstrap path must stay rebuild-capable (why a recursive
 shim that blocks the rebuild is a defect of this ADR's class, not only a CI outage).
 

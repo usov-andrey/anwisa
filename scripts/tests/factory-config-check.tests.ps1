@@ -160,7 +160,7 @@ try {
 }
 finally { Remove-Item -LiteralPath $fake -Recurse -Force -ErrorAction SilentlyContinue }
 
-Write-Case "privateRunners, an inventory kept in a private ops repository"
+Write-Case "privateRunners, a manifest whose runner inventory is not in the repository"
 $privateText = Get-Mutated { param($o) $o.Remove("ciHosts"); $o.privateRunners = [ordered]@{ opsRepo = "example-org/ops"; labels = @("gates", "verify") } }
 $r = Test-FactoryConfig -Json $privateText
 Test-Case "privateRunners instead of ciHosts is valid" $r.Valid ($r.Errors -join '; ')
@@ -193,9 +193,26 @@ Test-Case "anwisa's own config is valid against its real workflows" $r.Valid ($r
 $own = Get-Content -LiteralPath $ownPath -Raw | ConvertFrom-Json
 Test-Case "anwisa's own config has no ciHosts section (ADR-014: the inventory is private)" (-not $own.PSObject.Properties['ciHosts']) "ciHosts is back in $ownPath"
 Test-Case "anwisa's own runner config lists only labels" (($own.privateRunners.PSObject.Properties.Name -join ",") -eq "labels") $ownPath
-foreach ($rel in "scripts/ci-host.json", "scripts/ci-host-2.json", "scripts/vps", "scripts/ci-host-diagnose.ps1") {
-    Test-Case "ops data '$rel' is not in the tree (moved to the ops repository)" (-not (Test-Path -LiteralPath (Join-Path $script:RepoRoot $rel))) "$rel exists"
+
+Write-Case "host addresses stay out of the tree (ADR-014: hosts are named only by SSH alias)"
+foreach ($rel in "scripts/ci-host.json", "scripts/ci-host-2.json") {
+    Test-Case "address file '$rel' is not in the tree (addresses live in each device's SSH configuration)" (-not (Test-Path -LiteralPath (Join-Path $script:RepoRoot $rel))) "$rel exists"
 }
+# The publish scan (scripts/publish-scan.ps1, run over every tracked file on each PR) is the check
+# that fails when a tree file carries an IPv4 address. It is only as strict as its allowed
+# networks: a private range added back there would let a host address reached over a VPN or a
+# provider's private network into the tree unnoticed. Pinned here: loopback and the three
+# documentation ranges only, and every ipv4 exception names one literal in the scanner's own tests.
+$publishScan = Get-Content -LiteralPath (Join-Path $script:RepoRoot "scripts/publish-scan.json") -Raw | ConvertFrom-Json
+$expectedNetworks = @("127.0.0.0/8", "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24")
+$actualNetworks = @($publishScan.allowedNetworks | Sort-Object)
+Test-Case "publish scan allows only loopback and the documentation ranges" (($actualNetworks -join ',') -eq (($expectedNetworks | Sort-Object) -join ',')) "allowedNetworks: $($actualNetworks -join ', ')"
+$ipv4Exceptions = @($publishScan.markerExceptions | Where-Object { $_.pattern -eq 'ipv4' })
+$looseIpv4 = @($ipv4Exceptions | Where-Object { [string]::IsNullOrWhiteSpace($_.value) -or $_.path -ne 'scripts/tests/publish-scan.tests.ps1' })
+Test-Case "every ipv4 exception is value-scoped to the scanner's own test file" ($ipv4Exceptions.Count -gt 0 -and $looseIpv4.Count -eq 0) "loose: $(($looseIpv4 | ForEach-Object { "$($_.path)=$($_.value)" }) -join ', ')"
+$scannedIpv4 = @($ipv4Exceptions | ForEach-Object { $_.value })
+$outsideTestNets = @($scannedIpv4 | Where-Object { $_ -notmatch '^198\.1[89]\.' -and $_ -notmatch '^10\.' -and $_ -notmatch '^192\.168\.' })
+Test-Case "ipv4 exceptions are benchmarking or private-network fixtures only, never a routable host" ($outsideTestNets.Count -eq 0) "unexpected: $($outsideTestNets -join ', ')"
 
 Write-Case "shipping boundary for repository input values"
 Test-Case "factory repository settings describe only the supplier" ($own.targetRepo -eq $own.anwisaRepo -and -not $own.PSObject.Properties['archiveRepo']) $ownPath

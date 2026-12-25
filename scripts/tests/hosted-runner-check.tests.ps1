@@ -12,8 +12,8 @@ function Invoke-HostedGate([string]$Root) {
     return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $out }
 }
 
-# -PrivateRunners declares the labels as privateRunners (an inventory kept in a private ops
-# repository) instead of ciHosts.runners.
+# -PrivateRunners declares the labels as privateRunners (a manifest whose runner inventory is not
+# in the repository) instead of ciHosts.runners.
 function New-Fixture([string]$Name, [string]$Yaml, [string[]]$RunnerLabels = @(), [switch]$PrivateRunners) {
     $root = Join-Path $script:Scratch $Name
     $wf = Join-Path $root ".github/workflows"
@@ -64,7 +64,7 @@ try {
     $r = Invoke-HostedGate (New-Fixture "undeclared" "jobs:`n  a:`n    runs-on: [gates]")
     Test-Case "a label no manifest declares exits 1" ($r.ExitCode -eq 1) $r.Output
 
-    Write-Case "Private runners: labels of an inventory kept in a private ops repository"
+    Write-Case "Private runners: labels of a manifest whose runner inventory is not in the repository"
     $r = Invoke-HostedGate (New-Fixture "private" "jobs:`n  a:`n    runs-on: [verify-main]" @("gates", "verify-main") -PrivateRunners)
     Test-Case "a label declared in privateRunners exits 0" ($r.ExitCode -eq 0) $r.Output
     $r = Invoke-HostedGate (New-Fixture "private-other" "jobs:`n  a:`n    runs-on: [probe]" @("gates") -PrivateRunners)

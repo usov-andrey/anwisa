@@ -7,8 +7,8 @@ listed in its "STILL MANUAL" report; this page is the full list.
 ## Owner steps
 
 0. **VPS runners first.** Register the repository's runners on the VPS and record them in
-   `ciHosts.runners` (`repo`, `labels`) of the target's `.anwisa/factory.json`, and in the factory's
-   runner inventory (`inventory.json` of the private ops repository), before onboarding. Without a recorded runner
+   `ciHosts.runners` (`repo`, `labels`) of the target's `.anwisa/factory.json` before onboarding
+   (runbook: [`scripts/vps/README.md`](vps/README.md)). Without a recorded runner
    `onboard.ps1` prints "Onboarding BLOCKED", writes nothing and exits **1**. The generated gate workflows
    run on the gates lane alone (`runs-on: [gates]`) when any recorded runner carries `gates`, else on the
    first runner's labels. Keep `gates` off the runners that take `verify`; GitHub-hosted runners

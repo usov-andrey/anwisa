@@ -56,14 +56,28 @@ Describe "publish-scan.ps1" {
             $proc.ExitCode | Should -Be 1
         }
 
-        It "allows documentation and private IPs" {
+        It "allows loopback and the three documentation ranges" {
             $fixtureDir = Join-Path $script:TestRoot "allowed-ip"
             New-Item -ItemType Directory -Force -Path $fixtureDir | Out-Null
             $file = Join-Path $fixtureDir "doc.txt"
-            [System.IO.File]::WriteAllText($file, "test 203.0.113.10 and 127.0.0.1 and 10.0.0.1", $script:Utf8NoBom)
+            [System.IO.File]::WriteAllText($file, "test 203.0.113.10 and 198.51.100.7 and 192.0.2.44 and 127.0.0.1", $script:Utf8NoBom)
 
             $proc = Start-Process -FilePath "pwsh" -ArgumentList @("-NoProfile", "-File", $script:ScanScript, "-Root", $fixtureDir) -NoNewWindow -PassThru -Wait
             $proc.ExitCode | Should -Be 0
+        }
+
+        It "rejects a private-network address: <Ip>" -ForEach @(
+            @{ Ip = "10.20.30.40" }
+            @{ Ip = "192.168.77.5" }
+        ) {
+            # A host reached over a private network is still a real host address, and the tree
+            # names hosts only by SSH alias (scripts/vps/README.md).
+            $fixtureDir = Join-Path $script:TestRoot ("private-ip-" + $Ip.Replace('.', '-'))
+            New-Item -ItemType Directory -Force -Path $fixtureDir | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $fixtureDir "hosts.txt"), "HostName $Ip", $script:Utf8NoBom)
+
+            $proc = Start-Process -FilePath "pwsh" -ArgumentList @("-NoProfile", "-File", $script:ScanScript, "-Root", $fixtureDir) -NoNewWindow -PassThru -Wait
+            $proc.ExitCode | Should -Be 1
         }
     }
 

@@ -14,7 +14,7 @@
 #   1. puts `priority:expedite` on the issue(s) and the open PR(s) and records the reason in a
 #      comment on each (a -Sync call comments only when it added a label);
 #   2. starts the PR's required `verify` job on the reserved runner (label `expedite`,
-#      "Expedite runner" in the VPS runbook of the private ops repository) through verify.yml's workflow_dispatch. A plain
+#      registered with the scripts/vps/ runbook) through verify.yml's workflow_dispatch. A plain
 #      `gh run rerun` would not do: a rerun replays the ORIGINAL event payload, so the labels
 #      verify.yml's `runs-on` reads would be the old ones. The dispatched run joins the PR's
 #      `verify-<N>` concurrency group, so a run of the same PR still queued on the regular lane

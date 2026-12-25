@@ -550,21 +550,35 @@ class ConsumerKinds(Delivery):
         # After a supplier switch the receipt keeps the old name; the manifest still names itself.
         self.assertTrue(update.supplies_itself(self.home / 'supplier-install', {'repo': LEGACY_SUPPLIER}, ALTERNATE_SUPPLIER))
         self.assertFalse(update.supplies_itself(self.home / 'consumer-a', {'repo': 'owner/example-consumer-a'}, LEGACY_SUPPLIER))
+        # A fork whose checkout carries a copy of the supplier's manifest is still a consumer.
+        self.assertFalse(update.supplies_itself(self.home / 'supplier-install', {'repo': 'owner/example-fork'}, ALTERNATE_SUPPLIER))
 
     def test_library_without_gate_sets_takes_a_pin_pr_of_manifest_and_rule(self):
         repo, bare = self.add_consumer('library', LIBRARY_FILES, {})
-        # Each declared migration applies or names why it skips; none throws on a library.
-        with self.channel.tree(bare, 'main') as root, self.channel.tree(self.supplier, self.target) as supplier:
+        with self.channel.tree(self.supplier, self.target) as supplier:
+            # Each declared migration applies or names why it skips; none throws on a library.
+            # Every migration gets a fresh tree, so one's changes do not count for the next.
             for entry in self.channel.migrations(supplier):
-                with self.subTest(migration=entry['script']):
+                name = Path(entry['script']).stem
+                with self.subTest(migration=name), self.channel.tree(bare, 'main') as root:
                     output = pins.module.run('pwsh', '-NoProfile', '-File', str(supplier / entry['script']),
                                              '-TargetPath', str(root))
                     pins.git(root, 'add', '--all')
                     changed = pins.git(root, 'diff', '--cached', '--name-only')
-                    name = Path(entry['script']).stem
                     self.assertTrue(changed or output.startswith(name + ': skipped: '), (output, changed))
                     if name in ('3594-pr-body', '3613-game-main-red'):
-                        self.assertRegex(output, '^' + name + ': skipped: .*(gateSets|step)')
+                        self.assertRegex(output, '^' + name + ': skipped: .*gateSets')
+            # The same workflows under a manifest with gateSets are a game's that drifted: both
+            # migrations still refuse them instead of skipping.
+            for name in ('3594-pr-body', '3613-game-main-red'):
+                with self.subTest(game_migration=name), self.channel.tree(bare, 'main') as root:
+                    path = root / pins.module.MANIFEST
+                    manifest = json.loads(path.read_text())
+                    manifest['gateSets'] = {'prGates': ['linked-issue'], 'treeGates': ['hosted-runner-check']}
+                    path.write_text(json.dumps(manifest, indent=1) + '\n')
+                    with self.assertRaises(RuntimeError):
+                        pins.module.run('pwsh', '-NoProfile', '-File', str(supplier / 'scripts/migrations' / (name + '.ps1')),
+                                        '-TargetPath', str(root))
         self.installs = ('library',)
         code, output, installed = self.execute(dry=True)
         self.assertEqual(code, 0, output)

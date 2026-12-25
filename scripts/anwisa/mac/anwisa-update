@@ -50,17 +50,21 @@ def supplies_itself(directory, inputs, upstream):
     """True for an install of the supplier repository: it pins nothing, so it takes no pin PR.
 
     The receipt names the supplier, or (after a supplier switch) the install's own manifest
-    records the repository as its own supplier.
+    records the receipt's repository as its own supplier. A fork that carries a copy of the
+    supplier's manifest names another repository and stays a consumer.
     """
     repo = inputs.get('repo')
-    if isinstance(repo, str) and repo.casefold() == upstream.casefold():
+    if not isinstance(repo, str):
+        return False
+    if repo.casefold() == upstream.casefold():
         return True
     try:
         manifest = json.loads((directory / 'repo' / channel.MANIFEST).read_text())
     except (OSError, ValueError):
         return False
     target = manifest.get('targetRepo') if isinstance(manifest, dict) else None
-    return isinstance(target, str) and target.casefold() == str(manifest.get('anwisaRepo')).casefold()
+    return (isinstance(target, str) and target.casefold() == repo.casefold()
+            and target.casefold() == str(manifest.get('anwisaRepo')).casefold())
 
 
 class InvalidSupplier(ValueError):

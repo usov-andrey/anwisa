@@ -3,15 +3,25 @@
 
 A consumer whose PR gates run without a checkout downloads the pinned anwisa files one by one
 (scripts/onboard.md, "Checkout-free PR gates"). scripts/onboard/checkout-free-files.json lists
-them per gate id, as paths under scripts/. This check follows what every listed file reads:
-PowerShell files dot-sourced, called or opened through $PSScriptRoot, files a Python script
-opens next to __file__, and the Python modules it imports from a directory it adds to sys.path.
-Each such file must be in the same gate's list. The generated pr-body.yml checks out exactly the
-pr-body list, and each gate's list names the script scripts/onboard.ps1 wires for it.
+them per gate id, as paths under scripts/. This check follows what every listed file reads, and
+each such file must be in the same gate's list:
+
+- PowerShell: "$PSScriptRoot/x" and "${PSScriptRoot}/x" paths, and Join-Path with $PSScriptRoot
+  as its base (positional or -Path/-ChildPath, quoted or bare segments);
+- Python, read from its syntax tree: paths built from __file__ (Path(__file__), .resolve(),
+  .parent, .parents[N], os.path.dirname/join, joinpath, with_name and `/ 'literal'` segments,
+  through names assigned from them), and modules imported relatively or from a directory such a
+  path adds to sys.path.
+
+The generated job templates call files too (publish-ci-status.ps1); each gate's list holds what
+its template calls and the script scripts/onboard.ps1 wires for it. Every gate the generator
+supports has a list or a notCheckoutFree reason. The generated pr-body.yml checks out exactly
+the pr-body list. Paths computed at run time are not followed.
 
 Usage: python3 -IB scripts/checkout-free-files.py [<anwisa root>]
 Exit codes: 0 every read is listed, 1 a finding (printed), 2 the list is unreadable.
 """
+import ast
 from collections import deque
 import json
 from pathlib import Path
@@ -23,23 +33,47 @@ PR_BODY_WORKFLOW = 'scripts/onboard/pr-body.yml'
 ONBOARD = 'scripts/onboard.ps1'
 # The one gate the generator wires without a gate script: it only publishes its verdict.
 ENVIRONMENT_GATE = 'environment-contract'
+# The job template the generator renders for each kind of gate.
+TEMPLATES = {'PrGateScriptMap': 'scripts/onboard/pr-gate-job.yml',
+             'TreeGateScriptMap': 'scripts/onboard/tree-gate-job.yml',
+             ENVIRONMENT_GATE: 'scripts/onboard/gates-header.yml'}
+TEMPLATE_CALL = re.compile(r'anwisa-canon/scripts/([\w./-]+)')
 
-PS_ANCHORED = re.compile(r'\$PSScriptRoot[\\/]+([^"\'\s)]+)')
-PS_JOIN = re.compile(r'Join-Path\s+\$PSScriptRoot((?:\s+(["\'])[^"\']+\2)+)')
-LITERAL = re.compile(r'(["\'])([^"\'\n]+)\1')
-PY_ANCHOR = re.compile(r'^\s*([A-Za-z_]\w*)\s*=.*\b__file__\b')
-PY_FROM = re.compile(r'^\s*from\s+(\.*)([\w.]*)\s+import\s+\(?([\w\s,*]+)')
-PY_IMPORT = re.compile(r'^\s*import\s+([\w.]+(?:\s*,\s*[\w.]+)*)')
+PS_ROOT = r'\$(?:PSScriptRoot\b|\{PSScriptRoot\})'
+PS_ANCHORED = re.compile(PS_ROOT + r'[\\/]+([^"\'\s)`;|]+)')
+PS_JOIN = re.compile(r'Join-Path\b([^\n|;)]*)')
+PS_TOKEN = re.compile(r'"([^"]*)"|\'([^\']*)\'|(\S+)')
+PS_JOIN_NAMES = ('path', 'childpath', 'additionalchildpath')
 
 
-def resolve(root, base, relative):
-    """The repository file a reference names, or None when it names no file."""
-    path = (base / relative.replace('\\', '/')).resolve()
+def inside(root, path):
+    """The repository file a path names, or None when it names no file of the repository."""
+    path = path.resolve()
     try:
         path.relative_to(root)
     except ValueError:
         return None
     return path if path.is_file() else None
+
+
+def join_path_child(arguments):
+    """The child path of a Join-Path whose base is $PSScriptRoot, or None."""
+    base, children, named = None, [], None
+    for match in PS_TOKEN.finditer(arguments):
+        token = next(group for group in match.groups() if group is not None)
+        if match.group(3) and token.startswith('-') and token[1:].casefold() in PS_JOIN_NAMES:
+            named = token[1:].casefold()
+            continue
+        if base is None and named in (None, 'path'):
+            base = token
+        else:
+            children.append(token)
+        named = None
+    if base is None or not re.fullmatch(PS_ROOT, base) or not children:
+        return None
+    if any('$' in child or '(' in child for child in children):
+        return None
+    return '/'.join(children)
 
 
 def powershell_reads(root, path, text):
@@ -50,9 +84,11 @@ def powershell_reads(root, path, text):
             continue
         references = PS_ANCHORED.findall(line)
         for match in PS_JOIN.finditer(line):
-            references.append('/'.join(value for _, value in LITERAL.findall(match.group(1))))
+            child = join_path_child(match.group(1))
+            if child:
+                references.append(child)
         for reference in references:
-            target = resolve(root, path.parent, reference)
+            target = inside(root, path.parent / reference.replace('\\', '/'))
             if target:
                 found.add(target)
     return found
@@ -76,40 +112,98 @@ def module_files(base, dotted, names):
     return found
 
 
+def literal(node):
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value else None
+
+
+class PythonPaths:
+    """Paths a Python file builds from its own location, evaluated on its syntax tree."""
+
+    def __init__(self, path):
+        self.file = path
+        self.names = {}
+
+    def value(self, node):
+        if isinstance(node, ast.Name):
+            return self.file if node.id == '__file__' else self.names.get(node.id)
+        if isinstance(node, ast.Attribute) and node.attr == 'parent':
+            base = self.value(node.value)
+            return base.parent if base else None
+        if (isinstance(node, ast.Subscript) and isinstance(node.value, ast.Attribute)
+                and node.value.attr == 'parents' and isinstance(node.slice, ast.Constant)
+                and isinstance(node.slice.value, int)):
+            base, index = self.value(node.value.value), node.slice.value
+            return base.parents[index] if base and 0 <= index < len(base.parents) else None
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            base, part = self.value(node.left), literal(node.right)
+            return base / part if base and part else None
+        if isinstance(node, ast.Call):
+            return self.call(node.func, node.args)
+        return None
+
+    def call(self, func, args):
+        name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+        if name in ('Path', 'PurePath', 'str', 'abspath', 'realpath', 'normpath', 'fspath') and len(args) == 1:
+            return self.value(args[0])
+        if not isinstance(func, ast.Attribute):
+            return None
+        if name in ('resolve', 'absolute'):
+            return self.value(func.value)
+        if name == 'dirname' and len(args) == 1:
+            base = self.value(args[0])
+            return base.parent if base else None
+        if name == 'joinpath' or (name == 'join' and isinstance(func.value, ast.Attribute) and func.value.attr == 'path'):
+            base, rest = (self.value(func.value), args) if name == 'joinpath' else (self.value(args[0]) if args else None, args[1:])
+            parts = [literal(arg) for arg in rest]
+            return base.joinpath(*parts) if base and parts and all(parts) else None
+        if name == 'with_name' and len(args) == 1:
+            base, part = self.value(func.value), literal(args[0])
+            return base.with_name(part) if base and part and '/' not in part else None
+        return None
+
+
 def python_reads(root, path, text):
-    lines = [line for line in text.splitlines() if not line.lstrip().startswith('#')]
-    anchors = {'__file__'} | {m.group(1) for line in lines for m in [PY_ANCHOR.match(line)] if m}
-    anchored = re.compile(r'\b(?:' + '|'.join(sorted(map(re.escape, anchors))) + r')\b')
+    try:
+        tree = ast.parse(text, filename=str(path))
+    except SyntaxError as exc:
+        raise ValueError(f'cannot parse {path}: {exc}') from exc
+    paths = PythonPaths(path)
+    for node in sorted((n for n in ast.walk(tree) if isinstance(n, (ast.Assign, ast.AnnAssign))),
+                       key=lambda n: (n.lineno, n.col_offset)):
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        value = paths.value(node.value) if node.value is not None else None
+        for target in targets:
+            if isinstance(target, ast.Name) and value is not None:
+                paths.names[target.id] = value
     found, roots = set(), []
-    for line in lines:
-        if not anchored.search(line):
-            continue
-        for _, value in LITERAL.findall(line):
-            target = (path.parent / value).resolve()
-            if 'sys.path' in line and target.is_dir():
-                roots.append(target)
-            elif resolve(root, path.parent, value):
-                found.add(target)
-    for line in lines:
-        imported = PY_FROM.match(line)
-        if imported:
-            dots, dotted, names = imported.groups()
-            names = [name.strip() for name in names.split(',') if name.strip() and name.strip() != '*']
-            if dots:
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in ('insert', 'append') and isinstance(node.func.value, ast.Attribute)
+                and node.func.value.attr == 'path' and isinstance(node.func.value.value, ast.Name)
+                and node.func.value.value.id == 'sys' and node.args):
+            directory = paths.value(node.args[-1])
+            if directory and directory.is_dir():
+                roots.append(directory)
+        if isinstance(node, ast.expr):
+            target = paths.value(node)
+            if target and inside(root, target) and target.resolve() != path.resolve():
+                found.add(target.resolve())
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            names = [alias.name for alias in node.names if alias.name != '*']
+            if node.level:
                 base = path.parent
-                for _ in range(len(dots) - 1):
+                for _ in range(node.level - 1):
                     base = base.parent
-                found |= module_files(base, dotted, names)
+                found |= module_files(base, node.module or '', names)
             else:
                 for base in roots:
-                    found |= module_files(base, dotted, names)
-            continue
-        imported = PY_IMPORT.match(line)
-        if imported:
-            for dotted in imported.group(1).split(','):
+                    found |= module_files(base, node.module or '', names)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
                 for base in roots:
-                    found |= module_files(base, dotted.strip(), [])
-    return {target for target in found if resolve(root, target.parent, target.name)}
+                    found |= module_files(base, alias.name, [])
+    return {target for target in (inside(root, target) for target in found) if target}
 
 
 def reads(root, path):
@@ -120,12 +214,12 @@ def reads(root, path):
 
 
 def generator_gates(root):
-    """Gate id -> the script scripts/onboard.ps1 wires for it, relative to scripts/."""
+    """Gate id -> (the script scripts/onboard.ps1 wires for it under scripts/, its job template)."""
     source = (root / ONBOARD).read_text(encoding='utf-8-sig')
-    gates = {ENVIRONMENT_GATE: None}
-    for block in re.findall(r'\$script:(?:PrGateScriptMap|TreeGateScriptMap) = \[ordered\]@\{(.*?)\n\}', source, re.S):
+    gates = {ENVIRONMENT_GATE: (None, TEMPLATES[ENVIRONMENT_GATE])}
+    for table, block in re.findall(r'\$script:(PrGateScriptMap|TreeGateScriptMap) = \[ordered\]@\{(.*?)\n\}', source, re.S):
         for gate, script in re.findall(r'^\s*"([\w-]+)"\s*=\s*"scripts/([^"]+)"', block, re.M):
-            gates[gate] = script
+            gates[gate] = (script, TEMPLATES[table])
     return gates
 
 
@@ -138,19 +232,34 @@ def sparse_checkout(root):
 def findings(root):
     root = root.resolve()
     scripts = root / 'scripts'
-    gates = json.loads((root / LIST).read_text(encoding='utf-8'))['gates']
+    data = json.loads((root / LIST).read_text(encoding='utf-8'))
+    gates, excluded = data['gates'], data.get('notCheckoutFree', {})
     known = generator_gates(root)
     problems = []
+    for gate in sorted(set(known) - set(gates) - set(excluded)):
+        problems.append(f'{gate}: scripts/onboard.ps1 generates this gate, but {LIST} has neither a list '
+                        'nor a notCheckoutFree reason for it')
+    for gate, reason in excluded.items():
+        if gate not in known:
+            problems.append(f'{gate}: notCheckoutFree names a gate scripts/onboard.ps1 does not generate')
+        elif gate in gates:
+            problems.append(f'{gate}: has both a list and a notCheckoutFree reason')
+        elif not isinstance(reason, str) or not reason.strip():
+            problems.append(f'{gate}: notCheckoutFree needs a reason')
     for gate, files in gates.items():
         listed = set(files)
         if gate not in known:
             problems.append(f'{gate}: not a gate scripts/onboard.ps1 generates ({", ".join(sorted(known))})')
-        elif known[gate] and known[gate] not in listed:
-            problems.append(f'{gate}: the list does not name scripts/{known[gate]}, which scripts/onboard.ps1 runs for it')
+        else:
+            script, template = known[gate]
+            if script and script not in listed:
+                problems.append(f'{gate}: the list does not name scripts/{script}, which scripts/onboard.ps1 runs for it')
+            for called in sorted(set(TEMPLATE_CALL.findall((root / template).read_text(encoding='utf-8'))) - listed):
+                problems.append(f'{gate}: {template} runs scripts/{called}, which {LIST} does not list for this gate')
         queue, seen = deque(), set()
         for name in sorted(listed):
             if (scripts / name).is_file():
-                queue.append(scripts / name)
+                queue.append((scripts / name).resolve())
             else:
                 problems.append(f'{gate}: listed scripts/{name} does not exist')
         while queue:

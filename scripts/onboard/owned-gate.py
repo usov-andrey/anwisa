@@ -5,14 +5,21 @@ scripts/onboard.ps1 runs this before it moves the pin of a consumer that lists
 .github/workflows/anwisa-gates.yml in ownedWorkflows. Two shapes pass:
 
 - the generated hosted-runner-check job: a depth-two consumer checkout, anwisa@pin at
-  anwisa-canon, the gate and its verdict. The pinned gate then runs the language baseline check;
-- checkout-free gates: no job checks out a repository, and a hosted-runner-check job runs for
-  every tree change and fails on a violation. Such a gate stages the files it judges and
+  anwisa-canon, the gate and its verdict. The pinned gate then runs the language baseline check.
+- checkout-free gates. No job checks out a repository: no step uses actions/checkout (any case)
+  or a local action (`uses: ./...`), and no step runs `git clone` or `git fetch`. Any of those
+  sends the workflow to the generated-shape check above. The pull_request trigger and the
+  hosted-runner-check job condition equal the generated ones. Neither that job nor any of its
+  steps has `continue-on-error`, and no step has an `if:`. One of its steps runs the gate: its
+  `run` names hosted-runner-check or passes the job id ($GITHUB_JOB or ${{ github.job }}) to
+  the consumer's trusted gate script, and does not discard the exit code (`|| true`, `|| :`,
+  `|| exit 0`). A job that only exits 0 runs no gate. Such a gate stages the files it judges and
   downloads the pinned files that checkout-free-files.json lists. The pinned gate does not run
   the language baseline check there, because that check reads a consumer checkout with its base.
 """
 import argparse
 from pathlib import Path
+import re
 import sys
 
 ONBOARD = Path(__file__).resolve().parent
@@ -20,6 +27,10 @@ sys.path.insert(0, str(ONBOARD.parent / 'lib'))
 from workflow_yaml import MappingNode, SequenceNode, YAMLError, compose  # noqa: E402
 
 CHECKOUT = 'actions/checkout'
+# `git clone` or `git fetch` as a command, options such as `-C <dir>` between.
+FETCH = re.compile(r'(?:^|[\s;&|(`])git(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+(?:clone|fetch)\b', re.M)
+RUNS_GATE = re.compile(r'hosted-runner-check|\$\{?GITHUB_JOB\b|\$\{\{\s*github\.job\s*\}\}')
+DISCARDS_EXIT = re.compile(r'\|\|\s*(?:true\b|:(?!\S)|exit\s+0\b)')
 CHECKOUT_FREE = (
     'owned-gate: .github/workflows/anwisa-gates.yml runs checkout-free gates. Its hosted-runner-check '
     'judges a tree it stages, so the pinned gate does not run the language baseline check, which reads a '
@@ -47,11 +58,30 @@ def read_workflow(path):
 
 
 def checks_out(job):
-    # A reusable workflow may check out anything; only plain steps can prove there is none.
+    """True when a job may check out or fetch a repository; only plain steps prove it does not."""
     if 'uses' in job:
-        return True
-    return any(isinstance(step.get('uses'), str) and step['uses'].split('@', 1)[0] == CHECKOUT
-               for step in job.get('steps') or [])
+        return True  # A reusable workflow may check out anything.
+    for step in job.get('steps') or []:
+        uses = step.get('uses')
+        if isinstance(uses, str) and (uses.split('@', 1)[0].strip().casefold() == CHECKOUT or uses.startswith('./')):
+            return True
+        if isinstance(step.get('run'), str) and FETCH.search(step['run']):
+            return True
+    return False
+
+
+def check_checkout_free(job):
+    steps = job.get('steps')
+    if not isinstance(steps, list) or not steps:
+        raise ValueError('hosted-runner-check runs no step')
+    for step in steps:
+        if 'continue-on-error' in step or 'if' in step:
+            raise ValueError('a hosted-runner-check step has continue-on-error or if; the gate must always run and fail')
+    gates = [step['run'] for step in steps if isinstance(step.get('run'), str) and RUNS_GATE.search(step['run'])]
+    if not gates:
+        raise ValueError('no hosted-runner-check step runs the gate: name hosted-runner-check or pass the job id')
+    if any(DISCARDS_EXIT.search(run) for run in gates):
+        raise ValueError('the hosted-runner-check gate step discards the exit code of the gate')
 
 
 def verify(root, supplier, pin):
@@ -66,8 +96,7 @@ def verify(root, supplier, pin):
         if job.get('if') != template['if'] or 'continue-on-error' in job:
             raise ValueError('hosted-runner-check must run for tree changes and fail on violations')
         if not any(checks_out(other) for other in workflow['jobs'].values()):
-            if not job.get('steps'):
-                raise ValueError('hosted-runner-check runs no step')
+            check_checkout_free(job)
             return 'checkout-free'
 
         expected = {step['name']: step for step in template['steps']}
@@ -107,7 +136,7 @@ def main():
     try:
         shape = verify(args.root, args.supplier, args.pin)
     except (OSError, ValueError) as exc:
-        print(f'comment-language: {exc}', file=sys.stderr)
+        print(f'owned-gate: {exc}', file=sys.stderr)
         return 1
     if shape == 'checkout-free':
         print(CHECKOUT_FREE)

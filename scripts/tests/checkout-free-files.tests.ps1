@@ -4,8 +4,10 @@
 # far from the change that caused it. The check names the file instead.
 #
 # Fixtures copy the real scripts into a scratch root and change one thing each: a new file
-# read through PowerShell or Python, a list from before a gate read a file, a sparse checkout
-# that no longer matches its list, an unknown gate id and a listed file that is gone.
+# read through PowerShell or Python (each path form the check follows), a list from before a
+# gate read a file, a list without the file its job template runs, a sparse checkout that no
+# longer matches its list, a generated gate with neither a list nor a reason, an unknown gate
+# id and a listed file that is gone.
 
 . "$PSScriptRoot\_harness.ps1"
 
@@ -39,7 +41,7 @@ function Edit-File([string]$Root, [string]$Relative, [scriptblock]$Change) {
 function Edit-List([string]$Root, [scriptblock]$Change) {
     $path = Join-Path $Root $script:ListPath
     $list = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
-    & $Change $list.gates
+    & $Change $list.gates $list
     [IO.File]::WriteAllText($path, ($list | ConvertTo-Json -Depth 10), [Text.UTF8Encoding]::new($false))
 }
 
@@ -77,6 +79,65 @@ $r = Invoke-ListCheck $root
 Test-Case 'exit 1' ($r.Exit -eq 1) $r.Output
 Test-Case 'names the script and the data file' ($r.Output -match [regex]::Escape(
         'hosted-runner-check: scripts/consumer-language.py reads scripts/language-exemptions.json')) $r.Output
+
+Write-Case 'PowerShell paths through Join-Path parameters, a bare child path and ${PSScriptRoot}'
+$root = New-ScriptsCopy 'ps-path-forms'
+foreach ($name in 'runner-a', 'runner-b', 'runner-c') {
+    [IO.File]::WriteAllText((Join-Path $root "scripts/lib/$name.ps1"), "function Get-$($name -replace '-', '') { 'gates' }`n")
+}
+Edit-File $root 'scripts/hosted-runner-check.ps1' { param($t)
+    $anchor = '. "$PSScriptRoot/lib/hosted-runners.ps1"'
+    $t.Replace($anchor, (@($anchor,
+                '. (Join-Path -Path $PSScriptRoot -ChildPath ''lib/runner-a.ps1'')',
+                '. (Join-Path $PSScriptRoot lib/runner-b.ps1)',
+                '. "${PSScriptRoot}/lib/runner-c.ps1"') -join "`n"))
+}
+$r = Invoke-ListCheck $root
+Test-Case 'exit 1' ($r.Exit -eq 1) $r.Output
+foreach ($name in 'runner-a', 'runner-b', 'runner-c') {
+    Test-Case "names scripts/lib/$name.ps1" ($r.Output -match [regex]::Escape(
+            "hosted-runner-check: scripts/hosted-runner-check.ps1 reads scripts/lib/$name.ps1, which $script:ListPath does not list for this gate")) $r.Output
+}
+
+Write-Case 'Python paths joined from literal segments and built from __file__ parents'
+$root = New-ScriptsCopy 'py-path-forms'
+foreach ($name in 'language-rules', 'language-notes', 'language-top') {
+    [IO.File]::WriteAllText((Join-Path $root "scripts/lib/$name.json"), "[]`n")
+}
+Edit-File $root 'scripts/consumer-language.py' { param($t)
+    $t -replace '(?m)^(import sys)$', ("`$1`n" +
+        "HERE = Path(__file__).resolve().parent`n" +
+        "RULES = HERE / 'lib' / 'language-rules.json'`n" +
+        "NOTES = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib', 'language-notes.json')`n" +
+        "TOP = Path(__file__).resolve().parents[1] / 'scripts' / 'lib' / 'language-top.json'")
+}
+$r = Invoke-ListCheck $root
+Test-Case 'exit 1' ($r.Exit -eq 1) $r.Output
+foreach ($name in 'language-rules', 'language-notes', 'language-top') {
+    Test-Case "names scripts/lib/$name.json" ($r.Output -match [regex]::Escape(
+            "hosted-runner-check: scripts/consumer-language.py reads scripts/lib/$name.json")) $r.Output
+}
+
+Write-Case 'a list without the file its generated job template runs'
+$root = New-ScriptsCopy 'template-call'
+Edit-List $root { param($gates) $gates['linked-issue'] = @($gates['linked-issue'] | Where-Object { $_ -ne 'publish-ci-status.ps1' }) }
+$r = Invoke-ListCheck $root
+Test-Case 'exit 1' ($r.Exit -eq 1) $r.Output
+Test-Case 'names the template and the status script it runs' ($r.Output -match [regex]::Escape(
+        "linked-issue: scripts/onboard/pr-gate-job.yml runs scripts/publish-ci-status.ps1, which $script:ListPath does not list for this gate")) $r.Output
+
+Write-Case 'every generated gate has a list or a reason it is not checkout-free'
+$root = New-ScriptsCopy 'unlisted-gate'
+Edit-List $root { param($gates, $list)
+    $list.notCheckoutFree.Remove('verify-evidence')
+    $list.notCheckoutFree['pr-overlaps'] = 'A misspelt gate id.'
+}
+$r = Invoke-ListCheck $root
+Test-Case 'exit 1' ($r.Exit -eq 1) $r.Output
+Test-Case 'names the generated gate with neither' ($r.Output -match [regex]::Escape(
+        "verify-evidence: scripts/onboard.ps1 generates this gate, but $script:ListPath has neither a list nor a notCheckoutFree reason for it")) $r.Output
+Test-Case 'names a reason for a gate the generator does not have' ($r.Output -match [regex]::Escape(
+        'pr-overlaps: notCheckoutFree names a gate scripts/onboard.ps1 does not generate')) $r.Output
 
 Write-Case 'a consumer list from before the tree gate ran the language check'
 $root = New-ScriptsCopy 'old-list'

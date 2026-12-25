@@ -1,5 +1,5 @@
 {
-  "description": "Files a consumer with checkout-free PR gates downloads from anwisa at its pin, per gate id, as paths under scripts/ (scripts/onboard.md, 'Checkout-free PR gates'). Each list holds the gate's scripts and every file they read. scripts/checkout-free-files.py fails, naming the file, when a listed script reads a file its gate's list does not name; the pr-body list is also the sparse checkout of the generated pr-body.yml.",
+  "description": "Files a consumer with checkout-free PR gates downloads from anwisa at its pin, per gate id, as paths under scripts/ (scripts/onboard.md, 'Checkout-free PR gates'). Each list holds the gate's script, the files its generated job template runs, and every file they read. scripts/checkout-free-files.py fails, naming the file, when a listed file reads a file its gate's list does not name, and when a gate scripts/onboard.ps1 generates has neither a list nor a notCheckoutFree reason; the pr-body list is also the sparse checkout of the generated pr-body.yml.",
   "gates": {
     "environment-contract": [
       "publish-ci-status.ps1",
@@ -55,5 +55,10 @@
       "lib/workflow_yaml/scanner.py",
       "lib/workflow_yaml/tokens.py"
     ]
+  },
+  "notCheckoutFree": {
+    "pr-overlap": "Fetches the heads of other open pull requests and compares them with git merge-tree, so it needs a git repository.",
+    "rule-answer-check": "No list yet: no checkout-free consumer runs it. Add its list here, and run the check, before a checkout-free workflow wires it.",
+    "verify-evidence": "No list yet: no checkout-free consumer runs it. Add its list here, and run the check, before a checkout-free workflow wires it."
   }
 }

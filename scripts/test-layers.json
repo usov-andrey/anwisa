@@ -122,6 +122,13 @@
       "reason": "Nested test verifies must not deadlock on the outer production host slots."
     },
     {
+      "file": "anwisa-first-run.tests.ps1",
+      "layer": "pr",
+      "damageClass": "D2",
+      "durationSeconds": null,
+      "reason": "Scan limit, evidence checks, consent and duplicate-free queue issues through the real first-run CLI."
+    },
+    {
       "file": "anwisa-onboard.tests.ps1",
       "layer": "pr",
       "damageClass": "D2",

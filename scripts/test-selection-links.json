@@ -215,6 +215,20 @@
       "source": "Issue 3872: production credential deadline, isolation and refusal classification through the CI runner."
     },
     {
+      "path": "scripts/anwisa/first-run.py",
+      "tests": [
+        "anwisa-first-run.tests.ps1"
+      ],
+      "source": "The scan and queue commands are exercised through their real CLI entry point"
+    },
+    {
+      "path": "scripts/tests/fixtures/anwisa-first-run/*",
+      "tests": [
+        "anwisa-first-run.tests.ps1"
+      ],
+      "source": "The scan and queue commands are exercised through their real CLI entry point"
+    },
+    {
       "path": "scripts/anwisa/ci.py",
       "tests": [
         "credential-probe.tests.ps1"

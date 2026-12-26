@@ -5,7 +5,8 @@ One file, standard library only, Python 3.9+. README.md next to it explains the 
 
 Each machine runs one bot and one background process (`run`). A message to a session on the
 same machine stays on that machine. The bots of two machines write to each other in a private
-chat. The owner gets questions and notices in the private chat with the machine's bot.
+chat. The owner gets questions and notices in the private chat with the machine's bot, or, after
+`front`, in the chat with the bot of one chosen machine.
 """
 import argparse
 import contextlib
@@ -44,9 +45,11 @@ PROMPT_LIMIT = 6000          # characters given to a session; the rest stays in 
 CHAT_GAP = 1.1               # seconds between sends to one chat (Telegram: about one a second)
 PAIR_LIMIT = 20              # messages an hour between two sessions
 NOTICE_LIMIT, OWNER_LIMIT = 3, 12   # owner posts an hour: per session, per machine
+FRONT_WAIT = 180             # seconds for the front machine to show a post; then the own bot shows it
+ROUTE_LIMIT = 300            # seconds for the program that finds the session of a file
 UNREAD_AFTER = 15 * 60       # tell the sender once when nobody picked the message up
 RESEND_AFTER, RESEND_UNTIL = 12 * 3600, 3 * 86400   # Telegram keeps an update for 24 hours
-WIRE = re.compile(r'^\S+ (task|ask|info|reply) ([0-9a-f]{8}) ([a-z0-9-]+)/([0-9a-f]{4,}) '
+WIRE = re.compile(r'^\S+ (task|ask|info|reply|owner|question|notice|withdrawn) ([0-9a-f]{8}) ([a-z0-9-]+)/([0-9a-f]{4,}) '
                   + ARROW + r' ([a-z0-9-]+)/([0-9a-f]{4,})(?: re ([0-9a-f]{8}))?$')
 SECRET = re.compile(r'gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{30,}|sk-[A-Za-z0-9_-]{24,}|xox[abprs]-\S{10,}'
                     r'|\b\d{8,12}:[A-Za-z0-9_-]{30,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY')
@@ -98,6 +101,7 @@ def database():
           PRIMARY KEY(id, box));
         CREATE TABLE IF NOT EXISTS outbox(n INTEGER PRIMARY KEY, kind TEXT, chat TEXT, text TEXT,
           file TEXT, options TEXT, ref TEXT, tries INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS held(ref TEXT PRIMARY KEY, file TEXT, until REAL);
         CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
         ''')
         yield connection
@@ -249,6 +253,11 @@ def pick(rows, wanted, show):
     raise Refused(f'No session "{wanted}".')
 
 
+def reachable(row):
+    """A session that reads a message without someone opening it first."""
+    return row['host'] == 'codex' and row['status'] != 'closed' or listening(row['sid']) or row['status'].startswith('busy')
+
+
 def show_local(conf):
     return lambda row: f"{conf['machine']}/{code(row['sid'])} {row['host']} [{row['status']}] {row['name']}".strip()
 
@@ -303,7 +312,10 @@ def ring(sid):
 def render(mail):
     """What a session reads. The sender's rank comes first: a session is never the owner."""
     if mail['owner']:
-        head = 'The owner wrote to this session in Telegram (sender ID verified).'
+        machine, relayed, _ = mail['src'].partition('/')
+        head = f"The owner wrote to this session in Telegram (sender ID verified{f' on {machine}' if relayed else ''})."
+        if mail['title']:
+            head += f" The router chose this session; its note, not the owner's words: {mail['title']}"
     elif mail['kind'] == 'system':
         head = 'Notice from the session bridge.'
     else:
@@ -326,6 +338,10 @@ def render(mail):
     return '\n'.join(parts)
 
 
+def with_file(text, path):
+    return f'{text}\n[Attached file: {path}]'.strip() if path else text
+
+
 def command():
     return f'"{sys.executable}" "{HOME / "bridge.py"}"'.replace('\\', '/')
 
@@ -342,7 +358,7 @@ def take(db, sid):
 def confirm(db, conf, rows):
     """Tell the senders that the session has the message."""
     for row in rows:
-        if row['kind'] in KINDS and not row['owner']:
+        if '/' in row['src']:
             machine = row['src'].partition('/')[0]
             if machine == conf['machine']:
                 mark_read(db, row['id'])
@@ -445,26 +461,51 @@ def to_owner(db, conf, sender, text, options=(), file=None, blocked=False):
         if waiting:
             raise Refused(f"Question {waiting['id']} still waits for the owner. Combine questions, or withdraw it "
                           f"with: withdraw {waiting['id']}")
-    count = "SELECT COUNT(*) FROM mail WHERE box='owner' AND created>?"
+    count = "SELECT COUNT(*) FROM mail WHERE box='owner' AND kind!='routed' AND sid!='' AND created>?"
     if db.execute(count + ' AND sid=?', (hour, sid)).fetchone()[0] >= NOTICE_LIMIT \
             or db.execute(count, (hour,)).fetchone()[0] >= OWNER_LIMIT:
         raise Refused('Too many posts to the owner in the last hour. Put this into your final report instead.')
+    front = conf.get('front')
     if file:
-        file = Path(file).resolve()
-        if not file.is_file() or file.stat().st_size > 49_000_000:
-            raise Refused('The attachment is missing or larger than 49 MB.')
+        file, most = Path(file).resolve(), 19 if front else 49   # a bot sends 50 MB, but downloads 20
+        if not file.is_file() or file.stat().st_size > most * 1_000_000:
+            raise Refused(f'The attachment is missing or larger than {most} MB.')
     if units(text) > (900 if file else INLINE_LIMIT):
         raise Refused('Too long for the owner channel: keep the decision and one link.')
     ident, kind = new_id(), 'question' if options else 'notice'
     emoji = QUESTION if options else BLOCKED if blocked else READY
     source = f"{conf['machine']}/{code(sid)}" if sender else f"{conf['machine']}/script"
     title = f"{emoji} {(sender or {}).get('name') or 'session'} \u00b7 {source}"
+    labels = json.dumps(list(options), ensure_ascii=False)
+    if front and file and units(title + text + labels) > 900:   # one caption also carries the address
+        raise Refused('Too long next to a file: shorten the text or the options.')
     db.execute('INSERT INTO mail(id,box,kind,sid,src,dst,title,body,state,created,options) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-               (ident, 'owner', kind, sid, source, 'owner', title, text, 'queued', time.time(),
-                json.dumps(list(options), ensure_ascii=False)))
-    queue(db, 'owner', 'owner', f'{title}\n\n{text}', str(file) if file else None, list(options), ident)
+               (ident, 'owner', kind, sid, source, f'{front}/0000' if front else 'owner', title, text, 'queued',
+                time.time(), labels))
+    path = str(file) if file else None
+    if front:
+        db.execute('INSERT INTO held VALUES(?,?,NULL)', (ident, path))   # until the front machine has shown it
+        queue(db, 'front', front, '', path, ref=ident)
+    else:
+        show_owner(db, ident, title, text, options, path)
     return (f'Asked the owner ({ident}). The answer wakes this session. Go on with work that does not depend on it; '
             'do not repeat the question.' if options else f'Told the owner ({ident}).')
+
+
+def show_owner(db, ident, title, text, options, file):
+    queue(db, 'owner', 'owner', f'{title}\n\n{text}', file, list(options), ident)
+
+
+def withdraw(db, conf, mail):
+    db.execute("UPDATE mail SET state='closed' WHERE box='owner' AND id=?", (mail['id'],))
+    if mail['dst'] == 'owner':
+        return queue(db, 'answered', 'owner', 'withdrawn', ref=mail['id'])
+    db.execute('DELETE FROM held WHERE ref=?', (mail['id'],))
+    ident = new_id()
+    db.execute("INSERT INTO mail(id,box,kind,sid,src,dst,title,re,body,state,created)"
+               " VALUES(?,'out','withdrawn','',?,?,'',?,'withdrawn','queued',?)",
+               (ident, mail['src'], mail['dst'], mail['id'], time.time()))
+    return queue(db, 'mail', mail['dst'].partition('/')[0], '', ref=ident)
 
 
 # --- Telegram --------------------------------------------------------------------------------
@@ -572,7 +613,8 @@ class Bridge:
             for ident in words[2:3] if words[1] == 'nack' else words[2:]:
                 if words[1] == 'ack':
                     mark_read(db, ident)
-                else:
+                    db.execute('DELETE FROM held WHERE ref=?', (ident,))
+                elif not self.unfront(db, ident):
                     self.failed(db, ident, ' '.join(words[3:]))
             return None
         if words == [LIST, peer]:
@@ -583,96 +625,238 @@ class Bridge:
                     db.execute('INSERT OR REPLACE INTO peers VALUES(?,?,?,?,?,?)', (machine, *row.groups(), now))
             db.execute('DELETE FROM peers WHERE machine=? AND seen<?', (machine, now - 7 * 86400))
             put(db, f'roster:{machine}', now)
+            if float(get(db, 'who_owner', 0)) > now - 60:
+                queue(db, 'text', 'owner', text)
             return None
         match = WIRE.match(first)
         if not match or match[3] != peer or match[5] != self.conf['machine']:
             return None
         kind, ident, machine, source, _, target, reply = match.groups()
+        if kind in ('question', 'notice'):
+            return self.show(db, message, peer, kind, ident, f'{machine}/{source}', rest)
+        if kind == 'withdrawn':
+            mail = db.execute("SELECT * FROM mail WHERE box='owner' AND id=? AND src LIKE ? AND state!='closed'",
+                              (reply, f'{peer}/%')).fetchone()
+            if mail:
+                self.close(db, mail, 'withdrawn')
+            return queue(db, 'ack', peer, ident)
         known = db.execute("SELECT state FROM mail WHERE id=? AND box='in'", (ident,)).fetchone()
         if known:
             if known['state'] == 'read':
                 queue(db, 'ack', peer, ident)
             return None
         title, _, body = rest.partition('\n\n')
-        document = message.get('document')
-        if document and document.get('file_name') == f'{ident}.md':
-            body = self.telegram.download(document['file_id']).decode('utf-8')
         try:
             row = pick(local_sessions(db, self.conf, everyone=True), target, show_local(self.conf))
         except Refused:
             return queue(db, 'nack', peer, f'{BAD} nack {ident} no session {self.conf["machine"]}/{target}')
+        if kind == 'owner' and title and not reachable(row):   # a routed file can go to another session
+            return queue(db, 'nack', peer, f'{BAD} nack {ident} {self.conf["machine"]}/{target} is {row["status"]}')
+        document = message.get('document')
+        if document and document.get('file_name') == f'{ident}.md':
+            body = self.telegram.download(document['file_id']).decode('utf-8')
+        elif kind == 'owner':
+            body = with_file(*self.attachment(message, body))
         deliver(db, self.conf, row, id=ident, kind=kind, src=f'{machine}/{source}', re=reply, body=body,
-                dst=f'{match[5]}/{target}', title=title.split(f' {ARROW} ')[0])
+                dst=f'{match[5]}/{target}', title=title if kind == 'owner' else title.split(f' {ARROW} ')[0],
+                owner=int(kind == 'owner'))
+        if kind == 'owner' and reply:   # the owner answered in the chat of the front machine
+            db.execute("UPDATE mail SET state='closed' WHERE box='owner' AND id=? AND sid=?", (reply, row['sid']))
         return None
+
+    def show(self, db, message, peer, kind, ident, source, rest):
+        """This machine is the front: show the owner a post of a session on another machine."""
+        if db.execute("SELECT 1 FROM mail WHERE box='owner' AND id=?", (ident,)).fetchone():
+            return None
+        title, _, body = rest.partition('\n\n')
+        document, path = message.get('document'), None
+        if document and document.get('file_name') == f'{ident}.md':
+            body = self.telegram.download(document['file_id']).decode('utf-8')
+        else:
+            failed, path = self.attachment(message, '')
+            if failed:
+                return queue(db, 'nack', peer, f'{BAD} nack {ident} no file')
+        if message.get('date', time.time()) < time.time() - FRONT_WAIT / 2:   # its own bot shows it by now
+            return queue(db, 'nack', peer, f'{BAD} nack {ident} late')
+        body, _, options = body.rpartition('\n')
+        db.execute("INSERT INTO mail(id,box,kind,sid,src,dst,title,body,state,created,options)"
+                   " VALUES(?,'owner',?,'',?,'owner',?,?,'queued',?,?)",
+                   (ident, kind, source, title, body, time.time(), options))
+        return show_owner(db, ident, title, body, json.loads(options), path)
+
+    def unfront(self, db, ident):
+        """The front machine did not show this post: this machine's bot does. False when nothing is held."""
+        held = db.execute('SELECT * FROM held WHERE ref=?', (ident,)).fetchone()
+        if held:
+            mail = db.execute("SELECT * FROM mail WHERE box='owner' AND id=?", (ident,)).fetchone()
+            db.execute("UPDATE mail SET dst='owner' WHERE box='owner' AND id=?", (ident,))
+            show_owner(db, ident, mail['title'], mail['body'], json.loads(mail['options']), held['file'])
+            db.execute('DELETE FROM held WHERE ref=?', (ident,))
+        return bool(held)
 
     def failed(self, db, ident, reason):
         mail = db.execute("SELECT * FROM mail WHERE box='out' AND id=?", (ident,)).fetchone()
         if mail and mail['state'] not in ('read', 'failed'):
             db.execute("UPDATE mail SET state='failed' WHERE box='out' AND id=?", (ident,))
+            if mail['kind'] == 'owner' and mail['title']:
+                return self.assign(db, f"tg.{ident}", mail['body'], mail['options'], '', f"{mail['title']} {BAD} {reason}")
             self.system(db, mail, f"Message {ident} to {mail['dst']} was not delivered: {reason}.")
+        return None
 
     def system(self, db, mail, text):
+        if mail['kind'] == 'owner':   # the owner's own message has no session behind it
+            return queue(db, 'text', 'owner', f'{BAD} {text}')
         row = db.execute('SELECT * FROM sessions WHERE sid=?', (mail['sid'],)).fetchone()
         if row:
             deliver(db, self.conf, row, id=new_id(), kind='system', src='bridge', dst=mail['src'], title='', body=text)
+        return None
 
     def from_owner(self, db, message):
         text = (message.get('text') or message.get('caption') or '').strip()
         if re.match(r'^/who(@\w+)?$', text):
+            put(db, 'who_owner', time.time())   # the lists of the other machines follow
+            for name in self.conf.get('peers', {}):
+                queue(db, 'who', name, '? who')
             return self.roster(db, 'owner')
         if text.startswith('/start'):   # Telegram's own button
             return None
-        replied, row, mail = message.get('reply_to_message'), None, None
+        replied, row, mail, remote = message.get('reply_to_message'), None, None, None
         address = re.match(r'^/?([a-z0-9-]+)/(\S+)\s+(.+)', text, re.S)
         if address and address[1] not in (self.conf['machine'], *self.conf.get('peers', {})):
             address = None   # "and/or", not a machine
         if replied:
-            mail = db.execute('SELECT * FROM mail WHERE tg=? AND chat=? ORDER BY created DESC',
+            mail = db.execute("SELECT * FROM mail WHERE box='owner' AND tg=? AND chat=? ORDER BY created DESC",
                               (replied['message_id'], message['chat']['id'])).fetchone()
         elif address and address[1] != self.conf['machine']:
-            return queue(db, 'text', 'owner', f"{BAD} Write it to @{self.conf['peers'][address[1]]['bot']}.")
+            if not re.fullmatch('[0-9a-f]{4}', address[2]):
+                return queue(db, 'text', 'owner', f'{BAD} {address[1]}/{address[2]}: use the four characters from /who.')
+            remote, text = f'{address[1]}/{address[2]}', address[3]
         elif address:
             text = address[3]
             try:
                 row = pick(local_sessions(db, self.conf, everyone=True), address[2], show_local(self.conf))
             except Refused as error:
                 return queue(db, 'text', 'owner', f'{BAD} {error}')
-        elif get(db, 'owner_last'):
-            mail = db.execute("SELECT * FROM mail WHERE box='owner' AND id=?", (get(db, 'owner_last'),)).fetchone()
-        if mail:
-            row = db.execute('SELECT * FROM sessions WHERE sid=?', (mail['sid'],)).fetchone()
-        if not row:
-            return None
-        text = self.attachment(message, text)
-        if not text:
-            return None
-        if mail and mail['kind'] == 'question' and mail['state'] != 'closed':
-            self.close(db, mail, text)
-        about = f"About your message \"{' '.join(mail['body'].split())[:200]}\":\n" if mail else ''
+        else:
+            mail = self.last_post(db)
+        text, path = self.attachment(message, text)
         ident = f"tg{message['chat']['id']}.{message['message_id']}"
-        deliver(db, self.conf, dict(row), id=ident, kind='owner', owner=1, src='owner', dst=code(row['sid']),
-                title='', body=about + text)
+        if path and not replied and not address and config().get('route'):
+            db.execute("INSERT OR IGNORE INTO mail(id,box,kind,src,body,options,state,created)"   # options: the file
+                       " VALUES(?,'route','owner','owner',?,?,'new',?)", (ident, text, path, time.time()))
+        elif not (text or path) or not self.hand(db, ident, text, path, mail, row, remote):
+            return None
         with contextlib.suppress(TelegramError):
             self.telegram.call('setMessageReaction', chat_id=message['chat']['id'], message_id=message['message_id'],
                                reaction=[{'type': 'emoji', 'emoji': '\U0001F440'}])
         return None
 
+    def last_post(self, db):
+        return db.execute("SELECT * FROM mail WHERE box='owner' AND id=?", (get(db, 'owner_last', ''),)).fetchone()
+
+    def hand(self, db, ident, text, path, mail=None, row=None, remote=None, note=''):
+        """Give the owner's words to a session, here or on another machine; `mail` is the post they follow."""
+        if mail:
+            if mail['src'].partition('/')[0] in self.conf.get('peers', {}):
+                remote = mail['src']
+            else:
+                row = db.execute('SELECT * FROM sessions WHERE sid=?', (mail['sid'],)).fetchone()
+        if not row and not remote:
+            return None
+        answered = mail['id'] if mail and mail['kind'] == 'question' and mail['state'] != 'closed' else None
+        if answered:
+            self.close(db, mail, with_file(text, path))
+        if mail and mail['kind'] != 'routed':
+            text = f"About your message \"{' '.join(mail['body'].split())[:200]}\":\n{text}"
+        if remote:
+            self.relay(db, remote, text, path, note, answered)
+            known = db.execute('SELECT name FROM peers WHERE machine=? AND code=?', remote.split('/')).fetchone()
+            return remote, '', known['name'] if known else ''
+        deliver(db, self.conf, dict(row), id=ident, kind='owner', owner=1, src='owner', dst=code(row['sid']),
+                title=note, body=with_file(text, path))
+        return f"{self.conf['machine']}/{code(row['sid'])}", row['sid'], row['name']
+
+    def relay(self, db, target, text, path=None, note='', answered=None):
+        """The other machine's bridge trusts this one about the sender. A caption is short, so a long text goes first."""
+        parts = [(text, path)] if not path or units(text) + units(note) < 800 else [(text, None), ('', path)]
+        for body, file in parts:
+            ident = new_id()
+            db.execute("INSERT INTO mail(id,box,kind,sid,src,dst,title,re,body,options,state,created)"   # options: the file
+                       " VALUES(?,'out','owner','',?,?,?,?,?,?,'queued',?)",
+                       (ident, f"{self.conf['machine']}/0000", target, note, answered, body, file, time.time()))
+            queue(db, 'mail', target.partition('/')[0], '', file, ref=ident)
+
+    def route(self, db, job):
+        """Ask the program from `bridge.py route` which session a file without an address belongs to."""
+        setting, body = config().get('route') or {}, job['body']
+        try:
+            done = subprocess.run([*setting['command'], job['options']], input=job['body'].encode(), capture_output=True,
+                                  timeout=ROUTE_LIMIT, env={**os.environ, 'PATH': setting['path']},
+                                  creationflags=0x08000000 if WINDOWS else 0)
+            answer = json.loads(done.stdout.decode('utf-8'))
+            target, note = str(answer.get('to') or ''), ' '.join(str(answer.get('note') or '').split())[:300]
+            if answer.get('text'):
+                body += f"\n[The router recognised in the file, the owner did not type this: {answer['text']}]"
+        except (OSError, ValueError, KeyError, AttributeError, subprocess.SubprocessError) as error:
+            log.error('router: %s', type(error).__name__)
+            target, note = '', f'the router failed ({type(error).__name__})'
+        self.assign(db, job['id'], body.strip(), job['options'], target, note or 'no note')
+
+    def assign(self, db, ident, text, path, target, note):
+        """To the session the router named, else to the one that wrote to the owner last. The owner sees where."""
+        machine, _, wanted = target.partition('/')
+        valid, given = re.fullmatch('[0-9a-f]{4}', wanted), None
+        if valid and machine in self.conf.get('peers', {}):
+            given = self.hand(db, ident, text, path, remote=target, note=note)
+        elif valid and machine == self.conf['machine']:
+            row = next((row for row in local_sessions(db, self.conf, everyone=True) if code(row['sid']) == wanted), None)
+            if row and reachable(row):
+                given = self.hand(db, ident, text, path, row=row, note=note)
+            else:
+                note = f"{note} {BAD} {target} is {row['status'] if row else 'not here'}"
+        if not given:
+            mail = self.last_post(db)
+            if mail and mail['kind'] == 'routed' and BAD in note:   # not back to the session that just failed
+                mail = db.execute("SELECT * FROM mail WHERE box='owner' AND kind!='routed' AND src LIKE ?"
+                                  ' ORDER BY created DESC', (f"{self.conf['machine']}/%",)).fetchone()
+            given = self.hand(db, ident, text, path, mail, note=note)
+        if not given:
+            return queue(db, 'text', 'owner', f'{BAD} {note}')
+        address, sid, name = given
+        post, body = new_id(), f'{ARROW} {address} {name}\n{note}'
+        db.execute("INSERT INTO mail(id,box,kind,sid,src,dst,title,body,state,created,options)"
+                   " VALUES(?,'owner','routed',?,?,'owner','',?,'queued',?,'[]')", (post, sid, address, body, time.time()))
+        return queue(db, 'owner', 'owner', body, ref=post)
+
+    def routes(self):
+        """A loop of its own: recognising a video takes a minute."""
+        while not self.stop.wait(1):
+            try:
+                with database() as db:
+                    for job in db.execute("SELECT * FROM mail WHERE box='route' AND state='new' ORDER BY created").fetchall():
+                        self.route(db, job)
+                        db.execute("UPDATE mail SET state='read' WHERE box='route' AND id=?", (job['id'],))
+            except Exception:
+                log.exception('route')
+                self.stop.wait(5)
+
     def attachment(self, message, text):
+        """The text and the path of the saved file."""
         item = (message.get('photo') or [None])[-1] or next(
             (message[key] for key in ('document', 'video', 'video_note', 'voice', 'audio', 'animation')
              if message.get(key)), None)
         if not item:
-            return text
+            return text, None
         unnamed = 'photo.jpg' if message.get('photo') else 'video.mp4' if message.get('video_note') else 'file'
         name = re.sub(r'[^\w.-]', '_', item.get('file_name') or unnamed)
         path = HOME / 'inbox' / f"{message['message_id']}-{name[-60:]}"
         try:
             data = self.telegram.download(item['file_id'])
         except TelegramError as error:
-            return f'{text}\n[The owner attached {name}, but it could not be downloaded: {error}]'
+            return f'{text}\n[The owner attached {name}, but it could not be downloaded: {error}]', None
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-        return f'{text}\n[Attached file: {path}]'.strip()
+        return text, str(path)
 
     def button(self, db, query):
         match = re.fullmatch(r'a:([0-9a-f]{8}):(\d+)', query.get('data') or '')
@@ -681,9 +865,13 @@ class Bridge:
         note = ''
         if mail and mail['state'] != 'closed':
             answer = json.loads(mail['options'])[int(match[2])]
-            row = db.execute('SELECT * FROM sessions WHERE sid=?', (mail['sid'],)).fetchone()
-            deliver(db, self.conf, dict(row), id=f'answer.{match[1]}', kind='owner', owner=1, src='owner',
-                    dst=code(mail['sid']), title='', body=f"Your question: {mail['body']}\nThe owner chose: {answer}")
+            text = f"Your question: {mail['body']}\nThe owner chose: {answer}"
+            if mail['src'].partition('/')[0] in self.conf.get('peers', {}):
+                self.relay(db, mail['src'], text, answered=mail['id'])
+            else:
+                row = db.execute('SELECT * FROM sessions WHERE sid=?', (mail['sid'],)).fetchone()
+                deliver(db, self.conf, dict(row), id=f'answer.{match[1]}', kind='owner', owner=1, src='owner',
+                        dst=code(mail['sid']), title='', body=text)
             self.close(db, mail, answer)
             note = f'{OK} {answer}'
         with contextlib.suppress(TelegramError):
@@ -759,7 +947,7 @@ class Bridge:
     def item(self, db, row):
         kind, ref = row['kind'], row['ref']
         mail = ref and db.execute('SELECT * FROM mail WHERE id=? AND box=?', (
-            ref, 'owner' if kind in ('owner', 'answered') else 'out')).fetchone()
+            ref, 'owner' if kind in ('owner', 'answered', 'front') else 'out')).fetchone()
         if kind == 'ack':
             rows = db.execute("SELECT n, text FROM outbox WHERE kind='ack' AND chat=? ORDER BY n LIMIT 100",
                               (row['chat'],)).fetchall()
@@ -775,9 +963,11 @@ class Bridge:
                                        message_id=mail['tg'], **{'caption' if captioned else 'text': text})
         else:
             text, file, markup = row['text'], None, None
-            if kind == 'mail':
+            if kind in ('mail', 'front'):
                 if not mail:
                     return
+                if kind == 'front':
+                    mail = {**dict(mail), 'body': f"{mail['body']}\n{mail['options']}"}
                 text = wire(mail)
                 if units(text) > INLINE_LIMIT + 400:
                     file, text = (f"{mail['id']}.md", mail['body'].encode()), text[:900]
@@ -787,12 +977,19 @@ class Bridge:
                 markup = {'inline_keyboard': [[{'text': label, 'callback_data': f'a:{ref}:{index}'}]
                                               for index, label in enumerate(json.loads(row['options']))]}
             sent = self.post(row['chat'], text, file, markup)
-            if mail:
+            if kind == 'front':   # the owner's chat is on the other machine, so there is no message to edit here
+                db.execute("UPDATE mail SET sent=?, state=CASE state WHEN 'queued' THEN 'sent' ELSE state END"
+                           " WHERE box='owner' AND id=?", (time.time(), ref))
+                db.execute('UPDATE held SET until=? WHERE ref=?',
+                           (time.time() + self.conf.get('front_wait', FRONT_WAIT), ref))
+            elif mail:
                 db.execute("UPDATE mail SET tg=?, chat=?, sent=?, caption=?,"
                            " state=CASE state WHEN 'queued' THEN 'sent' ELSE state END WHERE id=? AND box=?",
                            (sent['message_id'], sent['chat']['id'], time.time(), bool(file), ref, mail['box']))
                 if kind == 'owner':
                     put(db, 'owner_last', ref)
+                    if mail['kind'] != 'routed' and not mail['sid']:
+                        queue(db, 'ack', mail['src'].partition('/')[0], ref)
 
     def flush(self, db):
         """The owner's messages first, then everything else in order."""
@@ -817,8 +1014,12 @@ class Bridge:
     def lost(self, db, row, reason):
         if row['kind'] == 'mail':
             self.failed(db, row['ref'], reason)
+        elif row['kind'] == 'front':
+            self.unfront(db, row['ref'])
         elif row['kind'] == 'owner':
             mail = db.execute("SELECT * FROM mail WHERE box='owner' AND id=?", (row['ref'],)).fetchone()
+            if mail['kind'] != 'routed' and not mail['sid']:
+                queue(db, 'nack', mail['src'].partition('/')[0], f"{BAD} nack {row['ref']} {reason}")
             db.execute("UPDATE mail SET state='closed' WHERE box='owner' AND id=?", (row['ref'],))
             self.system(db, mail, f"The post {row['ref']} did not reach the owner: {reason}.")
 
@@ -877,7 +1078,7 @@ class Bridge:
             machine = mail['dst'].partition('/')[0]
             if mail['sent'] < now - RESEND_AFTER and machine != self.conf['machine']:
                 db.execute("UPDATE mail SET sent=? WHERE box='out' AND id=?", (now, mail['id']))
-                queue(db, 'mail', machine, '', ref=mail['id'])
+                queue(db, 'mail', machine, '', mail['options'], ref=mail['id'])
         db.execute("DELETE FROM mail WHERE created<? AND state IN ('read','failed','closed')", (now - 30 * 86400,))
 
     def transmit(self):
@@ -887,6 +1088,8 @@ class Bridge:
                 with database() as db:
                     while not self.stop.is_set():
                         busy = self.flush(db)
+                        for held in db.execute('SELECT ref FROM held WHERE until<?', (time.time(),)).fetchall():
+                            self.unfront(db, held['ref'])
                         if time.time() > checked + 20:
                             checked = time.time()
                             self.overdue(db)
@@ -933,7 +1136,8 @@ def run():
         pass   # the file exists before the threads open it
     for name in ('SIGTERM', 'SIGINT'):
         signal.signal(getattr(signal, name), lambda *_: bridge.stop.set())
-    threads = [threading.Thread(target=target, daemon=True) for target in (bridge.receive, bridge.transmit, bridge.wake)]
+    threads = [threading.Thread(target=target, daemon=True) for target in (
+        bridge.receive, bridge.transmit, bridge.wake, bridge.routes)]
     for thread in threads:
         thread.start()
     log.info('started on %s', bridge.conf['machine'])
@@ -1338,6 +1542,32 @@ def upgrade():
     print('Updated.')
 
 
+def route(words):
+    """Where the owner's files without an address go; nothing switches it off."""
+    conf = config()
+    conf.pop('route', None)
+    if words:
+        found = shutil.which(words[0])
+        if not found:
+            raise Refused(f'No program "{words[0]}".')
+        conf['route'] = {'command': [found, *words[1:]], 'path': os.environ.get('PATH', '')}
+    save_config(conf)
+    print('Files without an address go through: ' + ' '.join(words) if words else 'No router: they go to the last writer.')
+
+
+def front(machine):
+    """Whose bot shows the owner the posts of this machine; nothing or its own name: this machine's bot."""
+    conf = config()
+    conf.pop('front', None)
+    if machine and machine != conf['machine']:
+        if machine not in conf.get('peers', {}):
+            raise Refused(f'No machine "{machine}". Connected: ' + ', '.join([conf['machine'], *conf.get('peers', {})]))
+        conf['front'] = machine
+    save_config(conf)
+    print(f"The owner reads the sessions of this machine in the chat with @{conf['peers'][conf['front']]['bot']}."
+          if conf.get('front') else f"The owner reads the sessions of this machine in the chat with @{conf['bot']}.")
+
+
 def uninstall():
     write_hooks(False)
     service(False)
@@ -1351,7 +1581,8 @@ def status(db, conf):
     print(f"machine {conf['machine']}, bot @{conf['bot']}\n"
           f"background process: {'running' if running() else 'STOPPED'}\n"
           f"last contact with Telegram: {f'{time.time() - polled:.0f} s ago' if polled else 'never'}\n"
-          f'waiting to be sent: {waiting}')
+          f'waiting to be sent: {waiting}\n'
+          f"the owner's chat: the bot of {conf.get('front', conf['machine'])}")
     return 0 if running() and time.time() - polled < 120 else 1
 
 
@@ -1400,6 +1631,10 @@ def main(argv=None):
         (('--mac',), {'action': 'store_true', 'help': 'the new machine runs macOS or Linux, not Windows'}),
         (('--texts',), {'help': 'JSON file with the texts in your language'}),
         (('--source',), {'required': True, 'help': 'https address of the raw bridge.py to install there'}))
+    add('route', 'let a program find the session for a file that the owner sends without an address',
+        (('program',), {'nargs': argparse.REMAINDER, 'help': 'the command; empty switches it off'}))
+    add('front', 'show the owner the posts of this machine in the chat with the bot of another machine',
+        (('machine',), {'nargs': '?', 'help': 'its short name, for example win; empty switches it off'}))
     for name, text in (('upgrade', 'install this version over the old one'), ('uninstall', 'remove hooks and service'),
                        ('run', 'the background process'), ('hook', 'the Claude Code hook')):
         add(name, text)
@@ -1411,6 +1646,10 @@ def main(argv=None):
             return globals()[args.command]()
         if args.command == 'setup':
             return setup(args)
+        if args.command == 'route':
+            return route(args.program)
+        if args.command == 'front':
+            return front(args.machine)
         conf = config()
         with database() as db:
             if args.command == 'status':
@@ -1441,8 +1680,7 @@ def main(argv=None):
                                   (args.id, sender['sid'] if sender else '')).fetchone()
                 if not mail:
                     raise Refused(f'This session has no open question {args.id}.')
-                db.execute("UPDATE mail SET state='closed' WHERE box='owner' AND id=?", (args.id,))
-                queue(db, 'answered', 'owner', 'withdrawn', ref=args.id)
+                withdraw(db, conf, mail)
                 print('Withdrawn.')
             elif args.command == 'inbox':
                 rows = db.execute("SELECT * FROM mail WHERE box='in' AND sid=? ORDER BY created DESC LIMIT 5",

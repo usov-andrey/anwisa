@@ -21,6 +21,7 @@ session --> bridge.py send --> local database --> hook / codex queue --> session
   other in a private chat.
 - The **owner chat** is the private chat with a machine's bot. It carries only what the owner asked to
   get. Keep its sound on and let the phone's sleep mode cover the night.
+- With several machines the owner can have one chat for all of them: see [one owner chat](#one-owner-chat).
 - A message starts a turn in an idle session. A busy session gets it when its turn ends.
 - Only sessions with a person in front of them wait for messages. The hook ends at once in `claude -p` and
   other unattended runs, because these do not finish while a hook waits.
@@ -95,9 +96,27 @@ session name also works.
 
 - Press a button, or reply to a message in your own words. Pictures and files arrive too.
 - Text without a reply in a bot's private chat goes to the session that wrote there last.
-- `mac/8c85 text` reaches any session of any machine, whichever bot you write to; `/who` lists them.
+- `mac/8c85 text` reaches any session of any machine, whichever bot you write to; `/who` lists them all.
 - A file without a reply or an address can find its session by itself: see the router below.
 - The eyes reaction means that the session's machine has your message.
+
+### One owner chat
+
+Each machine has its own bot, so without a setting you have one chat per machine. Choose one machine as the
+front, best the one that is on most of the time, and run this once in a terminal on every other machine:
+
+```sh
+python3 ~/.session-bridge/bridge.py front win
+```
+
+From then on you read and write everything in the chat with the bot of `win`. Questions, results, files,
+buttons and replies of the sessions on the other machines go through it and back. Talk between sessions stays in
+the private chats of the bots, which you do not see. The router below is needed only on the front machine.
+
+When the front machine has not shown a post within 3 minutes, for example because it is off, the machine's own bot
+shows it, and the front drops its late copy. You can answer in that chat too. `front` without a name switches the
+setting off. Both machines need a version of the bridge that knows this command; an older front never answers, so
+every post comes 3 minutes later from the machine's own bot.
 
 ### Router: files that find their session
 
@@ -124,6 +143,7 @@ that is closed or not listening, the file goes to the session that wrote to you 
   machines (`peers`). Only private chats with the owner and these bots are read, nothing else.
 - One machine forwards your words to another, for an address or a router. The receiving bridge then relies
   on the forwarding machine that they are yours, and the session reads which machine checked the sender.
+- A front machine shows you what a connected machine sends as a post of its session, with the address in the title.
 - The router runs with your rights on every unaddressed file; its note and text are marked as not your words.
 - A session always reads who wrote. A message from a session says that it cannot approve anything
   or widen permissions; each session keeps its own permission mode and rules.
@@ -139,6 +159,7 @@ that is closed or not listening, the file goes to the session that wrote to you 
 | More than 20 messages an hour between two sessions | Refused as a loop |
 | More than 3 posts an hour to the owner from a session, 12 from a machine | Refused |
 | A second question while one is open | Refused |
+| A file over 49 MB, or over 19 MB when another machine is the front | Refused: a bot downloads up to 20 MB |
 | Nobody read a message for 15 minutes | The sender is told once |
 | The other machine is off | The message is repeated every 12 hours for 3 days and arrives once |
 | No such session | The sender is told |

@@ -451,6 +451,101 @@ class Router(Case):
         self.assertNotIn('route', json.loads((self.mac.home / 'config.json').read_text()))
 
 
+class Front(Case):
+    """The owner has one chat, with the bot of win; the asking sessions run on mac."""
+    extra = {'front_wait': 3}
+
+    def setUp(self):
+        super().setUp()
+        self.assertIn(f'the chat with @bot{WIN}', self.mac.cli(None, 'front', 'win'))
+
+    def shown(self, text, bot):
+        return until(lambda: next((item for item in self.telegram.chats.get(OWNER, {}).values() if item['from']['id'] == bot
+                                   and text in (item.get('text') or item.get('caption') or '')), None))
+
+    def settled(self):
+        until(lambda: self.mac.rows('SELECT COUNT(*) FROM held') == [(0,)])
+
+    def ask(self, *extra):
+        self.mac.cli(A, 'ask', 'Which roof?', '--option', 'Red', '--option', 'Blue', *extra)
+
+    def test_question_and_button_cross_the_machines(self):
+        self.start()
+        self.ask()
+        message, hook = self.shown('Which roof?', WIN), self.listen(self.mac, A)
+        self.assertTrue(message['text'].startswith('\u2753 Effects \u00b7 mac/aaa1'))
+        self.settled()
+        self.assertIn('still waits', self.mac.cli(A, 'ask', 'Again?', '--option', 'a', '--option', 'b', ok=False))
+        self.telegram.press(message, OWNER, 1)
+        self.telegram.press(message, OWNER, 0)
+        text = self.woken(hook)
+        self.assertIn('sender ID verified on win', text)
+        self.assertIn('Your question: Which roof?\nThe owner chose: Blue', text)
+        until(lambda: message.get('text', '').endswith('\u2713 Blue') and 'reply_markup' not in message)
+        self.mac.cli(A, 'ask', 'Again?', '--option', 'a', '--option', 'b')      # the first one is closed here too
+        self.shown('Again?', WIN)
+        self.settled()
+        self.assertEqual({item['from']['id'] for item in self.telegram.chats[OWNER].values()}, {WIN})
+        self.assertEqual(self.mac.rows("SELECT COUNT(*) FROM mail WHERE box='in'"), [(1,)])
+
+    def test_files_go_both_ways_and_plain_text_finds_the_writer(self):
+        self.start()
+        picture = Path(self.root.name) / 'roof.png'
+        picture.write_bytes(b'picture')
+        self.ask('--file', str(picture))
+        message, hook = self.shown('Which roof?', WIN), self.listen(self.mac, A)
+        self.assertEqual(self.telegram.files[message['photo'][0]['file_id']], b'picture')
+        self.assertEqual(len(message['reply_markup']['inline_keyboard']), 2)
+        self.telegram.files['shot'] = b'screenshot'
+        self.telegram.person(OWNER, bot=WIN, reply_to_message=message, caption='Darker', photo=[{'file_id': 'shot'}])
+        text = self.woken(hook)
+        self.assertIn('Darker', text)
+        self.assertEqual(Path(text.split('[Attached file: ')[1].split(']')[0]).read_bytes(), b'screenshot')
+        until(lambda: self.mac.rows("SELECT state FROM mail WHERE box='owner'") == [('closed',)])
+        self.mac.cli(A, 'tell', 'The roof is on the test server. ' + 'More. ' * 500)
+        self.shown('test server', WIN)
+        self.settled()
+        until(lambda: self.win.rows("SELECT state FROM mail WHERE kind='notice'") == [('sent',)])
+        hook = self.listen(self.mac, A)
+        self.telegram.person(OWNER, 'Accepted', bot=WIN)
+        self.assertIn('Accepted', self.woken(hook))
+        self.assertIn('Too long next to a file', self.mac.cli(A, 'tell', 'x' * 895, '--file', str(picture), ok=False))
+
+    def test_silent_front_is_replaced_and_does_not_repeat_the_post(self):
+        self.mac.start()
+        self.ask()
+        message, hook = self.shown('Which roof?', MAC), self.listen(self.mac, A)
+        with self.telegram.lock:
+            for item in self.telegram.updates['token-win']:                 # win was off for an hour
+                item['message']['date'] = time.time() - 3600
+        self.win.start()
+        until(lambda: any(' late' in text for text in self.texts(f'@bot{MAC}')))
+        self.telegram.press(message, OWNER, 0)
+        self.assertIn('The owner chose: Red', self.woken(hook))
+        self.assertEqual(len(self.texts(OWNER)), 1)
+
+    def test_refused_and_withdrawn_posts(self):
+        self.start()
+        self.ask()
+        message = self.shown('Which roof?', WIN)
+        self.settled()
+        ident = self.mac.rows("SELECT id FROM mail WHERE box='owner'")[0][0]
+        self.mac.cli(A, 'withdraw', ident)
+        until(lambda: message['text'].endswith('\u2713 withdrawn'))
+        self.win.cli(None, 'front', 'win')                                  # its own name: its own bot
+        self.assertNotIn('front', json.loads((self.win.home / 'config.json').read_text()))
+        self.assertIn('No machine "lin"', self.mac.cli(None, 'front', 'lin', ok=False))
+        self.telegram.silent.add(WIN)                                       # the front bot cannot write at all
+        self.mac.cli(A, 'tell', 'Ready')
+        self.shown('Ready', MAC)
+
+    def test_who_shows_every_machine(self):
+        self.start()
+        self.telegram.person(OWNER, '/who', bot=WIN)
+        self.shown('win/ccc3 claude', WIN)
+        self.shown('mac/aaa1 claude', WIN)
+
+
 class Failures(Case):
     extra = {'unread_after': 1}
 

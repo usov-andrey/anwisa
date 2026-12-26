@@ -95,14 +95,36 @@ session name also works.
 
 - Press a button, or reply to a message in your own words. Pictures and files arrive too.
 - Text without a reply in a bot's private chat goes to the session that wrote there last.
-- `mac/8c85 text` reaches any session of the machine whose bot you write to; `/who` lists them.
+- `mac/8c85 text` reaches any session of any machine, whichever bot you write to; `/who` lists them.
+- A file without a reply or an address can find its session by itself: see the router below.
 - The eyes reaction means that the session's machine has your message.
+
+### Router: files that find their session
+
+A recording or a screenshot often shows what it is about, such as the version on a test server. A program
+of yours can read that and name the session that published it. Run this once in a terminal:
+
+```sh
+python3 ~/.session-bridge/bridge.py route python3 /path/to/router.py
+```
+
+The bridge runs the program with the path of the saved file as its last argument and the caption on stdin.
+The program prints `{"to": "mac/8c85", "note": "test server 3, version 41", "text": "a transcript"}`; without
+`to` it names no session. `text` goes to the session only, marked as recognised, not typed by you. The bridge
+gives the file to that session, on this or the other machine, and tells you where it went. Your next
+text without a reply goes to the same session. `route` without a program switches the router off.
+
+A file is never lost to the router: when the program fails, takes more than 5 minutes or names a session
+that is closed or not listening, the file goes to the session that wrote to you last, with the reason.
 
 ## Who is trusted
 
 - The owner is one Telegram user ID: the person who pressed Start with the one-time code from setup.
 - Another machine is a bot that the owner created from an invitation; its ID is in `config.json` of both
   machines (`peers`). Only private chats with the owner and these bots are read, nothing else.
+- One machine forwards your words to another, for an address or a router. The receiving bridge then relies
+  on the forwarding machine that they are yours, and the session reads which machine checked the sender.
+- The router runs with your rights on every unaddressed file; its note and text are marked as not your words.
 - A session always reads who wrote. A message from a session says that it cannot approve anything
   or widen permissions; each session keeps its own permission mode and rules.
 - Agents of one machine run as one operating system user and can read the token and the database,

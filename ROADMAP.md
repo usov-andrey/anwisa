@@ -13,6 +13,7 @@ live only in ADR-013.
 |---|---|---|
 | 3.0 — Sortie as the execution layer | Delivered | Sortie dispatches work, review and CI reactions; anwisa's own execution loop is removed. |
 | 3.1 — The public repository | Delivered | Development happens in `usov-andrey/anwisa` with fresh history; the earlier repository is a private archive ([ADR-014](docs/decisions/ADR-014-how-anwisa-opens.md)). |
+| 3.2 — First run and owner-controlled merges | Delivered | A new repository gets a first-run plan and queues only the improvements its owner agrees to; auto-merge waits for the handoff, and an install can leave every merge to a person. |
 | 4.0 — Future features | Candidates | Features admitted by consumer need. WSJF is one candidate, not the definition of the release. |
 
 Earlier 1.x–2.x lines are historical groupings, not prerequisites that force obsolete
@@ -48,6 +49,26 @@ Delivered:
 3. The README install recipe runs end to end in CI (`readme-install`).
 
 `GOALS.md` metric redesign is outside 3.x and belongs to 4.0.
+
+## 3.2 — First run and owner-controlled merges
+
+Delivered:
+
+1. Auto-merge waits for the handoff: a pull request merges by itself only while its issue
+   is handed off and not claimed, so a reworked head cannot merge before its second review.
+   The install setting `merge: owner` leaves every merge to a person.
+2. Onboarding accepts a reviewer App. It proves that a token can be minted for the target
+   repository, keeps no token, and names the App to fix when it cannot.
+3. A first run ([docs/process/first-run.md](docs/process/first-run.md)) scans a new
+   repository, proposes three to seven improvements with file-and-line evidence, and files
+   issues only for the ones its owner agrees to.
+4. The session bridge ([scripts/session-bridge/README.md](scripts/session-bridge/README.md))
+   lets agent sessions on several machines, macOS and Windows, write to each other and ask
+   the owner through Telegram. Nothing is installed until a person runs its setup on a
+   machine.
+
+Consumers keep their manifest, commands and generated files. An install moves to 3.2 with
+`anwisa-update` and rebuilds Sortie, because the merge change patches the engine build.
 
 ## 4.0 — Future features
 

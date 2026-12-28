@@ -73,13 +73,13 @@ Describe "one New tests rule: new-tests-check and pr-body give the same verdict"
 
         # Both production entry points read the same PR through their own gh calls; only the
         # transport is replaced. Returns @(new-tests-check exit, pr-body exit).
-        function script:Get-Verdicts($Body, $Files, $Issues = @{ '1' = $script:OpenTask }, $Labels = @()) {
+        function script:Get-Verdicts($Body, $Files, $Issues = @{ '1' = $script:OpenTask }, $Labels = @(), $RepoRoot = $TestDrive) {
             $script:PrBody = [string]$Body
             $script:PrFiles = @($Files | ForEach-Object { if ($_ -is [string]) { [pscustomobject]@{ filename = $_; status = 'modified' } } else { $_ } })
             $script:PrIssues = $Issues
             $script:PrLabels = @($Labels)
             return @((Invoke-NewTestsCheckMain -PRNumber 42 -Repo 'owner/repo'),
-                (Invoke-PrBodyCheckMain -PRNumber 42 -Repo 'owner/repo' -RepoRoot $TestDrive))
+                (Invoke-PrBodyCheckMain -PRNumber 42 -Repo 'owner/repo' -RepoRoot $RepoRoot))
         }
     }
 
@@ -130,5 +130,25 @@ Describe "one New tests rule: new-tests-check and pr-body give the same verdict"
         $body = "Closes #1`n## New tests`nfoo.tests.ps1 guards the refusal; dropping the call turns it red, the" +
             " existing cases only read files, and it runs through the real entry point."
         Get-Verdicts $body @('scripts/tests/foo.tests.ps1') | Should -Be @(0, 0)
+    }
+
+    It "gives the same verdict under a consumer policy: refuses the legacy heading and accepts New tests" {
+        $consumer = Join-Path $TestDrive 'consumer-policy'
+        [void](New-Item -ItemType Directory -Force (Join-Path $consumer '.anwisa'))
+        @{
+            gateSets = @{
+                prGates = @('pr-body')
+                prBody  = @{
+                    verifyLine = $false
+                    liveCheck  = @{ enabled = $false }
+                }
+            }
+        } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $consumer '.anwisa/factory.json')
+        Get-ConsumerPrBodyPolicy -RepoRoot $consumer | Should -Not -BeNullOrEmpty
+
+        $legacy = [regex]::Unescape('\u041d\u043e\u0432\u044b\u0435 \u0442\u0435\u0441\u0442\u044b')
+        $answers = 'foo.tests.ps1 guards the refusal; dropping the call turns it red, the existing cases only read files, and it runs through the real entry point.'
+        Get-Verdicts "Closes #1`n## $legacy`n$answers" @('scripts/tests/foo.tests.ps1') -RepoRoot $consumer | Should -Be @(1, 1)
+        Get-Verdicts "Closes #1`n## New tests`n$answers" @('scripts/tests/foo.tests.ps1') -RepoRoot $consumer | Should -Be @(0, 0)
     }
 }

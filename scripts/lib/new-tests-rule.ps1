@@ -23,14 +23,11 @@ function Test-NewTestsFilePath([string]$Path) {
 
 # Returns $null when the body answers for every test file (or there is none), else the reason
 # the section is not filled. HTML comments, such as the template's hints, are not answers.
-# Anwisa's own bodies use the English heading only. -AcceptLegacyHeading is for consumer
-# game bodies (pr-body-check under a consumer policy), which keep the legacy Russian heading
-# \u041d\u043e\u0432\u044b\u0435 \u0442\u0435\u0441\u0442\u044b = "New tests".
-function Get-NewTestsSectionProblem([string]$Body, [string[]]$TestFiles, [switch]$AcceptLegacyHeading) {
+# Only the English "## New tests" heading is accepted, for anwisa and for consumers.
+function Get-NewTestsSectionProblem([string]$Body, [string[]]$TestFiles) {
     if (-not @($TestFiles | Where-Object { $_ }).Count) { return $null }
     $clean = [regex]::Replace([string]$Body, '(?s)<!--.*?-->', '')
-    $heading = if ($AcceptLegacyHeading) { '^(New tests|\u041d\u043e\u0432\u044b\u0435 \u0442\u0435\u0441\u0442\u044b)$' } else { '^New tests$' }
-    $section = Get-PrBodyReviewSection $clean $heading
+    $section = Get-PrBodyReviewSection $clean '^New tests$'
     if (-not $section) {
         return 'fill ## New tests with the four review answers for each changed test file.'
     }

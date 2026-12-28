@@ -1,5 +1,5 @@
 ﻿# Authoring gate for tests: a PR whose diff adds or changes test files must
-# carry a filled "New tests" section (Russian heading) in its body, answering the four questions
+# carry a filled "## New tests" section in its body, answering the four questions
 # for each such file. The "no tests added" answer does not satisfy the gate when the diff does
 # touch a test file.
 #

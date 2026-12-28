@@ -41,7 +41,7 @@ Describe 'consumer body gates through the production entry point' {
         & "$script:Root/scripts/migrations/4095-live-check.ps1" -TargetPath $script:Readability
         # Consumer games keep their own language: their legacy Russian words are built
         # from code points. "green", "red", the readability profile readability label "Clear-to-a-child:" with its
-        # "nothing to explain" form, and the legacy "New tests" / "Neighbouring cases" headings.
+        # "nothing to explain" form, the legacy "New tests" heading (refused now), and the legacy "Neighbouring cases" heading.
         $script:RuGreen = [regex]::Unescape('\u0437\u0435\u043b\u0451\u043d\u044b\u0439')
         $script:RuRed = [regex]::Unescape('\u043a\u0440\u0430\u0441\u043d\u044b\u0439')
         $script:RuChild = [regex]::Unescape('\u041f\u043e\u043d\u044f\u0442\u043d\u043e-\u0440\u0435\u0431\u0451\u043d\u043a\u0443: \u043d\u0435\u0447\u0435\u0433\u043e \u043e\u0431\u044a\u044f\u0441\u043d\u044f\u0442\u044c')
@@ -606,10 +606,15 @@ function Test-ReadabilityEvidence {
         Mock Invoke-Gh { @{ ExitCode = 1; Output = ''; StdErr = 'offline' } } -ParameterFilter { $GhArgs[1] -like '*/comments' }
         Run-Game | Should -Be 2
     }
-    It 'accepts the legacy Russian New tests and Neighbouring cases headings in consumer bodies' {
+    It 'refuses the legacy Russian New tests heading and keeps the legacy Neighbouring cases heading in consumer bodies' {
         Set-Changed @('src/core/combat/domain.lua', 'tests/game/Combat.spec.lua')
         $answers = 'Combat.spec.lua protects the hit contract; dropping the call turns it red; no existing case covers it; no seam.'
         $script:Body = "Closes #1`ngolden-run: 2026-10-24 green`n## $script:RuNewTests`n$answers"
+        $log = Run-Game 6>&1
+        $log[-1] | Should -Be 1 -Because 'consumer bodies must also use ## New tests'
+        ($log | Out-String) | Should -Match 'pr-body \[new-tests\]'
+        ($log | Out-String) | Should -Match '## New tests'
+        $script:Body = "Closes #1`ngolden-run: 2026-10-24 green`n## New tests`n$answers"
         Run-Game | Should -Be 0
         $script:Issues['1'].labels += @{ name = 'type:defect' }
         Test-Red { Run-Game } 'neighbor-cases' 'a defect still needs the neighbours section'

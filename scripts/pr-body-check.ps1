@@ -201,8 +201,8 @@ function Invoke-PrBodyCheckMain {
             }
             if (@(Get-IssueBodyLabelNames $issue.labels) -contains 'type:defect') { $defect = $true }
         }
-        # Consumer game bodies keep their legacy Russian headings; anwisa's own are English only.
-        $problem = Get-NewTestsSectionProblem $body @($files | Where-Object { Test-NewTestsFilePath $_ }) -AcceptLegacyHeading:([bool]$policy)
+        # Only ## New tests is accepted, for anwisa and for consumers, matching new-tests-check.ps1.
+        $problem = Get-NewTestsSectionProblem $body @($files | Where-Object { Test-NewTestsFilePath $_ })
         if ($problem) {
             Write-Host "::error::pr-body [new-tests]: $problem"
             return 1

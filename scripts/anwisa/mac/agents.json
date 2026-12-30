@@ -1,5 +1,6 @@
 {
-  "models": {"codex": "gpt-6.1-sol", "claude-code": "claude-opus-5-5"},
+  "models": {"codex": "gpt-6.1-sol", "claude-code": "claude-opus-5-5",
+             "antigravity": "gemini-4-neon"},
   "effort": "high",
   "fallback_model": null,
   "rules": {

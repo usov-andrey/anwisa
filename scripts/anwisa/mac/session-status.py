@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 # Isolated Python (-I) omits the script directory; add only our installed module.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from transcripts import for_run, timestamp
+from transcripts import ANTIGRAVITY, for_run, timestamp
 
 # Generic long-running commands, and the profile's (render.py hook point session_commands).
 # Each pattern compiles alone: valid patterns stay valid side by side.
@@ -52,7 +52,7 @@ def main(install):
             continue
         workspace = install / 'repo/.claude/worktrees' / issue
         records = []
-        for agent in ('codex', 'claude-code'):
+        for agent in ('codex', 'claude-code', ANTIGRAVITY):
             records += for_run(dict(workspace=str(workspace), session_id=meta['session_id'], agent_adapter=agent))
         if not records:
             items.append(f' #{issue} age=unknown log - agent=unknown tools=unknown transcript=unknown')

@@ -14,8 +14,10 @@ from datetime import datetime, timezone
 SESSION_ID = r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
 # The tool calls a profile counts (render.py hook point transcript_calls); none without a profile.
 CALLS = json.loads(r'@TRANSCRIPT_CALLS_JSON@')
+# Sortie's adapter kind for Antigravity (render.py, AGENT_KINDS).
+ANTIGRAVITY = 'agent-client-protocol'
 KINDS = list(dict.fromkeys(call['kind'] for call in CALLS['commands'] + CALLS['tool_calls']))
-CODE_TOOLS = re.compile(r'(?:^|[._])(?:' + '|'.join(map(re.escape, ('Bash', 'exec', 'exec_command', *CALLS['tools'])))
+CODE_TOOLS = re.compile(r'(?:^|[._])(?:' + '|'.join(map(re.escape, ('Bash', 'exec', 'exec_command', 'run_command', *CALLS['tools'])))
                         + r')$')
 
 
@@ -44,7 +46,7 @@ def rows(path):
 
 
 def adapter(value):
-    return value if value in ('codex', 'claude-code') else 'unknown'
+    return value if value in ('codex', 'claude-code', ANTIGRAVITY) else 'unknown'
 
 
 def counted_calls(name, arguments):
@@ -85,11 +87,34 @@ def summarize(events):
     return rec
 
 
+def antigravity_call(call):
+    """One Antigravity tool call as (name, arguments), in the shape the other agents write.
+
+    Its string arguments are JSON-encoded a second time, a command is `CommandLine`, and an MCP call
+    names its tool in the arguments of `call_mcp_tool`.
+    """
+    arguments = {}
+    for key, value in (call.get('args') or {}).items() if isinstance(call.get('args') or {}, dict) else ():
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                pass
+        arguments['command' if key == 'CommandLine' else key] = value
+    name = call.get('name', '')
+    if name == 'call_mcp_tool':
+        return f"{arguments.get('ServerName', '')}.{arguments.get('ToolName', '')}", arguments.get('Arguments')
+    return name, arguments
+
+
 def read_transcript(path, agent):
     rec = dict(session='', workspace='', _events=[])
+    if agent == ANTIGRAVITY:
+        # Its rows name no session or workspace; the directory is the session id.
+        rec['session'] = Path(path).parents[2].name
     seen = set()
     for row in rows(path):
-        ts = timestamp(row.get('timestamp'))
+        ts = timestamp(row.get('created_at' if agent == ANTIGRAVITY else 'timestamp'))
         event = dict(ts=ts.isoformat().replace('+00:00', 'Z') if ts else '',
                      tools=0, finished=None, calls=[])
         if ts:
@@ -105,6 +130,12 @@ def read_transcript(path, agent):
             if row.get('type') != 'response_item' or payload.get('type') not in ('function_call', 'custom_tool_call'):
                 continue
             blocks = [(payload.get('call_id'), payload.get('name', ''), payload.get('arguments', payload.get('input', '')))]
+        elif agent == ANTIGRAVITY:
+            if row.get('source') != 'MODEL' or row.get('type') != 'PLANNER_RESPONSE':
+                continue
+            content = row.get('tool_calls') or []
+            blocks = [(None, *antigravity_call(b)) for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+            event['finished'] = not blocks
         else:
             rec['session'] = row.get('sessionId') or rec['session']
             rec['workspace'] = row.get('cwd') or rec['workspace']
@@ -141,6 +172,10 @@ def candidates(workspace, agent, home=None, session=''):
         encoded = re.sub(r'[^A-Za-z0-9]', '-', str(workspace))
         root = home / '.claude/projects' / encoded
         return sorted(root.glob(session + '.jsonl' if session else '*.jsonl'))
+    if agent == ANTIGRAVITY:
+        # Without an id nothing ties a transcript to a workspace.
+        path = home / '.gemini/antigravity-cli/brain' / session / '.system_generated/logs/transcript.jsonl'
+        return [path] if session and path.is_file() else []
     root = home / '.codex/sessions'
     return sorted(root.glob('*/*/*/rollout-*' + session + '.jsonl'))
 
@@ -166,7 +201,7 @@ def for_run(run, home=None, cache=None):
         if (agent, path) not in cache:
             cache[agent, path] = read_transcript(path, agent)
         rec = cache[agent, path]
-        if not rec or rec['workspace'] != run['workspace']:
+        if not rec or (agent != ANTIGRAVITY and rec['workspace'] != run['workspace']):
             continue
         if run.get('session_id'):
             if rec['session'] != run['session_id']:

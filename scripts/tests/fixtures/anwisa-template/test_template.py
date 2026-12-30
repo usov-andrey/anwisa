@@ -1039,11 +1039,6 @@ exec(sys.argv[-1])
         self.assertEqual(applied, [' '.join('<template>/' + p.name for p in SORTIE_PATCHES)])
         for patch in SORTIE_PATCHES:
             self.assertTrue('`' + patch.name + '`' in readme, 'README does not list ' + patch.name)
-        resume = (ROOT / 'sortie-claude-resume-usage.patch').read_text()
-        for marker in ['state.acc.AddTurn(turnUsageFromResult(state, event, authoritative))',
-                       'TestRunTurn_ResumedModelUsageCountsOnce', '(mac5)']:
-            self.assertTrue(marker in resume, 'resume patch lacks ' + marker)
-        self.assertEqual((self.install() / 'sortie-claude-resume-usage.patch').read_text(), resume)
         latest = (ROOT / 'sortie-latest-check-run.patch').read_text()
         self.assertTrue('TestLatestCheckRunsByNameSkipsNewerCancelledRun' in latest,
                         'latest-check-run patch lacks its regression test')
@@ -1178,11 +1173,13 @@ exec(sys.argv[-1])
 
     def test_agent_settings_and_validation(self):
         defaults = json.loads((ROOT / 'agents.json').read_text())
-        for mode in ('default', 'codex', 'claude-code', 'swapped'):
+        for mode in ('default', 'codex', 'claude-code', 'swapped', 'antigravity', 'antigravity-implements'):
             settings = json.loads(json.dumps(defaults))
             if mode != 'default':
                 for rule, selection in settings['rules'].items():
-                    selection['agent'] = ('codex' if rule == 'implement' else 'claude-code') if mode == 'swapped' else mode
+                    selection['agent'] = {'swapped': 'codex' if rule == 'implement' else 'claude-code',
+                                          'antigravity-implements': 'antigravity' if rule == 'implement' else 'claude-code',
+                                          }.get(mode, mode)
                 # Audit stays dormant in production. Validate its optional route too.
                 settings['audit_enabled'] = True
                 settings['fallback_model'] = 'claude-sonnet-5-5'
@@ -1193,7 +1190,15 @@ exec(sys.argv[-1])
                 workflow = (output / 'WORKFLOW.md').read_text()
                 agent = workflow.split('\nagent:\n', 1)[1].split('\n\n', 1)[0]
                 command = json.loads(re.search(r'^  command: (\[.*?\])', agent, re.M | re.S)[1])
-                self.assertEqual(command[-1], 'app-server')
+                antigravity = mode.startswith('antigravity')
+                self.assertIn('kind: ' + ('agent-client-protocol' if antigravity else 'codex') + '\n', agent)
+                self.assertIn('\n  max_tokens: 4000000\n', agent)
+                self.assertIn('\ncomment_feed:\n  enabled: false\n', workflow)
+                if antigravity:
+                    self.assertEqual(command, ['agy', 'acp', '--dangerously-skip-permissions'])
+                    self.assertTrue(os.access(output / 'session-bin/agy', os.X_OK))
+                else:
+                    self.assertEqual(command[-1], 'app-server')
                 overrides = {value for flag, value in zip(command, command[1:]) if flag == '-c'}
                 for override in (
                     'plugins={"unified-computer-use@openai-bundled"={enabled=false},'
@@ -1203,7 +1208,7 @@ exec(sys.argv[-1])
                     'features.browser_use=false',
                     'features.browser_use_external=false',
                     'features.apps=false',
-                ):
+                ) if not antigravity else ():
                     self.assertIn(override, overrides, f'{profile}/{mode}: missing Codex override')
                 review = (output / 'prompts/review.md').read_text()
                 review_selection = settings['rules']['review']
@@ -1216,17 +1221,19 @@ exec(sys.argv[-1])
                         continue
                     block = workflow.split('- name: ' + rule + '\n', 1)[1].split('\n    - name:', 1)[0]
                     kind = selection['agent']
-                    self.assertIn('agent: ' + kind, block)
-                    config = json.loads(re.search(r'      ' + kind + r': (\{.*\})', block)[1])
+                    adapter = 'agent-client-protocol' if kind == 'antigravity' else kind
+                    self.assertIn('agent: ' + adapter + '\n', block)
+                    config = json.loads(re.search(r'      ' + adapter + r': (\{.*\})', block)[1])
                     self.assertEqual(config['model'], selection.get('model', settings['models'][kind]))
                     self.assertEqual(config['effort'], selection.get('effort', settings['effort']))
                     self.assertEqual('fallback_model' in config, kind == 'claude-code' and bool(settings['fallback_model']))
                     if kind == 'claude-code':
                         self.assertEqual(config['permission_mode'], 'bypassPermissions')
-                        self.assertEqual(config.get('mcp_config'), str(output / 'example-mcp.json') if with_profile else None)
                     else:
                         self.assertNotIn('permission_mode', config)
-                        self.assertNotIn('mcp_config', config)
+                    self.assertEqual(config.get('permissions'), 'approve-all' if kind == 'antigravity' else None)
+                    self.assertEqual(config.get('mcp_config'),
+                                     str(output / 'example-mcp.json') if with_profile and kind != 'codex' else None)
                 if os.environ.get('SORTIE_VALIDATE_BIN'):
                     proc = subprocess.run([os.environ['SORTIE_VALIDATE_BIN'], 'validate', '--format', 'json',
                                            str(output / 'WORKFLOW.md')], capture_output=True, text=True,
@@ -1252,6 +1259,23 @@ source "$(dirname "$0")/check.sh"
                     self.assertEqual(sum('share an agent kind' in line for line in warnings), 1 if same else 0, proc.stdout)
                     self.assertEqual(sum(line.startswith('warning: render inputs missing: ') for line in warnings), 1, proc.stdout)
                     self.assertEqual(len(warnings), 2 if same else 1, proc.stdout)
+
+    def test_antigravity_and_codex_cannot_share_an_install(self):
+        settings = json.loads((ROOT / 'agents.json').read_text())
+        settings['rules'] = {rule: {'agent': 'claude-code'} for rule in settings['rules']}
+        settings['rules']['implement'] = {'agent': 'antigravity', 'effort': 'xhigh'}
+        settings_file = self.base / 'shared.json'
+        # A disabled audit starts no agent, so its Codex setting does not conflict.
+        settings['rules']['audit'] = {'agent': 'codex'}
+        settings_file.write_text(json.dumps(settings))
+        workflow = (self.install('audit-off', with_profile=False, agents_file=settings_file) / 'WORKFLOW.md').read_text()
+        self.assertIn('"effort": "xhigh"', workflow)
+        for change in ({'audit_enabled': True}, {'rules': dict(settings['rules'], review={'agent': 'codex'})}):
+            settings_file.write_text(json.dumps(dict(settings, **change)))
+            output = self.base / 'refused'
+            with self.assertRaisesRegex(ValueError, 'antigravity and codex'):
+                renderer.render(output, 'o/r', '/tmp/x', 'x', 1, agents_file=settings_file, **OWNER)
+            self.assertFalse(output.exists())
 
     def test_workspace_hook_keeps_status_clean_and_existing_instructions(self):
         for existing, swapped in ((False, False), (True, False), (False, True), (True, True)):

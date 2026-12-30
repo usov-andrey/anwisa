@@ -26,8 +26,8 @@ Outside issues and pull requests are not accepted; see [CONTRIBUTING.md](CONTRIB
   Claude Code and Codex by default, or [Claude Code alone](docs/process/first-run.md#use-one-subscription).
   Review [agent settings](scripts/anwisa/mac/agents.json), model availability and local
   permissions for your accounts. No model API key is required by Anwisa.
-- Network access to fetch Sortie and Go dependencies. The build pins upstream `v1.27.0`
-  at `6e397dc85b75f2919e88cc4546089da0b540a3dc` and applies all 18 Anwisa patches.
+- Network access to fetch Sortie and Go dependencies. The build pins upstream `v1.33.0`
+  at `cf6171c9178417b6498659da7970091e1a19a2a1` and applies all 18 Anwisa patches.
 
 ## Quickstart
 

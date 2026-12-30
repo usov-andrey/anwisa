@@ -25,6 +25,7 @@ in the following application order (files under scripts/anwisa/mac/):
 15. sortie-setup-slots.patch: keep setup holds until due, drain completed workers before slot checks, wake intake on deferral and report deferred waiters separately.
 16. sortie-dispatch-reserve.patch: hold issues before dispatch using the selected rule's token reserve and deliver a budget-hold notice.
 17. sortie-merge-handoff.patch: merge only while the issue is unclaimed and in the handoff state, so a rework head never merges before its own review.
+18. sortie-antigravity-usage.patch: count each Antigravity turn's tokens with cache reads outside its input count, as a lower bound without subagents.
 
 The patches and this notice describe Anwisa's changes, not an endorsement by
 Sortie's authors. Other dependencies retain their own licenses and notices.

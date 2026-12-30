@@ -1,7 +1,7 @@
 ---
 # Template: one Sortie process for one repository on the owner's Mac. README.md says
 # how to install it and which @...@ placeholders it fills in. agents.json holds the agent
-# choice: Claude Code implements, Codex reviews, decides and audits.
+# choice: by default Claude Code implements, Codex reviews, decides and audits.
 #
 # One process per repository: it owns the repository queue and its claims, so implement and
 # review sessions need no distributed coordination (ADR-013).
@@ -86,7 +86,9 @@ agent:
   max_sessions: 28
   # This per-issue ceiling also stops a running session. Before dispatch,
   # the selected rule holds the issue when its remaining budget is at or below token_reserve.
-  max_tokens: 200000000
+  # Sortie 1.33 counts tokens without prompt-cache reads, about 2% of the total on long sessions,
+  # so 4M here is as strict as the 200M total it replaced.
+  max_tokens: 4000000
   token_warning_percent: 80
   # The turn limit is only a backstop, 4 h: a tight limit cuts sessions that are still making
   # progress and makes them run again from the start. Hangs are caught by stall_timeout_ms (no agent events for 15 min), by
@@ -99,23 +101,27 @@ codex:
   approval_policy: never
   thread_sandbox: dangerFullAccess
 
+# Prompts read trusted discussion themselves through hooks/trusted-comments.sh.
+comment_feed:
+  enabled: false
+
 dispatch:
   rules:
 @AUDIT_RULE@
     - name: decide
-      token_reserve: 10000000
+      token_reserve: 200000
       match:
         labels: ["@LABEL@:decide"]
       template: ./prompts/decide.md
 @DECIDE_SETTINGS@
     - name: review
       stage: @LABEL@:stage-review
-      token_reserve: 20000000
+      token_reserve: 400000
       template: ./prompts/review.md
 @REVIEW_SETTINGS@
     - name: implement
       next: review
-      token_reserve: 60000000
+      token_reserve: 1200000
 @IMPLEMENT_SETTINGS@
 
 reactions:

@@ -22,7 +22,7 @@ VERSION = '1.33.0-mac26'
 PATCHES = ('latest-check-run', 'codex-maxline', 'priority-labels', 'setup-defer',
            'review-ci-hold', 'session-budget', 'trusted-authors', 'token-file',
            'handoff-aliases', 'retry-priority', 'admission', 'merge-terminal', 'blocker-resume', 'credential-probe', 'setup-slots',
-           'dispatch-reserve', 'merge-handoff')
+           'dispatch-reserve', 'merge-handoff', 'antigravity-usage')
 # Only these paths change Sortie's Go code or how it is tested: the patches, Go test fixtures,
 # this builder (pinned tag, commit and test list) and the workflow (Go version, upstream clone).
 GO_PATHS = ('scripts/anwisa/mac/sortie-*.patch', '*.go', 'scripts/anwisa/ci.py',
@@ -140,7 +140,8 @@ def build(source, output, go_tests=True):
                 'TestUntrustedAuthors|TestTrustedAuthors|TestRetryPriority|TestAdmission|TestMergeCompletionClosed|TestNativeBlockerResume|TestCredentialProbe_|TestSetupSlots|TestDispatchReserve|TestAutoMergeHandoff')
         go_test('WIP command', output, './cmd/sortie', '-run', 'TestAdmission')
         go_test('workspace hooks', output, './internal/workspace', '-run', 'TestPrepare|TestHookEnv')
-        go_test('agent accounting', output, './internal/agent/claude', './internal/agent/agentcore')
+        go_test('agent accounting', output, './internal/agent/claude', './internal/agent/agentcore',
+                './internal/agent/clientprotocol/usagesource')
         go_test('label states and tracker config', output, './internal/issuekit', './internal/config')
     run(f'build {VERSION}', ['make', 'build', f'VERSION={VERSION}', 'BIN=bin/sortie'], cwd=output)
 

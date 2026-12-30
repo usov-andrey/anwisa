@@ -180,7 +180,7 @@ a local data directory. A legacy receipt that selected the former built-in
 profile must supply an external profile before it can render. Save the original
 receipt alongside the previous render when preparing a rollback.
 
-## Sortie build: 1.27.0-mac25
+## Sortie build: 1.33.0-mac26
 
 The install updater builds and installs a changed build with its template. It runs the
 target checkout's `ci.py build` using `python3.12 -I -B` before the idle check; the host
@@ -209,7 +209,7 @@ The signature is what macOS permissions hold on to: see [macOS permissions](#mac
 The build and fixture tests enforce that each new patch or upstream pin also updates
 `NOTICE`, with any upstream notice appended under `## Sortie upstream NOTICE`.
 
-Upstream v1.27.0 (commit `6e397dc`) needs all 18 patches, applied in this order:
+Upstream v1.33.0 (commit `cf6171c`) needs all 18 patches, applied in this order:
 
 - `sortie-latest-check-run.patch` (mac1, mac6): count only the latest run of
   each check; an older cancelled run on the same head must not withhold merging.
@@ -230,10 +230,6 @@ Upstream v1.27.0 (commit `6e397dc`) needs all 18 patches, applied in this order:
   rule's stage label. A hold that removed the label (the review readiness return)
   releases the claim instead, so the next poll routes the issue by its labels to the
   implementer; other retries keep their frozen rule as upstream does.
-- `sortie-claude-resume-usage.patch` (mac5): count Claude tokens once per
-  `--resume` turn. `result.modelUsage` is the whole session's running total, so a
-  turn adds only its increase over the previous total; the first turn of a session
-  continued from an earlier run counts only its own `usage` object.
 - `sortie-review-ci-hold.patch` (mac8): a review that ends with the
   deferral record `.sortie/review-ci-pending` (the head SHA it could not judge
   while CI was pending) keeps its stage instead of the handoff. The exit consumes
@@ -244,9 +240,11 @@ Upstream v1.27.0 (commit `6e397dc`) needs all 18 patches, applied in this order:
 - `sortie-session-budget.patch` (mac9): session admission excludes failed
   workspace-preparation rows with no completed turns, token spend or unaccounted
   turns, and (since mac24) failed `agent session start: agent: credential_unverified: `
-  rows with no completed turn: a credential probe that did not verify, such as a provider
-  usage limit, started no agent session; its own request spend still counts toward
-  `max_tokens`. Both retry admission and the per-tick budget rebuild use the filter,
+  rows with no completed turn: a credential probe that did not verify started no agent
+  session; its own request spend still counts toward `max_tokens`. Since mac26 a probe that
+  a provider usage limit refused is recorded as `agent session start: agent: usage_limit: `
+  and is excluded the same way; so are upstream's `usage_limited` rows, the runs that a
+  usage limit with a known reset time stopped before any output token. Both retry admission and the per-tick budget rebuild use the filter,
   including history written before this build. Rows remain in history for diagnosis;
   real sessions and unknown failures still count. No database migration is needed.
 - `sortie-trusted-authors.patch` (mac10): `github.trusted_authors` lists the
@@ -277,8 +275,9 @@ Upstream v1.27.0 (commit `6e397dc`) needs all 18 patches, applied in this order:
   priority issue's `before_run` hold are fired in their candidate's place instead of
   on their timer, so a free slot goes to a priority issue in retry before any
   lower-priority fresh candidate. Other retries keep their backoff. A priority issue's
-  hold and its slot-wait backoff never exceed `polling.interval_ms`; unlabelled issues
-  keep the 60-second hold and the exponential slot-wait backoff.
+  hold never exceeds `polling.interval_ms`; unlabelled issues keep the 60-second hold.
+  Since mac26 upstream rechecks a slot wait at every poll and wakes it when a session
+  ends; the patch orders those wakes the same way.
 
 - `sortie-admission.patch` (mac16): dispatches only the existing
   active-labelled issue queue; admission never writes labels. Started means an open
@@ -322,10 +321,9 @@ Upstream v1.27.0 (commit `6e397dc`) needs all 18 patches, applied in this order:
   has a 20-second ceiling independent of the working turn (a shorter turn limit
   still wins). Graceful probe shutdown is capped at one second. A timeout releases
   the running slot, persists the same stage/attempt retry and adds no failed run.
-  Local Claude probes use a fresh `/tmp/sortie-credential-*` directory, user settings
-  only and no slash commands; MCP and tools remain disabled. Working sessions keep
-  their workspace, roles, model and effort. SSH launches retain their existing cwd;
-  these three Mac installs run locally. Provider safeguard refusals use the separate
+  Since mac26 upstream itself strips the probe's context and skips a probe proven in
+  the last 15 minutes, so the patch no longer changes the probe's directory or flags.
+  Provider safeguard refusals use the separate
   `credential_probe_refused` error kind; authentication errors remain
   `credential_unverified`. The ordinary green-main updater builds the combined release once and
   delivers it to all three installs, with its existing drain, health and rollback.
@@ -336,11 +334,15 @@ Upstream v1.27.0 (commit `6e397dc`) needs all 18 patches, applied in this order:
   `running` counts setups and sessions; `deferred_waiting` counts setup holds in
   the retry queue, also included in `retrying`. Due retries retain priority/age
   ordering and take the next free slot. WIP accounting and install slot counts stay
-  unchanged. The normal updater builds, signs, drains and restarts all three profiles
+  unchanged. Since mac26 the patch also keeps `tick completed` at INFO on every poll:
+  upstream 1.33 lowers an unchanged summary to DEBUG, the watchdog restarts a Sortie
+  whose log shows no tick for ten minutes, and `runs-report.py` and `wip-metrics.py`
+  measure time by the same lines. The normal updater builds, signs, drains and restarts all three profiles
   from green main; local fixtures do not establish installed delivery.
 
 - `sortie-dispatch-reserve.patch` (mac23): hold dispatch and retries when completed
   issue spend reaches `agent.max_tokens - token_reserve` for the selected rule.
+  Both count tokens without prompt-cache reads, as upstream does since 1.33.
   Zero disables the reserve. The budget-hold notice gives the rule, reserve,
   spend and ceiling and directs the operator to continue under a new issue.
 
@@ -352,18 +354,24 @@ Upstream v1.27.0 (commit `6e397dc`) needs all 18 patches, applied in this order:
   terminal issue keeps upstream's cleanup, and an unreadable state holds the merge.
   Branch protection that requires `anwisa/review-required` stays the outer boundary.
 
+- `sortie-antigravity-usage.patch` (mac26): count an Antigravity turn's tokens. Its
+  prompt result keeps cache reads outside the input count; upstream's default reads them
+  as part of it and refuses the figure, so `max_tokens` never saw a working turn. The
+  counts leave out the runtime's subagents: reports mark such runs partial.
+
 ```
 git clone https://github.com/sortie-ai/sortie.git
 cd sortie
-git checkout v1.27.0
-git apply <template>/sortie-latest-check-run.patch <template>/sortie-codex-maxline.patch <template>/sortie-priority-labels.patch <template>/sortie-setup-defer.patch <template>/sortie-claude-resume-usage.patch <template>/sortie-review-ci-hold.patch <template>/sortie-session-budget.patch <template>/sortie-trusted-authors.patch <template>/sortie-token-file.patch <template>/sortie-handoff-aliases.patch <template>/sortie-retry-priority.patch <template>/sortie-admission.patch <template>/sortie-merge-terminal.patch <template>/sortie-blocker-resume.patch <template>/sortie-credential-probe.patch <template>/sortie-setup-slots.patch <template>/sortie-dispatch-reserve.patch <template>/sortie-merge-handoff.patch
+git checkout v1.33.0
+git apply <template>/sortie-latest-check-run.patch <template>/sortie-codex-maxline.patch <template>/sortie-priority-labels.patch <template>/sortie-setup-defer.patch <template>/sortie-review-ci-hold.patch <template>/sortie-session-budget.patch <template>/sortie-trusted-authors.patch <template>/sortie-token-file.patch <template>/sortie-handoff-aliases.patch <template>/sortie-retry-priority.patch <template>/sortie-admission.patch <template>/sortie-merge-terminal.patch <template>/sortie-blocker-resume.patch <template>/sortie-credential-probe.patch <template>/sortie-setup-slots.patch <template>/sortie-dispatch-reserve.patch <template>/sortie-merge-handoff.patch <template>/sortie-antigravity-usage.patch
 go test ./internal/scm/github
-go test ./internal/orchestrator -run 'TestSetupDeferral|TestWorkspacePreparationBudget|TestReviewDeferr|TestHandleWorkerExit|TestHandleRetryTimer|TestUntrustedAuthors|TestTrustedAuthors|TestRetryPriority|TestAdmission|TestMergeCompletionClosed|TestNativeBlockerResume|TestCredentialProbe_|TestSetupSlots|TestDispatchReserve|TestAutoMergeHandoff'
+go test ./internal/orchestrator -run 'TestSetupDeferral|TestWorkspacePreparationBudget|TestReviewDeferr|TestHandleWorkerExit|TestHandleRetryTimer|TestUntrustedAuthors|TestTrustedAuthors|TestRetryPriority|TestAdmission|TestMergeCompletionClosed|TestNativeBlockerResume|TestCredentialProbe_|TestSetupSlots|TestTickLogging|TestDispatchReserve|TestAutoMergeHandoff'
 go test ./internal/workspace -run 'TestPrepare|TestHookEnv'
 go test ./internal/agent/claude ./internal/agent/agentcore
+go test ./internal/agent/clientprotocol/usagesource
 go test ./internal/issuekit ./internal/config
 go test ./cmd/sortie -run TestAdmission
-make build VERSION=1.27.0-mac25
+make build VERSION=1.33.0-mac26
 python3 -I -B <template>/sign-sortie.py bin/sortie
 ```
 
@@ -392,7 +400,7 @@ Install mac13 before adding `form_checks` to a receipt: on an older build the se
 after a return dispatches the frozen review rule, and that reviewer session stops at the
 conflict check or reviews the form-only PR.
 Builds before mac5 count every earlier turn of a resumed Claude session again and
-can stop an issue at the 200M token limit without real overspend. Builds before
+can stop an issue at its token limit without real overspend. Builds before
 mac6 keep `require_ci` withheld when the newer of two same-head runs was cancelled;
 the install needs the mac6 binary through the controller's switch step, no
 template or configuration change. Builds before mac14 leave a priority issue in
@@ -436,7 +444,7 @@ temporary directory can verify this route before merge, but does not prove insta
 Revert the source commit through review to roll back.
 
 For acceptance of the rendered hook across the actual orchestration boundary,
-set `SORTIE_SOURCE_DIR` to a checkout containing commit `6e397dc` and run
+set `SORTIE_SOURCE_DIR` to a checkout containing commit `cf6171c` and run
 `scripts/tests/run-tests.ps1 -OnlyFiles sortie-template.tests.ps1`. The fixture
 archives the pinned source into a temporary directory, applies the build's patches,
 then runs the real worker, exit handler, retry budget admission and SQLite store
@@ -542,9 +550,9 @@ setup and subsequent steps. Setup executes SQLite and acquires a scratch lock
 with shlock, checking its PID before any build or hook tests. Missing runtime
 libraries therefore fail setup directly instead of timing out in lock retries.
 
-The job fetches v1.27.0, archives the pinned commit into scratch, applies each
+The job fetches v1.33.0, archives the pinned commit into scratch, applies each
 patch separately (failures name the patch), runs the Go tests above and builds
-mac25 into `bin/sortie` (make's `BIN` override). It validates the generic, profiled and example consumer renders in named groups, shellchecks
+mac26 into `bin/sortie` (make's `BIN` override). It validates the generic, profiled and example consumer renders in named groups, shellchecks
 every source `*.sh` recursively, and runs the integration contracts. `sortie-template.tests.ps1`
 uses `SORTIE_VALIDATE_BIN` and `SORTIE_SHLOCK_BIN`, with additional Go cases when
 `SORTIE_SOURCE_DIR` is set. `repository-cutover.tests.ps1` uses `SORTIE_VALIDATE_BIN`.
@@ -600,6 +608,20 @@ Rollback is one line in `agents.json`:
     "implement": {"agent": "codex"},
 ```
 
+Antigravity is the third choice, on its own login (`agy` on the watchdog PATH, signed in once):
+
+```json
+    "implement": {"agent": "antigravity", "effort": "xhigh"},
+```
+
+It runs `agy acp --dangerously-skip-permissions` under Sortie's `agent-client-protocol` kind,
+by default on `gemini-4-neon`. Sortie launches one `agent.command` per install and that kind has no
+default command, so Antigravity takes it; the render refuses an install that also selects Codex,
+whose command turns its desktop-control plugins off. Combine Antigravity with Claude Code.
+The PreToolUse guards of `claude-settings.json` do not run in Antigravity: the prompts carry the
+same rules. Sortie does not recognise an Antigravity usage limit: such a run fails and is retried
+with backoff. `agy` replaces its own binary when it updates.
+
 Then render all installs again; the controller drains and replaces them together.
 The default model follows the selected adapter. Audit retains its setting while
 `audit_enabled` is false, keeping audit disabled. Setting it true adds
@@ -612,7 +634,7 @@ for every profile. Reviewer verdicts use the review rule's resolved model settin
 check.sh prints one nonblocking warning when implement and review select the same
 agent kind; separate sessions alone do not establish vendor independence.
 
-The shared limits are 28 sessions, 200M tokens, four-hour turn backstop and 15-minute stall timeout;
+The shared limits are 28 sessions, 4M tokens without prompt-cache reads, four-hour turn backstop and 15-minute stall timeout;
 slots are install-specific. Triage reads the configured limit and run-history
 count, opening a decision before another implementer session would leave fewer
 than two for review and decision. Three rejected rounds since the latest decision
@@ -963,7 +985,12 @@ One `--install` run does the following and ends; nothing retries it or holds int
   target until a newer green main appears. Intake resumes when the marker goes.
 - A target that changes a Sortie patch or the README build line is built before the idle
   check and installed with the template. The old binary is retained and backed up; rollback
-  restores it by rename along with the files and pin. Failed or wrong-version builds
+  restores it by rename along with the files and pin. The stopped install's `sortie.db` is
+  backed up too: a new Sortie migrates it at its first start and an older one refuses the
+  migrated file, so rollback puts the copy back, but only when the schema changed. If that copy
+  cannot be written, the migrated database stays whole and the status line names the backup. The update
+  that first installs this step runs in the previous updater: before moving an install from
+  Sortie 1.27 to 1.33, copy `sortie.db` by hand while Sortie is stopped. Failed or wrong-version builds
   record the target and attempt 1 in `.watchdog/install-update/build-failed`; the next
   `--install` run retries once. A second failure holds that target until a newer
   green main appears; a successful retry clears the marker and installs as usual.

@@ -16,13 +16,13 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE = ROOT / 'scripts/anwisa/mac'
 EXAMPLE = ROOT / 'examples/consumer'
-COMMIT = '6e397dc85b75f2919e88cc4546089da0b540a3dc'
-TAG = 'v1.27.0'
-VERSION = '1.27.0-mac25'
+COMMIT = 'cf6171c9178417b6498659da7970091e1a19a2a1'
+TAG = 'v1.33.0'
+VERSION = '1.33.0-mac26'
 PATCHES = ('latest-check-run', 'codex-maxline', 'priority-labels', 'setup-defer',
-           'claude-resume-usage', 'review-ci-hold', 'session-budget', 'trusted-authors', 'token-file',
+           'review-ci-hold', 'session-budget', 'trusted-authors', 'token-file',
            'handoff-aliases', 'retry-priority', 'admission', 'merge-terminal', 'blocker-resume', 'credential-probe', 'setup-slots',
-           'dispatch-reserve', 'merge-handoff')
+           'dispatch-reserve', 'merge-handoff', 'antigravity-usage')
 # Only these paths change Sortie's Go code or how it is tested: the patches, Go test fixtures,
 # this builder (pinned tag, commit and test list) and the workflow (Go version, upstream clone).
 GO_PATHS = ('scripts/anwisa/mac/sortie-*.patch', '*.go', 'scripts/anwisa/ci.py',
@@ -137,10 +137,11 @@ def build(source, output, go_tests=True):
         go_test('GitHub adapter', output, './internal/scm/github')
         go_test('worker, exit handler and retry', output, './internal/orchestrator', '-run',
                 'TestSetupDeferral|TestWorkspacePreparationBudget|TestCredentialStartBudget|TestReviewDeferr|TestHandleWorkerExit|TestHandleRetryTimer|'
-                'TestUntrustedAuthors|TestTrustedAuthors|TestRetryPriority|TestAdmission|TestMergeCompletionClosed|TestNativeBlockerResume|TestCredentialProbe_|TestSetupSlots|TestDispatchReserve|TestAutoMergeHandoff')
+                'TestUntrustedAuthors|TestTrustedAuthors|TestRetryPriority|TestAdmission|TestMergeCompletionClosed|TestNativeBlockerResume|TestCredentialProbe_|TestSetupSlots|TestTickLogging|TestDispatchReserve|TestAutoMergeHandoff')
         go_test('WIP command', output, './cmd/sortie', '-run', 'TestAdmission')
         go_test('workspace hooks', output, './internal/workspace', '-run', 'TestPrepare|TestHookEnv')
-        go_test('agent accounting', output, './internal/agent/claude', './internal/agent/agentcore')
+        go_test('agent accounting', output, './internal/agent/claude', './internal/agent/agentcore',
+                './internal/agent/clientprotocol/usagesource')
         go_test('label states and tracker config', output, './internal/issuekit', './internal/config')
     run(f'build {VERSION}', ['make', 'build', f'VERSION={VERSION}', 'BIN=bin/sortie'], cwd=output)
 

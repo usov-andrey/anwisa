@@ -1,0 +1,112 @@
+diff --git a/internal/agent/clientprotocol/spend_rows_test.go b/internal/agent/clientprotocol/spend_rows_test.go
+index a104b7a8..aa145338 100644
+--- a/internal/agent/clientprotocol/spend_rows_test.go
++++ b/internal/agent/clientprotocol/spend_rows_test.go
+@@ -39,6 +39,8 @@ func allDeclarations(t *testing.T) map[string]usagesource.Declaration {
+ 		}
+ 		declarations[name] = declaration
+ 	}
++	// Needs its vendor's login, so no scripted-model row can run it.
++	delete(declarations, "Antigravity ACP Server")
+ 	return declarations
+ }
+ 
+diff --git a/internal/agent/clientprotocol/usagesource/antigravity.go b/internal/agent/clientprotocol/usagesource/antigravity.go
+new file mode 100644
+index 00000000..3cc0bb98
+--- /dev/null
++++ b/internal/agent/clientprotocol/usagesource/antigravity.go
+@@ -0,0 +1,36 @@
++package usagesource
++
++import (
++	"github.com/sortie-ai/sortie/internal/agent/agentcore"
++	"github.com/sortie-ai/sortie/internal/agent/usage"
++)
++
++// antigravityHandshakeName is the name the Antigravity CLI gives in its
++// handshake.
++const antigravityHandshakeName = "Antigravity ACP Server"
++
++const antigravityExecutableName = "agy"
++
++// The runtime's prompt result counts its own turn, keeps cache reads outside
++// the input count, and holds thoughtTokens inside the output count: its
++// totalTokens is input, output, and cache reads. Under Default a turn whose
++// cache reads exceed its input would be refused and go unmeasured. The counts
++// leave out the runtime's subagents, so the figure is a lower bound.
++func init() {
++	Declarations.Register(antigravityHandshakeName, Declaration{
++		Live: usage.Source{
++			Category: usage.SourceProtocol,
++			Strategy: usage.StrategyLive,
++			Spend: usage.SpendDeclaration{
++				Shape:             usage.SpendPerTurn,
++				CacheInInput:      false,
++				ReasoningInOutput: true,
++				LowerBound:        true,
++			},
++		},
++		PromptSpend: sparsePromptSpend,
++		Launches: func(target agentcore.LaunchTarget) bool {
++			return commandNamesRuntime(target, antigravityExecutableName)
++		},
++	})
++}
+diff --git a/internal/agent/clientprotocol/usagesource/antigravity_test.go b/internal/agent/clientprotocol/usagesource/antigravity_test.go
+new file mode 100644
+index 00000000..b0659e1b
+--- /dev/null
++++ b/internal/agent/clientprotocol/usagesource/antigravity_test.go
+@@ -0,0 +1,51 @@
++package usagesource
++
++import (
++	"testing"
++
++	"github.com/sortie-ai/sortie/internal/agent/agentcore"
++	"github.com/sortie-ai/sortie/internal/agent/usage"
++	"github.com/sortie-ai/sortie/internal/domain"
++)
++
++func TestAntigravityAddsEachTurnWithCacheOutsideInput(t *testing.T) {
++	t.Parallel()
++
++	declaration := mustDeclaration(t, antigravityHandshakeName)
++	ledger, err := usage.NewLedger(declaration.Live, declaration.Records)
++	if err != nil {
++		t.Fatalf("NewLedger: %v", err)
++	}
++	for _, turn := range []struct {
++		result string
++		want   domain.TokenUsage
++	}{
++		{
++			// Cache reads above the input count: refused when read as part of it.
++			`{"stopReason":"end_turn","usage":{"inputTokens":16323,"outputTokens":394,"cachedReadTokens":19228,"cachedWriteTokens":0,"thoughtTokens":281,"totalTokens":35945}}`,
++			domain.TokenUsage{InputTokens: 35551, OutputTokens: 394, TotalTokens: 35945, CacheReadTokens: 19228},
++		},
++		{
++			// A later turn below the first one's counts is its own spend, not a fallen total.
++			`{"stopReason":"end_turn","usage":{"inputTokens":2518,"outputTokens":263,"cachedReadTokens":9559,"cachedWriteTokens":0,"thoughtTokens":258,"totalTokens":12340}}`,
++			domain.TokenUsage{InputTokens: 47628, OutputTokens: 657, TotalTokens: 48285, CacheReadTokens: 28787},
++		},
++	} {
++		got := ledger.Settle(usage.TurnEnd{Replied: true, ModelReached: true}, declaration.PromptSpend([]byte(turn.result)), usage.RecordsRead{}).Run
++		if got != turn.want {
++			t.Errorf("Settle(%s) run = %+v, want %+v", turn.result, got, turn.want)
++		}
++	}
++}
++
++func TestAntigravityLaunchesByExecutable(t *testing.T) {
++	t.Parallel()
++
++	launches := mustDeclaration(t, antigravityHandshakeName).Launches
++	if !launches(agentcore.LaunchTarget{Command: "/opt/tools/agy", Args: []string{"acp"}}) {
++		t.Error("agy acp is not recognized")
++	}
++	if launches(agentcore.LaunchTarget{Command: "gemini", Args: []string{"--acp"}}) {
++		t.Error("gemini --acp is taken for Antigravity")
++	}
++}

@@ -1,8 +1,9 @@
 diff --git a/internal/config/dispatch.go b/internal/config/dispatch.go
-index be351be..6345079 100644
+index 819c2afd..02655538 100644
 --- a/internal/config/dispatch.go
 +++ b/internal/config/dispatch.go
-@@ -69,4 +69,7 @@ type DispatchRule struct {
+@@ -73,6 +73,9 @@ type DispatchRule struct {
+ 	// as written; empty when the rule has no next key.
  	Next string
  
 +	// TokenReserve is the remaining token budget required before a new session.
@@ -10,7 +11,9 @@ index be351be..6345079 100644
 +
  	// Match holds the per-key predicates evaluated with AND across
  	// keys and OR within a key. A zero Match matches every issue.
-@@ -165,10 +168,11 @@ type DispatchSelection struct {
+ 	Match DispatchMatch
+@@ -169,12 +172,13 @@ type DispatchSelection struct {
+ 
  // ruleKeyAllowed enumerates the closed set of recognized per-rule keys.
  var ruleKeyAllowed = map[string]bool{
 -	"name":     true,
@@ -28,7 +31,9 @@ index be351be..6345079 100644
 +	"token_reserve": true,
  }
  
-@@ -525,4 +529,8 @@ func parseDispatchRule(index int, elem any, agentKindProbe func(kind string) boo
+ // StageLabelsEqual reports whether two stage labels name the same label.
+@@ -552,6 +556,10 @@ func parseDispatchRule(index int, elem any, agentKindProbe func(kind string) boo
+ 	if err != nil {
  		return DispatchRule{}, nil, err
  	}
 +	tokenReserve, err := coerceIntField(ruleMap, "token_reserve", tokenReserveField(index, name))
@@ -37,7 +42,9 @@ index be351be..6345079 100644
 +	}
  	if hasStage && name == "" {
  		return DispatchRule{}, nil, &ConfigError{
-@@ -549,13 +557,34 @@ func parseDispatchRule(index int, elem any, agentKindProbe func(kind string) boo
+ 			Field:   ruleField,
+@@ -576,15 +584,36 @@ func parseDispatchRule(index int, elem any, agentKindProbe func(kind string) boo
+ 	}
  
  	return DispatchRule{
 -		Name:       name,
@@ -78,9 +85,10 @@ index be351be..6345079 100644
 +
  // parseStageLabel reads a rule's optional stage key. present reports
  // whether the key exists, a null value included, because dropping a blank
+ // label would leave a rule that no issue can select. The label is returned
 diff --git a/internal/config/dispatch_reserve_test.go b/internal/config/dispatch_reserve_test.go
 new file mode 100644
-index 0000000..26546f2
+index 00000000..26546f2f
 --- /dev/null
 +++ b/internal/config/dispatch_reserve_test.go
 @@ -0,0 +1,47 @@
@@ -131,11 +139,62 @@ index 0000000..26546f2
 +		})
 +	}
 +}
+diff --git a/internal/domain/notify_facts.go b/internal/domain/notify_facts.go
+index 31c8d4a7..974b6341 100644
+--- a/internal/domain/notify_facts.go
++++ b/internal/domain/notify_facts.go
+@@ -12,6 +12,7 @@ type MessageFacts interface{
+ 	BudgetHoldReasonMoney   = "money_budget"
+ 	BudgetHoldReasonToken   = "token_budget"
+ 	BudgetHoldReasonSession = "session_budget"
++	BudgetHoldReasonReserve = "token_reserve" // mac23: the selected rule's token_reserve
+ )
+ 
+ // StageReasonCeiling is the [StageTransition.Reason] of a hop stopped at
+@@ -158,6 +159,11 @@ type BudgetHeldFacts struct {
+ 	UsedUSDComplete *bool
+ 	BudgetUSD       float64
+ 	ExhaustedAt     time.Time
++
++	// ReserveTokens and RuleName name the rule and its reserve; set only
++	// under BudgetHoldReasonReserve.
++	ReserveTokens int
++	RuleName      string
+ }
+ 
+ func (SessionStartedFacts) messageFacts()            {}
+diff --git a/internal/notify/render/bodies.go b/internal/notify/render/bodies.go
+index aa1c3a20..a88a7652 100644
+--- a/internal/notify/render/bodies.go
++++ b/internal/notify/render/bodies.go
+@@ -246,7 +246,9 @@ func budgetHeldBody(f domain.BudgetHeldFacts) string {
+ 	word, hasWord := budgetHoldCeilingWords[f.Reason]
+ 	setting := f.CeilingSetting
+ 	hasSetting := setting != ""
+-	if hasWord && hasSetting {
++	if f.Reason == domain.BudgetHoldReasonReserve {
++		lines = append(lines, fmt.Sprintf("Dispatch rule %q requires a reserve of %d tokens.", f.RuleName, f.ReserveTokens))
++	} else if hasWord && hasSetting {
+ 		lines = append(lines, fmt.Sprintf("Ceiling: %s (%s)", word, setting))
+ 	}
+ 
+@@ -267,7 +269,9 @@ func budgetHeldBody(f domain.BudgetHeldFacts) string {
+ 		lines = append(lines, fmt.Sprintf("Stopped in flight: %d %s", *f.StoppedInFlight, word))
+ 	}
+ 
+-	if hasSetting {
++	if f.Reason == domain.BudgetHoldReasonReserve {
++		lines = append(lines, "Work continues under a new issue.")
++	} else if hasSetting {
+ 		lines = append(lines, fmt.Sprintf("Raising %s raises this ceiling.", setting))
+ 	}
+ 
 diff --git a/internal/orchestrator/budget_hold_notice.go b/internal/orchestrator/budget_hold_notice.go
-index c150ffd..b8effa2 100644
+index 68a66173..4f8d80e4 100644
 --- a/internal/orchestrator/budget_hold_notice.go
 +++ b/internal/orchestrator/budget_hold_notice.go
-@@ -75,4 +75,22 @@ func budgetHoldNoticeAllowed(state *State, now time.Time) bool {
+@@ -50,6 +50,24 @@ func budgetHoldNoticeAllowed(state *State, now time.Time) bool {
+ 	return true
  }
  
 +// maybePostBudgetHoldNotice returns false when pacing postpones delivery.
@@ -158,30 +217,13 @@ index c150ffd..b8effa2 100644
 +
  // postBudgetHoldNotice writes the durable notice row, records the memory
  // entry, and starts the detached delivery. It makes no decision about
-@@ -161,5 +179,7 @@ func buildBudgetHoldComment(entry *BudgetExhaustedEntry) string {
- 	word, hasWord := budgetHoldCeilingWords[entry.Reason]
- 	setting, hasSetting := ceilingSettingByBudgetReason[entry.Reason]
--	if hasWord && hasSetting {
-+	if entry.Reason == budgetReasonReserve {
-+		lines = append(lines, fmt.Sprintf("Dispatch rule %q requires a reserve of %d tokens.", entry.RuleName, entry.ReserveTokens))
-+	} else if hasWord && hasSetting {
- 		lines = append(lines, fmt.Sprintf("Ceiling: %s (%s)", word, setting))
- 	}
-@@ -179,5 +199,7 @@ func buildBudgetHoldComment(entry *BudgetExhaustedEntry) string {
- 	}
- 
--	if hasSetting {
-+	if entry.Reason == budgetReasonReserve {
-+		lines = append(lines, "Work continues under a new issue.")
-+	} else if hasSetting {
- 		lines = append(lines, fmt.Sprintf("Raising %s raises this ceiling.", setting))
- 	}
+ // whether a notice is due; the caller has already decided.
 diff --git a/internal/orchestrator/dispatch_reserve.go b/internal/orchestrator/dispatch_reserve.go
 new file mode 100644
-index 0000000..dc49bb0
+index 00000000..9f2f9d27
 --- /dev/null
 +++ b/internal/orchestrator/dispatch_reserve.go
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,68 @@
 +package orchestrator
 +
 +import (
@@ -193,22 +235,23 @@ index 0000000..dc49bb0
 +
 +	"github.com/sortie-ai/sortie/internal/config"
 +	"github.com/sortie-ai/sortie/internal/domain"
-+	"github.com/sortie-ai/sortie/internal/persistence"
++	"github.com/sortie-ai/sortie/internal/storage"
 +)
 +
 +// tokenReserveHold checks completed spend against the selected rule's reserve.
 +// The caller checks the existing ceilings first.
-+func tokenReserveHold(issue domain.Issue, route DispatchResolution, agent config.AgentConfig, usage persistence.IssueTokenUsage) *BudgetExhaustedEntry {
-+	if route.TokenReserve <= 0 || agent.MaxTokens <= 0 || usage.TotalTokens < int64(agent.MaxTokens-route.TokenReserve) {
++func tokenReserveHold(issue domain.Issue, route DispatchResolution, agent config.AgentConfig, usage storage.IssueTokenUsage) *BudgetExhaustedEntry {
++	if route.TokenReserve <= 0 || agent.MaxTokens <= 0 || usage.UncachedTokens < int64(agent.MaxTokens-route.TokenReserve) {
 +		return nil
 +	}
-+	return &BudgetExhaustedEntry{
++	entry := &BudgetExhaustedEntry{
 +		Identifier: issue.Identifier, DisplayID: issue.DisplayID,
 +		Reason: budgetReasonReserve, RuleName: cmp.Or(route.RuleName, "<unnamed>"), ReserveTokens: route.TokenReserve,
 +		UsedSessions: usage.Sessions, BudgetSessions: agent.MaxSessions,
-+		UsedTokens: &usage.TotalTokens, BudgetTokens: int64(agent.MaxTokens),
-+		UnmeasuredSessions: &usage.UnmeasuredSessions, StoppedInFlight: &usage.StoppedInFlight,
++		BudgetTokens: int64(agent.MaxTokens), BudgetUSD: agent.MaxCostUSD, AgentKind: route.AgentKind,
 +	}
++	entry.setTokenUsage(usage)
++	return entry
 +}
 +
 +// The reserve and ceiling both contribute to the existing token-budget metrics.
@@ -234,6 +277,9 @@ index 0000000..dc49bb0
 +	if entry.UsedTokens != nil {
 +		attrs = append(attrs, slog.Int64("used_tokens", *entry.UsedTokens), slog.Int64("budget_tokens", entry.BudgetTokens))
 +	}
++	if entry.UsedUSD != nil {
++		attrs = append(attrs, slog.Float64("used_usd", *entry.UsedUSD), slog.Float64("budget_usd", entry.BudgetUSD))
++	}
 +	if entry.Reason == budgetReasonReserve {
 +		attrs = append(attrs,
 +			slog.Int("reserve_tokens", entry.ReserveTokens),
@@ -248,7 +294,7 @@ index 0000000..dc49bb0
 +}
 diff --git a/internal/orchestrator/dispatch_reserve_test.go b/internal/orchestrator/dispatch_reserve_test.go
 new file mode 100644
-index 0000000..1323c87
+index 00000000..9eb02175
 --- /dev/null
 +++ b/internal/orchestrator/dispatch_reserve_test.go
 @@ -0,0 +1,197 @@
@@ -263,8 +309,8 @@ index 0000000..1323c87
 +	"github.com/sortie-ai/sortie/internal/config"
 +	"github.com/sortie-ai/sortie/internal/domain"
 +	"github.com/sortie-ai/sortie/internal/notify/route"
-+	"github.com/sortie-ai/sortie/internal/persistence"
 +	"github.com/sortie-ai/sortie/internal/registry"
++	"github.com/sortie-ai/sortie/internal/storage"
 +)
 +
 +func reserveHarness(t *testing.T, implement, review int) *runHarness {
@@ -275,7 +321,7 @@ index 0000000..1323c87
 +	}
 +	h := newRunHarness(t, cfg, "mock")
 +	h.build()
-+	h.o.router = route.NewRouter(h.tracker, nil)
++	h.o.router = route.NewRouter(h.tracker, nil, nil, nil)
 +	h.o.updateRouter(cfg)
 +	return h
 +}
@@ -302,7 +348,7 @@ index 0000000..1323c87
 +			issue := candidate("issue", "TEST-1", tc.labels...)
 +			h.tracker.candidates = []domain.Issue{issue}
 +			h.store.tokenExhaustedIDs = []string{issue.ID}
-+			h.store.tokenExhaustedUsage = map[string]persistence.IssueTokenUsage{issue.ID: {TotalTokens: tc.used}}
++			h.store.tokenExhaustedUsage = map[string]storage.IssueTokenUsage{issue.ID: {TotalTokens: tc.used + 5000, UncachedTokens: tc.used}}
 +
 +			h.o.handleTick(context.Background())
 +			h.state.WorkerWg.Wait()
@@ -327,7 +373,7 @@ index 0000000..1323c87
 +	issue := candidate("issue", "TEST-1", "work")
 +	h.tracker.candidates = []domain.Issue{issue}
 +	h.store.tokenExhaustedIDs = []string{issue.ID}
-+	h.store.tokenExhaustedUsage = map[string]persistence.IssueTokenUsage{issue.ID: {TotalTokens: 700}}
++	h.store.tokenExhaustedUsage = map[string]storage.IssueTokenUsage{issue.ID: {TotalTokens: 700 + 5000, UncachedTokens: 700}}
 +	ctx := context.Background()
 +	h.o.handleTick(ctx)
 +	h.state.WorkerWg.Wait()
@@ -338,7 +384,7 @@ index 0000000..1323c87
 +	recorded := h.state.BudgetExhausted[issue.ID].ExhaustedAt.Format(time.RFC3339)
 +	h.o.handleTick(ctx)
 +	// The hard ceiling supersedes the reserve without posting a second notice.
-+	h.store.tokenExhaustedUsage[issue.ID] = persistence.IssueTokenUsage{TotalTokens: 1000}
++	h.store.tokenExhaustedUsage[issue.ID] = storage.IssueTokenUsage{TotalTokens: 1000 + 5000, UncachedTokens: 1000}
 +	h.o.handleTick(ctx)
 +	h.state.TrackerOpsWg.Wait()
 +
@@ -369,7 +415,7 @@ index 0000000..1323c87
 +	h.tracker.issues[issue.ID] = candidate(issue.ID, issue.Identifier, "work", "stage-review")
 +	h.state.StageHops[issue.ID] = &StageHopEntry{Identifier: issue.Identifier, TargetRule: "review", TargetLabel: "stage-review"}
 +	h.store.tokenExhaustedIDs = []string{issue.ID}
-+	h.store.tokenExhaustedUsage = map[string]persistence.IssueTokenUsage{issue.ID: {TotalTokens: 700}}
++	h.store.tokenExhaustedUsage = map[string]storage.IssueTokenUsage{issue.ID: {TotalTokens: 700 + 5000, UncachedTokens: 700}}
 +
 +	h.o.handleTick(context.Background())
 +	h.state.WorkerWg.Wait()
@@ -433,7 +479,7 @@ index 0000000..1323c87
 +	}
 +	entry.UsageArrival = registry.UsageArrivalIncremental
 +	var stopped int
-+	entry.TokenCeilingCancelFunc = func() { stopped++ }
++	entry.CeilingCancelFunc = func() { stopped++ }
 +	tokens := func(total int64) {
 +		h.o.applyAgentEvent(ctx, agentEventMsg{IssueID: issue.ID, Event: domain.AgentEvent{
 +			Type: domain.EventTokenUsage, Usage: domain.TokenUsage{TotalTokens: total},
@@ -441,39 +487,62 @@ index 0000000..1323c87
 +	}
 +
 +	tokens(50)
-+	if stopped != 0 || entry.TokenCeilingStopRequest != nil {
++	if stopped != 0 || entry.CeilingStopRequest != nil {
 +		t.Fatal("run stopped at the reserve threshold of 700 total tokens")
 +	}
 +	tokens(350)
-+	if stopped != 1 || entry.TokenCeilingStopRequest == nil {
++	if stopped != 1 || entry.CeilingStopRequest == nil {
 +		t.Fatal("run continued at the hard ceiling of 1000 total tokens")
 +	}
 +}
+diff --git a/internal/orchestrator/notify_events.go b/internal/orchestrator/notify_events.go
+index 12f3d2c7..f948f636 100644
+--- a/internal/orchestrator/notify_events.go
++++ b/internal/orchestrator/notify_events.go
+@@ -60,6 +60,10 @@ func reactionNotification(t domain.EventType, pending *PendingReaction, facts do
+ // later in-place update of the entry never changes a delivery still in
+ // flight.
+ func budgetHeldNotification(issueID string, entry *BudgetExhaustedEntry) domain.Notification {
++	var reserveRule string
++	if entry.Reason == budgetReasonReserve {
++		reserveRule = entry.RuleName
++	}
+ 	var unmeasured int
+ 	if entry.UnmeasuredSessions != nil {
+ 		unmeasured = *entry.UnmeasuredSessions
+@@ -81,6 +85,8 @@ func budgetHeldNotification(issueID string, entry *BudgetExhaustedEntry) domain.
+ 		UsedUSDComplete: clonePointer(entry.UsedUSDComplete),
+ 		BudgetUSD:       entry.BudgetUSD,
+ 		ExhaustedAt:     entry.ExhaustedAt,
++		ReserveTokens:   entry.ReserveTokens,
++		RuleName:        reserveRule,
+ 	})
+ }
+ 
 diff --git a/internal/orchestrator/orchestrator.go b/internal/orchestrator/orchestrator.go
-index 3986729..3200870 100644
+index 42546bf2..4ca0bb8e 100644
 --- a/internal/orchestrator/orchestrator.go
 +++ b/internal/orchestrator/orchestrator.go
-@@ -10,4 +10,5 @@
- 	"log/slog"
- 	"slices"
-+	"strings"
- 	"sync/atomic"
- 	"time"
-@@ -706,5 +707,5 @@ func (o *Orchestrator) updateGauges(now time.Time) {
+@@ -1024,7 +1024,7 @@ func (o *Orchestrator) updateGauges(now time.Time) {
+ 	// zero rather than freezing at its last value.
  	budgetCounts := make(map[string]int, len(knownBudgetReasons))
  	for _, entry := range o.state.BudgetExhausted {
 -		budgetCounts[entry.Reason]++
 +		budgetCounts[budgetMetricReason(entry.Reason)]++
  	}
  	for _, reason := range knownBudgetReasons {
-@@ -848,5 +849,5 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
- 	sorted := SortForDispatch(issues)
+ 		o.metrics.SetBudgetExhaustedIssues(reason, budgetCounts[reason])
+@@ -1257,7 +1257,7 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
+ 	o.once.setCandidates(sorted)
+ 	input := o.once.dispatchInput(sorted)
  
 -	o.rebuildBudgetExhausted(ctx, cfg, sorted)
 +	tokenUsage := o.rebuildBudgetExhausted(ctx, cfg, sorted)
- 	o.refreshParkedIssues(ctx, sorted)
+ 	o.fillRetryIdentity(sorted)
+ 	o.refreshParkedIssues(ctx, sorted, cfg.Tracker.TerminalStates)
  	o.parkExhaustedAbsences(ctx, cfg, sorted)
-@@ -923,4 +924,15 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
+@@ -1369,6 +1369,18 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
+ 		}
  
  		resolution := ResolveRule(issue, cfg.Dispatch, hopRouteOf(o.state, issue.ID), cfg.Agent.Kind, "")
 +		// A direct stage-hop read can supply labels that the candidate list did not have.
@@ -481,6 +550,7 @@ index 3986729..3200870 100644
 +			now := time.Now().UTC()
 +			issueLog := logging.WithIssue(o.logger, issue.ID, issue.Identifier)
 +			o.state.BudgetExhausted[issue.ID] = held
++			recordBudgetPass(ctx, o.store, issue.ID, held, issueLog)
 +			announceBudgetHold(ctx, o.state, issue.ID, held, o.metrics, issueLog, now)
 +			maybePostBudgetHoldNotice(o.state, o.router, budgetHoldNoticeParams{
 +				IssueID: issue.ID, Entry: held, Store: o.store, Metrics: o.metrics, Logger: issueLog, Ctx: ctx,
@@ -488,73 +558,88 @@ index 3986729..3200870 100644
 +			continue
 +		}
  		warnSeveralStageLabels(o.logger, issue, cfg.Dispatch, resolution.RuleName)
- 		adapter, adapterErr := o.agentAdapterByKind(resolution.AgentKind)
-@@ -1441,10 +1453,10 @@ func (o *Orchestrator) parkExhaustedAbsences(ctx context.Context, cfg config.Ser
+ 		if usageHold != nil {
+ 			if entry := usageLimitHeldEntry(o.state, resolution.AgentKind, o.configuredModelOf(cfg, resolution), usageGrace, passStart); entry != nil {
+@@ -2167,7 +2179,7 @@ func (o *Orchestrator) latestRunsOfExhausted(ctx context.Context, issues []domai
+ // for the first time under a given reason produces one log record and one
  // counter increment; a hold the memory already knows produces neither. Must
  // run on the event loop.
 -func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.ServiceConfig, sorted []domain.Issue) {
-+func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.ServiceConfig, sorted []domain.Issue) map[string]persistence.IssueTokenUsage {
- 	if cfg.Agent.MaxSessions == 0 && cfg.Agent.MaxTokens == 0 {
++func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.ServiceConfig, sorted []domain.Issue) map[string]storage.IssueTokenUsage {
+ 	if cfg.Agent.MaxSessions == 0 && cfg.Agent.MaxTokens == 0 && cfg.Agent.MaxCostUSD == 0 {
+ 		prior := o.state.BudgetExhausted
  		o.state.BudgetExhausted = make(map[string]*BudgetExhaustedEntry)
+@@ -2175,7 +2187,7 @@ func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.Se
  		o.state.TokenBudgetIncomplete = make(map[string]struct{})
+ 		o.state.MoneyBudgetIncomplete = make(map[string]struct{})
  		releaseAllBudgetHoldNotices(ctx, o.state, o.store, o.logger)
 -		return
 +		return nil
  	}
  
-@@ -1467,4 +1479,5 @@ func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.Se
+ 	candidateIDs := make([]string, len(sorted))
+@@ -2198,6 +2210,7 @@ func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.Se
+ 	// whose evidence was not read this tick may already have cleared, and a
  	// comment is not retractable.
  	foldedForward := make(map[string]struct{})
 +	pendingRoute := make(map[string]struct{})
  
  	// budgetEvidenceComplete records that every configured axis was read
-@@ -1504,6 +1517,8 @@ func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.Se
+ 	// this tick. When an axis query fails, absence from the fresh set is not
+@@ -2238,8 +2251,10 @@ func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.Se
  
  	freshIncomplete := make(map[string]struct{})
-+	var usageByIssue map[string]persistence.IssueTokenUsage
- 	if cfg.Agent.MaxTokens > 0 {
+ 	freshMoneyIncomplete := make(map[string]struct{})
++	var usageByIssue map[string]storage.IssueTokenUsage
+ 	if cfg.Agent.MaxTokens > 0 || cfg.Agent.MaxCostUSD > 0 {
 -		usageByIssue, qErr := o.store.QueryTokenBudgetUsage(ctx, candidateIDs)
 +		var qErr error
 +		usageByIssue, qErr = o.store.QueryTokenBudgetUsage(ctx, candidateIDs)
  		if qErr != nil {
- 			o.logger.Warn("token budget exhaustion query failed, retaining previous set",
-@@ -1511,6 +1526,7 @@ func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.Se
- 			)
+ 			if cfg.Agent.MaxTokens > 0 {
+ 				o.logger.Warn("token budget exhaustion query failed, retaining previous set",
+@@ -2252,8 +2267,9 @@ func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.Se
+ 				)
+ 			}
  			budgetEvidenceComplete = false
 +			usageByIssue = nil
  			for id, entry := range prior {
--				if entry.Reason != budgetReasonToken {
-+				if entry.Reason != budgetReasonToken && entry.Reason != budgetReasonReserve {
+-				tokenHeld := entry.Reason == budgetReasonToken && cfg.Agent.MaxTokens > 0
++				tokenHeld := (entry.Reason == budgetReasonToken || entry.Reason == budgetReasonReserve) && cfg.Agent.MaxTokens > 0
+ 				moneyHeld := entry.Reason == budgetReasonMoney && cfg.Agent.MaxCostUSD > 0
+ 				if !tokenHeld && !moneyHeld {
  					continue
+@@ -2327,6 +2343,28 @@ func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.Se
+ 					warnMoneyBudgetIncomplete(issueLog, usage, cfg.Agent.MaxCostUSD)
  				}
-@@ -1519,5 +1535,11 @@ func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.Se
  			}
- 		} else {
--			for _, id := range candidateIDs {
-+			activeSet := stateSet(cfg.Tracker.ActiveStates)
-+			maxReserve := 0
-+			for _, rule := range cfg.Dispatch.Rules {
-+				maxReserve = max(maxReserve, rule.TokenReserve)
-+			}
-+			for _, issue := range sorted {
-+				id := issue.ID
- 				usage := usageByIssue[id]
- 				if usage.TotalTokens >= int64(cfg.Agent.MaxTokens) {
-@@ -1539,4 +1561,13 @@ func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.Se
- 					entry.UnmeasuredSessions = &usage.UnmeasuredSessions
- 					entry.StoppedInFlight = &usage.StoppedInFlight
-+				} else if _, active := activeSet[strings.ToLower(issue.State)]; active && o.state.Running[id] == nil && usage.TotalTokens >= int64(cfg.Agent.MaxTokens-maxReserve) {
-+					if resolution, known := o.reserveCandidateRoute(cfg, issue); known {
-+						if held := tokenReserveHold(issue, resolution, cfg.Agent, usage); held != nil {
-+							fresh[id] = held
-+							continue
-+						}
-+					} else {
-+						pendingRoute[id] = struct{}{}
++			if cfg.Agent.MaxTokens > 0 {
++				activeSet := stateSet(cfg.Tracker.ActiveStates)
++				maxReserve := 0
++				for _, rule := range cfg.Dispatch.Rules {
++					maxReserve = max(maxReserve, rule.TokenReserve)
++				}
++				for _, issue := range sorted {
++					id, usage := issue.ID, usageByIssue[issue.ID]
++					_, active := activeSet[strings.ToLower(issue.State)]
++					if fresh[id] != nil || !active || o.state.Running[id] != nil || usage.UncachedTokens < int64(cfg.Agent.MaxTokens-maxReserve) {
++						continue
 +					}
- 				}
- 				if !usage.SpendIncomplete() {
-@@ -1555,28 +1586,5 @@ func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.Se
++					resolution, known := o.reserveCandidateRoute(cfg, issue)
++					if !known {
++						pendingRoute[id] = struct{}{}
++						continue
++					}
++					if held := tokenReserveHold(issue, resolution, cfg.Agent, usage); held != nil {
++						fresh[id] = held
++					}
++				}
++			}
+ 		}
+ 	}
+ 	o.state.TokenBudgetIncomplete = freshIncomplete
+@@ -2336,36 +2374,7 @@ func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.Se
+ 	syncBudgetPasses(ctx, o.store, prior, fresh, o.logger)
  
  	for id, entry := range fresh {
 -		told, wasTold := o.state.BudgetAnnounced[id]
@@ -576,6 +661,12 @@ index 3986729..3200870 100644
 -				slog.Int64("budget_tokens", entry.BudgetTokens),
 -			)
 -		}
+-		if entry.UsedUSD != nil {
+-			attrs = append(attrs,
+-				slog.Float64("used_usd", *entry.UsedUSD),
+-				slog.Float64("budget_usd", entry.BudgetUSD),
+-			)
+-		}
 -		if setting, known := ceilingSettingByBudgetReason[entry.Reason]; known {
 -			attrs = append(attrs, slog.String("ceiling_setting", setting))
 -		}
@@ -584,7 +675,9 @@ index 3986729..3200870 100644
 +		announceBudgetHold(ctx, o.state, id, entry, o.metrics, logging.WithIssue(o.logger, id, entry.Identifier), now)
  	}
  
-@@ -1596,27 +1604,15 @@ func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.Se
+ 	noticeIDs := make([]string, 0, len(fresh))
+@@ -2383,29 +2392,17 @@ func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.Se
+ 		if _, folded := foldedForward[id]; folded {
  			continue
  		}
 -		if o.state.BudgetHoldNoticed[id] == fresh[id].Reason {
@@ -618,7 +711,9 @@ index 3986729..3200870 100644
 +		if _, held := fresh[id]; !held && !pending {
  			delete(o.state.BudgetAnnounced, id)
  			if budgetEvidenceComplete {
-@@ -1627,4 +1623,21 @@ func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.Se
+ 				releaseBudgetHoldNotice(ctx, o.state, o.store, id, o.logger)
+@@ -2414,6 +2411,23 @@ func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.Se
+ 	}
  
  	o.state.BudgetExhausted = fresh
 +	return usageByIssue
@@ -640,51 +735,73 @@ index 3986729..3200870 100644
 +	return ResolveRule(issue, cfg.Dispatch, hop, cfg.Agent.Kind, ""), true
  }
  
+ // describeBudgetHolds gives each record in fresh the context of the dispatch
 diff --git a/internal/orchestrator/retry.go b/internal/orchestrator/retry.go
-index dbf981e..40d4b66 100644
+index 58973719..39f277fc 100644
 --- a/internal/orchestrator/retry.go
 +++ b/internal/orchestrator/retry.go
-@@ -283,21 +283,11 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+@@ -379,11 +379,24 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ 	// announcement memory when it already knows this issue under the same
  	// reason, so a hold surviving a gap in candidacy keeps its onset time.
  	blocked := false
--	blockBudget := func(reason string, usedSessions int, usedTokens *int64, unmeasuredSessions *int, stoppedInFlight *int) {
-+	blockBudget := func(entry *BudgetExhaustedEntry) {
- 		at := time.Now().UTC()
+-	blockBudget := func(reason string, usedSessions int, usage *storage.IssueTokenUsage) {
+-		at := time.Now().UTC()
 -		if told, wasTold := state.BudgetAnnounced[issueID]; wasTold && told.Reason == reason {
+-			at = told.At
++	holdForBudget := func(entry *BudgetExhaustedEntry) {
++		entry.ExhaustedAt = time.Now().UTC()
 +		if told, wasTold := state.BudgetAnnounced[issueID]; wasTold && told.Reason == entry.Reason {
- 			at = told.At
++			entry.ExhaustedAt = told.At
  		}
--		state.BudgetExhausted[issueID] = &BudgetExhaustedEntry{
--			Identifier:         popped.Identifier,
--			DisplayID:          popped.DisplayID,
--			Reason:             reason,
--			UsedSessions:       usedSessions,
--			BudgetSessions:     params.MaxSessions,
--			UsedTokens:         usedTokens,
--			BudgetTokens:       int64(params.MaxTokens),
--			UnmeasuredSessions: unmeasuredSessions,
--			StoppedInFlight:    stoppedInFlight,
--			ExhaustedAt:        at,
--		}
-+		entry.ExhaustedAt = at
 +		state.BudgetExhausted[issueID] = entry
- 		delete(state.Claimed, issueID)
- 		if !blocked {
-@@ -325,5 +315,8 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
- 				slog.Int("max_sessions", params.MaxSessions),
- 			)
--			blockBudget(budgetReasonSession, count, nil, nil, nil)
-+			blockBudget(&BudgetExhaustedEntry{
-+				Identifier: popped.Identifier, DisplayID: popped.DisplayID, Reason: budgetReasonSession,
-+				UsedSessions: count, BudgetSessions: params.MaxSessions, BudgetTokens: int64(params.MaxTokens),
-+			})
++		delete(state.Claimed, issueID)
++		recordBudgetPass(ctx, params.Store, issueID, entry, log)
++		if !blocked {
++			if err := params.Store.DeleteRetryEntry(ctx, issueID); err != nil {
++				log.Error("failed to delete retry entry after budget exhaustion",
++					slog.Any("error", err),
++				)
++			}
++		}
++		blocked = true
++	}
++	blockBudget := func(reason string, usedSessions int, usage *storage.IssueTokenUsage) {
+ 		entry := &BudgetExhaustedEntry{
+ 			Identifier:      popped.Identifier,
+ 			DisplayID:       popped.DisplayID,
+@@ -393,7 +406,6 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ 			BudgetSessions:  params.MaxSessions,
+ 			BudgetTokens:    int64(params.MaxTokens),
+ 			BudgetUSD:       params.MaxCostUSD,
+-			ExhaustedAt:     at,
+ 			RuleName:        popped.RuleName,
+ 			StageLineage:    popped.StageLineage,
+ 			AgentKind:       popped.AgentKind,
+@@ -402,17 +414,7 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ 		if usage != nil {
+ 			entry.setTokenUsage(*usage)
  		}
+-		state.BudgetExhausted[issueID] = entry
+-		delete(state.Claimed, issueID)
+-		recordBudgetPass(ctx, params.Store, issueID, entry, log)
+-		if !blocked {
+-			if err := params.Store.DeleteRetryEntry(ctx, issueID); err != nil {
+-				log.Error("failed to delete retry entry after budget exhaustion",
+-					slog.Any("error", err),
+-				)
+-			}
+-		}
+-		blocked = true
++		holdForBudget(entry)
  	}
-@@ -333,7 +326,13 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
- 	// both axes reports the token budget; a query error fails open on the
- 	// token axis only, leaving any session block above intact.
-+	var completedUsage persistence.IssueTokenUsage
- 	if params.MaxTokens > 0 {
+ 
+ 	// Held retries keep their attempt, error, and persisted row so the hold
+@@ -467,9 +469,15 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ 	// gate, token before money, so an issue exhausted on several axes reports
+ 	// the money budget, then the token budget; a query error fails open on
+ 	// both axes, leaving any session block above intact.
++	var completedUsage storage.IssueTokenUsage
+ 	if params.MaxTokens > 0 || params.MaxCostUSD > 0 {
  		usage, usageErr := params.Store.TokenUsageByIssue(ctx, issueID)
  		if usageErr != nil {
 +			if prior := state.BudgetExhausted[issueID]; !blocked && prior != nil && prior.Reason == budgetReasonReserve {
@@ -692,22 +809,19 @@ index dbf981e..40d4b66 100644
 +				reschedule(popped.Attempt, computeBackoffDelay(popped.Attempt, params.MaxRetryBackoffMS), popped.Error)
 +				return
 +			}
- 			log.Warn("token budget check failed, proceeding with dispatch",
- 				slog.Any("error", usageErr),
-@@ -347,6 +346,11 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
- 				slog.Int("budget_sessions", params.MaxSessions),
- 			)
--			blockBudget(budgetReasonToken, usage.Sessions, &usage.TotalTokens, &usage.UnmeasuredSessions, &usage.StoppedInFlight)
-+			blockBudget(&BudgetExhaustedEntry{
-+				Identifier: popped.Identifier, DisplayID: popped.DisplayID, Reason: budgetReasonToken,
-+				UsedSessions: usage.Sessions, BudgetSessions: params.MaxSessions, BudgetTokens: int64(params.MaxTokens),
-+				UsedTokens: &usage.TotalTokens, UnmeasuredSessions: &usage.UnmeasuredSessions, StoppedInFlight: &usage.StoppedInFlight,
-+			})
+ 			if params.MaxTokens > 0 {
+ 				log.Warn("token budget check failed, proceeding with dispatch",
+ 					slog.Any("error", usageErr),
+@@ -481,6 +489,7 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ 				)
+ 			}
  		} else {
 +			completedUsage = usage
- 			if blocked {
- 				// Session gate already blocked; enrich the entry with both
-@@ -362,4 +366,9 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ 			if params.MaxTokens > 0 {
+ 				if usage.UncachedTokens >= int64(params.MaxTokens) {
+ 					log.Warn("token budget exhausted, blocking re-dispatch",
+@@ -526,6 +535,11 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ 		}
  	}
  
 +	postRetryBudgetHold := func(held *BudgetExhaustedEntry) {
@@ -717,7 +831,9 @@ index dbf981e..40d4b66 100644
 +	}
  	if blocked {
  		held := state.BudgetExhausted[issueID]
-@@ -369,19 +378,5 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ 		told, wasTold := state.BudgetAnnounced[issueID]
+@@ -533,21 +547,7 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ 			state.BudgetAnnounced[issueID] = BudgetAnnouncement{Reason: held.Reason, At: held.ExhaustedAt}
  			metrics.IncBudgetExhaustions(held.Reason)
  		}
 -
@@ -738,7 +854,9 @@ index dbf981e..40d4b66 100644
 +		postRetryBudgetHold(held)
  		return
  	}
-@@ -602,18 +597,29 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ 
+@@ -772,20 +772,32 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ 	// the label and holds setup (exit 75); the frozen rule would start the very
  	// session the hold avoided. Release the claim: the next poll routes by
  	// labels. Other retries keep their frozen selection.
 -	if isActive && !isKnownReaction && (popped.Error == workspace.ErrSetupDeferred.Error() || popped.Error == agentcore.ErrCredentialProbeTimeout.Error()) {
@@ -775,13 +893,16 @@ index dbf981e..40d4b66 100644
 +
 +	agentBudget := config.AgentConfig{MaxTokens: params.MaxTokens, MaxSessions: params.MaxSessions}
 +	if held := tokenReserveHold(issue, selection, agentBudget, completedUsage); held != nil {
-+		blockBudget(held)
++		held.IssueIdentity, held.StageLineage, held.ConfiguredModel = popped.IssueIdentity, popped.StageLineage, popped.ConfiguredModel
++		holdForBudget(held)
 +		announceBudgetHold(ctx, state, issueID, held, metrics, log, held.ExhaustedAt)
 +		postRetryBudgetHold(held)
 +		return
  	}
  
-@@ -662,31 +668,18 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ 	if !HasAvailableSlots(state, issue.State) {
+@@ -847,32 +859,19 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ 		panic("HandleRetryTimer: nil ResolveAttemptSettings")
  	}
  
 -	// Legacy retry rows persisted before dispatch rule routing carry an
@@ -808,9 +929,7 @@ index dbf981e..40d4b66 100644
 -				slog.String("dispatch_rule_name", selection.RuleName),
 -			)
 -		}
--		if selection.AgentKind != frozen.AgentKind || selection.TemplateID != frozen.TemplateID {
--			resumeSessionID = ""
--		}
+-		resumeSessionID = resumeSessionFor(resumeSessionID, frozen, selection)
 -		agentKind, templateID, ruleName = selection.AgentKind, selection.TemplateID, selection.RuleName
 +	if agentKind != frozen.AgentKind || templateID != frozen.TemplateID || ruleName != frozen.RuleName {
 +		log.Info("retry dispatching on the selection the configuration in force gives it",
@@ -821,12 +940,13 @@ index dbf981e..40d4b66 100644
 +			slog.String("dispatch_template_id", templateID),
 +			slog.String("dispatch_rule_name", ruleName),
 +		)
-+	}
-+	if agentKind != frozen.AgentKind || templateID != frozen.TemplateID {
-+		resumeSessionID = ""
  	}
++	resumeSessionID = resumeSessionFor(resumeSessionID, frozen, selection)
  
-@@ -804,4 +797,13 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ 	if popped.dueBeforeRequestMS == 0 {
+ 		configuredModel := popped.ConfiguredModel
+@@ -1036,6 +1035,15 @@ func markWaitsForCapacity(state *State, issueID, issueState string) {
+ 	}
  }
  
 +func retryStageRemoved(dispatch config.DispatchConfig, retry *RetryEntry, issue domain.Issue) bool {
@@ -840,24 +960,30 @@ index dbf981e..40d4b66 100644
 +
  // isStaleRetryTimer reports whether the entry belongs to a newer
  // ScheduleRetry than the timer that just fired. The monotonic-clock check
+ // via time.Since is immune to wall-clock adjustments. A zero scheduledAt
 diff --git a/internal/orchestrator/route.go b/internal/orchestrator/route.go
-index ccfe298..985146d 100644
+index 49d2ac2a..0e0718fd 100644
 --- a/internal/orchestrator/route.go
 +++ b/internal/orchestrator/route.go
-@@ -2,4 +2,5 @@
+@@ -1,6 +1,7 @@
+ package orchestrator
  
  import (
 +	"cmp"
  	"log/slog"
  	"path"
-@@ -69,4 +70,6 @@ type DispatchResolution struct {
+ 	"slices"
+@@ -68,6 +69,8 @@ type DispatchResolution struct {
+ 
  	// MatchedAt records which resolution layer produced this result.
  	MatchedAt ResolutionLayer
 +
 +	TokenReserve int
  }
  
-@@ -130,8 +133,9 @@ func ResolveRule(issue domain.Issue, dispatch config.DispatchConfig, hop HopRout
+ // HopRoute names the rule and stage label of an issue's latest automatic
+@@ -138,10 +141,11 @@ func defaultSelection(dispatch config.DispatchConfig, defaultAgentKind, defaultT
+ 
  func ruleResolution(rule config.DispatchRule, dispatch config.DispatchConfig, defaultAgentKind, defaultTemplateID string) DispatchResolution {
  	return DispatchResolution{
 -		AgentKind:  coalesce(rule.Selection.AgentKind, dispatch.Default.AgentKind, defaultAgentKind),
@@ -871,7 +997,9 @@ index ccfe298..985146d 100644
 +		TokenReserve: rule.TokenReserve,
  	}
  }
-@@ -214,4 +218,10 @@ func warnSeveralStageLabels(log *slog.Logger, issue domain.Issue, dispatch confi
+ 
+@@ -222,6 +226,12 @@ func warnSeveralStageLabels(log *slog.Logger, issue domain.Issue, dispatch confi
+ 		slog.String("rule_name", ruleName))
  }
  
 +func frozenRetrySelection(retry *RetryEntry, defaultAgentKind string) DispatchResolution {
@@ -882,7 +1010,9 @@ index ccfe298..985146d 100644
 +
  // retrySelection selects the agent kind, template ID, and rule name a
  // waiting retry dispatches on under cfg, the configuration in force.
-@@ -233,5 +243,12 @@ func retrySelection(cfg config.ServiceConfig, templateHeld func(id string) bool,
+ // frozen is the selection the retry entry carries. The frozen selection
+@@ -241,7 +251,14 @@ func retrySelection(cfg config.ServiceConfig, templateHeld func(id string) bool,
+ 
  	reachable := slices.ContainsFunc(orderedUniqueAgentKinds(cfg), func(ref agentKindRef) bool { return ref.Kind == target })
  	if reachable && templateHeld(frozen.TemplateID) {
 -		return DispatchResolution{AgentKind: target, TemplateID: frozen.TemplateID, RuleName: frozen.RuleName, MatchedAt: frozen.MatchedAt}, false
@@ -896,56 +1026,47 @@ index ccfe298..985146d 100644
 +		return frozen, false
  	}
  	return ResolveRule(issue, cfg.Dispatch, hop, cfg.Agent.Kind, ""), true
+ }
 diff --git a/internal/orchestrator/state.go b/internal/orchestrator/state.go
-index 74e7c54..3f5158b 100644
+index 05591731..9ec43790 100644
 --- a/internal/orchestrator/state.go
 +++ b/internal/orchestrator/state.go
-@@ -52,4 +52,5 @@
+@@ -58,6 +58,7 @@
  const (
- 	budgetReasonToken   = "token_budget"
-+	budgetReasonReserve = "token_reserve"
- 	budgetReasonSession = "session_budget"
+ 	budgetReasonMoney   = domain.BudgetHoldReasonMoney
+ 	budgetReasonToken   = domain.BudgetHoldReasonToken
++	budgetReasonReserve = domain.BudgetHoldReasonReserve // mac23
+ 	budgetReasonSession = domain.BudgetHoldReasonSession
  )
-@@ -733,5 +734,5 @@ type BudgetExhaustedEntry struct {
+ 
+@@ -1034,7 +1035,7 @@ type BudgetExhaustedEntry struct {
  	Identifier         string // human-readable ticket key; empty when the candidate carried none
  	DisplayID          string // qualified form of Identifier; empty when Identifier is display-ready
--	Reason             string // budgetReasonSession or budgetReasonToken
-+	Reason             string // budgetReasonSession, budgetReasonToken, or budgetReasonReserve
- 	UsedSessions       int    // completed sessions counted from run history
- 	BudgetSessions     int    // configured agent.max_sessions; 0 means unlimited
-@@ -740,4 +741,6 @@ type BudgetExhaustedEntry struct {
- 	UnmeasuredSessions *int   // nil exactly when UsedTokens is nil; else runs whose spend is unknown
- 	StoppedInFlight    *int   // nil exactly when UsedTokens is nil; else sessions the token ceiling stopped mid-run
-+	ReserveTokens      int
-+	RuleName           string
+ 	IssueIdentity      IssueIdentity
+-	Reason             string   // budgetReasonSession, budgetReasonToken, or budgetReasonMoney
++	Reason             string   // budgetReasonSession, budgetReasonToken, budgetReasonReserve, or budgetReasonMoney
+ 	UsedSessions       int      // completed sessions counted from run history
+ 	BudgetSessions     int      // configured agent.max_sessions; 0 means unlimited
+ 	UsedTokens         *int64   // uncached tokens; nil when no ceiling read this issue's usage
+@@ -1045,6 +1046,7 @@ type BudgetExhaustedEntry struct {
+ 	UsedUSD            *float64 // estimated cost in USD; nil when the money axis did not read this issue
+ 	UsedUSDComplete    *bool    // nil exactly when UsedUSD is nil
+ 	BudgetUSD          float64  // configured agent.max_cost_usd; 0 means unlimited
++	ReserveTokens      int      // the selected rule's token_reserve; set only under budgetReasonReserve
  	ExhaustedAt        time.Time
- }
-diff --git a/internal/server/dashboard.go b/internal/server/dashboard.go
-index 069d1ad..494ab98 100644
---- a/internal/server/dashboard.go
-+++ b/internal/server/dashboard.go
-@@ -283,4 +283,5 @@ type dashboardBudgetEntry struct {
- 	"session_budget": "Session budget",
- 	"token_budget":   "Token budget",
-+	"token_reserve":  "Token reserve",
- }
  
-@@ -583,5 +584,5 @@ func buildDashboardData(
- 		var used string
- 		switch e.Reason {
--		case "token_budget":
-+		case "token_budget", "token_reserve":
- 			var usedTokens int64
- 			if e.UsedTokens != nil {
+ 	// RuleName, StageLineage, AgentKind, and ConfiguredModel describe the
 diff --git a/internal/workflow/manager.go b/internal/workflow/manager.go
-index b33d5a7..ead3cb4 100644
+index 0e30acb5..bbd4c860 100644
 --- a/internal/workflow/manager.go
 +++ b/internal/workflow/manager.go
-@@ -387,4 +387,7 @@ func (m *Manager) loadPipeline() (config.ServiceConfig, *prompt.Template, map[st
- 		return config.ServiceConfig{}, nil, nil, err
+@@ -558,6 +558,9 @@ func (m *Manager) loadPipeline(wf Workflow) (config.ServiceConfig, *prompt.Templ
+ 	if err != nil {
+ 		return config.ServiceConfig{}, nil, nil, nil, err
  	}
 +	if err := dispatchCfg.ValidateTokenReserves(cfg.Agent.MaxTokens); err != nil {
-+		return config.ServiceConfig{}, nil, nil, err
++		return config.ServiceConfig{}, nil, nil, nil, err
 +	}
  	cfg.SetDispatch(dispatchCfg)
  	if err := config.ValidateNextRequiresHandoff(dispatchCfg, cfg.Tracker.HandoffState); err != nil {
+ 		return config.ServiceConfig{}, nil, nil, nil, err

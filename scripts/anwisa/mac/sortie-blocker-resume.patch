@@ -1,9 +1,9 @@
 diff --git a/internal/orchestrator/blocker_resume_test.go b/internal/orchestrator/blocker_resume_test.go
 new file mode 100644
-index 0000000..dc97570
+index 00000000..0f9708b6
 --- /dev/null
 +++ b/internal/orchestrator/blocker_resume_test.go
-@@ -0,0 +1,245 @@
+@@ -0,0 +1,249 @@
 +package orchestrator
 +
 +import (
@@ -21,9 +21,10 @@ index 0000000..dc97570
 +	"github.com/sortie-ai/sortie/internal/blockers"
 +	"github.com/sortie-ai/sortie/internal/config"
 +	"github.com/sortie-ai/sortie/internal/domain"
-+	"github.com/sortie-ai/sortie/internal/persistence"
 +	"github.com/sortie-ai/sortie/internal/registry"
 +	githubscm "github.com/sortie-ai/sortie/internal/scm/github"
++	"github.com/sortie-ai/sortie/internal/storage"
++	"github.com/sortie-ai/sortie/internal/storage/sqlite"
 +	"github.com/sortie-ai/sortie/internal/workflow"
 +)
 +
@@ -124,6 +125,9 @@ index 0000000..dc97570
 +						json.NewDecoder(r.Body).Decode(&row)
 +						comments = append(comments, row)
 +						writes++
++						w.WriteHeader(http.StatusCreated)
++						encode(map[string]any{"id": len(comments), "body": row["body"]})
++						return
 +					}
 +					encode(comments)
 +				case r.URL.Path == base+"/labels" && r.Method == "POST":
@@ -171,7 +175,7 @@ index 0000000..dc97570
 +			if err != nil {
 +				t.Fatal(err)
 +			}
-+			store, err := persistence.Open(ctx, ":memory:")
++			store, err := sqlite.Open(ctx, ":memory:")
 +			if err != nil {
 +				t.Fatal(err)
 +			}
@@ -183,7 +187,7 @@ index 0000000..dc97570
 +			if scenario == "absence" {
 +				reason = parkReasonHandoffAbsence
 +			}
-+			if err := store.UpsertParkedIssue(ctx, persistence.ParkedIssue{IssueID: "7", Identifier: "7", Reason: reason, Label: stuck, ParkedAt: "2026-11-03T00:00:00Z"}); err != nil {
++			if err := store.UpsertParkedIssue(ctx, storage.ParkedIssue{IssueID: "7", Identifier: "7", Reason: reason, Label: stuck, ParkedAt: "2026-11-03T00:00:00Z"}); err != nil {
 +				t.Fatal(err)
 +			}
 +			state := NewState(60000, 1, 0, nil, AgentTotals{})
@@ -250,10 +254,10 @@ index 0000000..dc97570
 +	}
 +}
 diff --git a/internal/orchestrator/orchestrator.go b/internal/orchestrator/orchestrator.go
-index 4be8d95..8ce469c 100644
+index 916ec1b6..b8e2073e 100644
 --- a/internal/orchestrator/orchestrator.go
 +++ b/internal/orchestrator/orchestrator.go
-@@ -813,6 +813,8 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
+@@ -1217,6 +1217,8 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
  		return
  	}
  
@@ -263,11 +267,11 @@ index 4be8d95..8ce469c 100644
  	if err != nil {
  		pollResult = outcomeError
 diff --git a/internal/orchestrator/park.go b/internal/orchestrator/park.go
-index 0127c9f..ae84a04 100644
+index 4013bbd1..dbaec3ee 100644
 --- a/internal/orchestrator/park.go
 +++ b/internal/orchestrator/park.go
-@@ -257,3 +257,33 @@ func parkedIssueRow(issueID string, entry *ParkedEntry) persistence.ParkedIssue
- 		ParkedAt:     entry.ParkedAt.Format(time.RFC3339),
+@@ -535,3 +535,33 @@ func parkedIssueRow(issueID string, entry *ParkedEntry) storage.ParkedIssue {
+ 		ReleaseGesture: entry.ReleaseGesture,
  	}
  }
 +
@@ -302,7 +306,7 @@ index 0127c9f..ae84a04 100644
 +}
 diff --git a/internal/scm/github/blocker_resume.go b/internal/scm/github/blocker_resume.go
 new file mode 100644
-index 0000000..f149943
+index 00000000..c00a11c4
 --- /dev/null
 +++ b/internal/scm/github/blocker_resume.go
 @@ -0,0 +1,96 @@
@@ -386,7 +390,7 @@ index 0000000..f149943
 +		posted = posted || strings.Contains(comment.Body, marker)
 +	}
 +	if !posted {
-+		if err := a.CommentIssue(ctx, id, "Resuming automatically: native blocker(s) closed: "+strings.Join(closed, ", ")+".\n\n"+marker); err != nil {
++		if _, err := a.CommentIssue(ctx, id, "Resuming automatically: native blocker(s) closed: "+strings.Join(closed, ", ")+".\n\n"+marker); err != nil {
 +			return false, err
 +		}
 +	}

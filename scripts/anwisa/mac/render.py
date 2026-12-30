@@ -41,6 +41,12 @@ RESERVED = (PROFILE_MANIFEST, 'render-inputs.json', 'app.json', 'reviewer-app.js
 # Paths onboard.ps1 adds to the install after the render: the target and anwisa clones, and the binary.
 ONBOARDED_DIRECTORIES = ('repo', 'anwisa')
 ONBOARDED_FILES = ('bin/sortie',)
+# agents.json names each agent; Sortie runs it under this adapter kind.
+AGENT_KINDS = {'codex': 'codex', 'claude-code': 'claude-code', 'antigravity': 'agent-client-protocol'}
+# Sortie launches agent.command only for the default kind; a kind a rule selects starts its own default
+# command, and agent-client-protocol has none. So an install with Antigravity makes that kind the default.
+ANTIGRAVITY_AGENT = ('  kind: agent-client-protocol\n'
+                     '  command: ["agy", "acp", "--dangerously-skip-permissions"]\n')
 PROCESS_STOP_RULE = ('Process stop rule. Never use `pkill`, `killall`, or pattern-based `kill` or '
                      '`Stop-Process`, including PIDs from `pgrep` or `Get-Process`. To stop your own hung '
                      'test run, signal only a process you started by the PID you recorded at launch '
@@ -90,9 +96,12 @@ def render_text(text, values, sections=None, hooks=None):
 def agent_settings(settings, rule, mcp_config=None):
     selection = settings['rules'][rule]
     kind = selection['agent']
-    if kind not in ('codex', 'claude-code'):
+    if kind not in AGENT_KINDS:
         raise ValueError('unsupported agent for ' + rule)
-    config = {'model': selection.get('model', settings['models'][kind]),
+    if 'model' not in selection and kind not in settings['models']:
+        # A receipt written before the template knew this agent.
+        raise ValueError('agents.models has no ' + kind + ' model for ' + rule)
+    config = {'model': selection.get('model', settings['models'].get(kind)),
               'effort': selection.get('effort', settings['effort'])}
     if not all(isinstance(value, str) and value for value in config.values()):
         raise ValueError('model and effort must be nonempty strings')
@@ -102,7 +111,31 @@ def agent_settings(settings, rule, mcp_config=None):
             config['mcp_config'] = mcp_config
         if settings.get('fallback_model'):
             config['fallback_model'] = settings['fallback_model']
+    if kind == 'antigravity':
+        # agy already runs unattended; this answers a request it still sends.
+        config['permissions'] = 'approve-all'
+        if mcp_config:
+            config['mcp_config'] = mcp_config
+    kind = AGENT_KINDS[kind]
     return '      agent: ' + kind + '\n      ' + kind + ': ' + json.dumps(config)
+
+
+def with_antigravity(workflow, settings):
+    """Make Antigravity the workflow's default kind, in place of Codex, when an enabled rule selects it."""
+    agents = {selection['agent'] for rule, selection in settings['rules'].items()
+              if rule != 'audit' or settings['audit_enabled']}
+    if 'antigravity' not in agents:
+        return workflow
+    if 'codex' in agents:
+        # Codex would start without agent.command, which turns its desktop-control plugins off.
+        raise ValueError('antigravity and codex cannot serve one install: Sortie launches only one agent.command')
+    head, start, rest = workflow.partition('\nagent:\n')
+    _, limits, rest = rest.partition('  max_concurrent_agents: ')
+    rest, codex, after = rest.partition('\ncodex:\n')
+    _, end, after = after.partition('\n\n')
+    if not all((start, limits, codex, end)):
+        raise ValueError('WORKFLOW.md has no Codex command and settings to replace')
+    return head + start + ANTIGRAVITY_AGENT + limits + rest + '\n' + after
 
 
 def absolute_path(value, option):
@@ -574,7 +607,7 @@ def render(output, repo, directory, name, slots, agents_file=None, anwisa_pin=No
     values['@PROCESS_STOP_RULE@'] = PROCESS_STOP_RULE
     values.update({'@' + rule.upper() + '_SETTINGS@': text for rule, text in selections.items()})
     values['@AUDIT_RULE@'] = ('    - name: audit\n      match:\n        labels: ["anwisa:audit"]\n'
-                            '      token_reserve: 10000000\n      template: ./prompts/audit.md\n' + selections['audit'] + '\n'
+                            '      token_reserve: 200000\n      template: ./prompts/audit.md\n' + selections['audit'] + '\n'
                             if settings['audit_enabled'] else '')
     focus = [source for profile in host_profiles for _, source in profile['hooks'].get('focus_patterns', [])]
     # JSON escapes keep the value one raw Python string literal in focus-guard.py.
@@ -606,6 +639,8 @@ def render(output, repo, directory, name, slots, agents_file=None, anwisa_pin=No
         text = render_text(source.read_text(encoding='utf-8'), values, hooks=hooks)
         if relative == Path('WORKFLOW.md') and merge == 'owner':
             text = without_auto_merge(text)
+        if relative == Path('WORKFLOW.md'):
+            text = with_antigravity(text, settings)
         if relative == Path('focus-guard.py'):
             text = checked_focus_guard(text)
             text = checked_focus_guard_runtime(text, render_text(

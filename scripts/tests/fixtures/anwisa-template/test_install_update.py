@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import shutil
 import shlex
 import signal
@@ -315,7 +316,7 @@ class InstallUpdateFixture(unittest.TestCase):
         return subprocess.run(['/bin/sh', '-c', self.admit_line()], capture_output=True, text=True,
                               env=dict(self.env, SORTIE_ISSUE_IDENTIFIER=issue)).returncode
 
-    def update(self, **extra):
+    def update(self, largest_file=None, **extra):
         """The operator's explicit install run (README, Install update).
 
         An install of an older release has no such command: its watchdog line installs.
@@ -326,8 +327,9 @@ class InstallUpdateFixture(unittest.TestCase):
         else:
             self.assertIn(CHECK, watchdog)
             command = ['--install']
+        limit = largest_file and (lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (largest_file, largest_file)))
         proc = subprocess.run(['python3', '-B', str(self.install / 'install-update.py'), *command],
-                              env=dict(self.env, **extra), capture_output=True, text=True, timeout=300)
+                              env=dict(self.env, **extra), capture_output=True, text=True, timeout=300, preexec_fn=limit)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(proc.stderr, '', 'updater must not relay captured build output')
         status = (self.install / '.watchdog/install-update/status').read_text()
@@ -731,6 +733,16 @@ class InstallUpdate(InstallUpdateFixture):
         code = SORTIE.replace('@BUILD@', version if mode != 'wrong' else '0.0.0-wrong').replace('@REFUSED@', REFUSED)
         if mode == 'unhealthy':
             code = code.replace('workflow = Path(sys.argv[-1])', 'sys.exit(1)\nworkflow = Path(sys.argv[-1])')
+        if mode in ('migrates', 'writes'):
+            # A new release that touches the database at its first start and then fails.
+            change = ('insert into schema_migrations values (46)' if mode == 'migrates' else
+                      "insert or replace into session_metadata values ('7', 'new', '', 'now')")
+            code = code.replace('workflow = Path(sys.argv[-1])', '''import sqlite3
+con = sqlite3.connect(Path(sys.argv[-1]).with_name('sortie.db'))
+con.execute(%r)
+con.commit()
+os._exit(1)  # A crash: in WAL mode the change stays in sortie.db-wal.
+workflow = Path(sys.argv[-1])''' % change)
         counter = self.base / 'build-count'
         ci = self.source / 'scripts/anwisa/ci.py'
         ci.parent.mkdir(parents=True, exist_ok=True)
@@ -870,6 +882,77 @@ print('::endgroup::', flush=True)
         self.assertEqual(self.drift(), NO_DRIFT)
         self.assertEqual(len(self.pids()), 1)
         self.assertIn(target[:7] + ' was rolled back', self.update())
+
+    def test_rollback_undoes_a_database_migration_only(self):
+        database = self.install / 'sortie.db'
+
+        def read(path, query):
+            con = sqlite3.connect(path)
+            try:
+                return con.execute(query).fetchone()[0]
+            finally:
+                con.close()
+        with sqlite3.connect(database) as con:
+            con.execute('pragma journal_mode=wal')
+            con.execute('create table schema_migrations (version integer)')
+            con.execute('insert into schema_migrations values (24)')
+        for number, mode, kept in ((98, 'writes', 1), (99, 'migrates', 0)):
+            with self.subTest(mode=mode):
+                with sqlite3.connect(database) as con:
+                    con.execute('delete from session_metadata')
+                target, _ = self.binary_target(mode, version=f'9.9.{number}-mac99')
+                self.assertIn('rolled back: Sortie not running after restart', self.update())
+                # The previous binary refuses a newer schema; without a migration the newest rows stay.
+                self.assertEqual(read(database, 'select max(version) from schema_migrations'), 24)
+                self.assertEqual(read(database, 'select count(*) from session_metadata'), kept)
+                backup, = self.install.glob('backup-*-' + target[:7])
+                self.assertEqual(read(backup / 'sortie.db', 'select max(version) from schema_migrations'), 24)
+                self.assertEqual(len(self.pids()), 1)
+
+    def test_failed_database_restore_leaves_the_live_one_whole(self):
+        database = self.install / 'sortie.db'
+        with sqlite3.connect(database) as con:
+            con.execute('pragma journal_mode=wal')
+            con.execute('create table schema_migrations (version integer)')
+            con.execute('insert into schema_migrations values (24)')
+        con.close()
+        # The copy back cannot be written: its temporary name leads nowhere.
+        (self.install / '.sortie.db.install-update').symlink_to(self.base / 'missing/sortie.db')
+        target, _ = self.binary_target('migrates')
+        status = self.update()
+        backup, = self.install.glob('backup-*-' + target[:7])
+        self.assertIn('rolled back: Sortie not running after restart', status)
+        self.assertIn('; sortie.db NOT restored (FileNotFoundError), copy it from ' + backup.name, status)
+        # The migration is still in the write-ahead log, so the live file has lost nothing.
+        for path, version in ((database, 46), (backup / 'sortie.db', 24)):
+            con = sqlite3.connect(path)
+            try:
+                self.assertEqual(con.execute('select max(version) from schema_migrations').fetchone()[0], version)
+            finally:
+                con.close()
+        self.assertNotEqual(self.head(), target)
+
+    def test_failed_database_copy_leaves_the_live_one(self):
+        database = self.install / 'sortie.db'
+        with sqlite3.connect(database) as con:
+            con.execute('create table schema_migrations (version integer)')
+            con.execute('insert into schema_migrations values (24)')
+            con.execute('create table history (row blob)')
+            con.execute('insert into history values (zeroblob(4000000))')
+        before = self.snapshot()
+        target, _ = self.binary_target()
+        # The copy breaks off half-way, as on a full disk; every other file fits.
+        self.assertIn('rolled back: install step failed (OperationalError)', self.update(largest_file=2_000_000))
+        con = sqlite3.connect(database)
+        try:
+            self.assertEqual(con.execute('select max(version) from schema_migrations').fetchone()[0], 24)
+            self.assertEqual(con.execute('select length(row) from history').fetchone()[0], 4_000_000)
+        finally:
+            con.close()
+        backup, = self.install.glob('backup-*-' + target[:7])
+        self.assertEqual([p.name for p in backup.iterdir() if 'database' in p.name or 'sortie.db' in p.name], [])
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(len(self.pids()), 1)
 
     def test_patch_build_cached_while_busy_then_installed(self):
         before = self.snapshot()

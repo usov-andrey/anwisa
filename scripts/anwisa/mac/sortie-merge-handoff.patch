@@ -1,9 +1,9 @@
 diff --git a/internal/orchestrator/auto_merge_handoff_test.go b/internal/orchestrator/auto_merge_handoff_test.go
 new file mode 100644
-index 0000000..45d03c2
+index 00000000..0d1f0f22
 --- /dev/null
 +++ b/internal/orchestrator/auto_merge_handoff_test.go
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,78 @@
 +package orchestrator
 +
 +import (
@@ -79,18 +79,20 @@ index 0000000..45d03c2
 +
 +type handoffMergeTracker struct{ mockReconcileTracker }
 +
-+func (*handoffMergeTracker) CommentIssue(context.Context, string, string) error { return nil }
++func (*handoffMergeTracker) CommentIssue(context.Context, string, string) (string, error) {
++	return "", nil
++}
 diff --git a/internal/orchestrator/auto_merge_reconcile.go b/internal/orchestrator/auto_merge_reconcile.go
-index f1eaa7a..bb36f1d 100644
+index cab74460..9a364aa7 100644
 --- a/internal/orchestrator/auto_merge_reconcile.go
 +++ b/internal/orchestrator/auto_merge_reconcile.go
-@@ -217,6 +217,16 @@ func reconcileAutoMerge(state *State, params ReconcileParams, log *slog.Logger,
+@@ -262,6 +262,16 @@ func reconcileAutoMerge(state *State, params ReconcileParams, log *slog.Logger,
  			continue
  		}
  
 +		if held, reason := autoMergeHandoffHold(ctx, state, params, pending.IssueID); held {
 +			pending.PendingRetryAt = now.Add(pollInterval)
-+			state.PendingReactions[key] = pending
++			requeueReaction(state, key, pending, waitPollInterval)
 +			entryLog.Info("auto_merge deferred: issue is not handed off",
 +				slog.String("reason", reason),
 +				slog.Int("pr_number", autoMergeData.PRNumber),
@@ -101,7 +103,7 @@ index f1eaa7a..bb36f1d 100644
  		fingerprint := buildAutoMergeFingerprint(mergeStatus.HeadSHA, reviewDecision)
  
  		if err := params.Store.UpsertReactionFingerprint(ctx, pending.IssueID, ReactionKindAutoMerge, fingerprint); err != nil {
-@@ -274,6 +284,37 @@ func reconcileAutoMerge(state *State, params ReconcileParams, log *slog.Logger,
+@@ -322,6 +332,37 @@ func reconcileAutoMerge(state *State, params ReconcileParams, log *slog.Logger,
  	}
  }
  
@@ -136,6 +138,6 @@ index f1eaa7a..bb36f1d 100644
 +	return true, "state is " + current
 +}
 +
- // applyAutoMergeBackoff applies exponential-backoff delay and rewrites
- // the pending entry to state.PendingReactions on a transient failure.
+ // applyAutoMergeBackoff applies exponential-backoff delay and requeues the
+ // pending entry with the backoff reason on a transient failure.
  // Returns the chosen delay so the caller can populate the structured

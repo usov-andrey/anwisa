@@ -30,6 +30,7 @@ OUTCOME = {
     "cancelled": "cancelled",
     "ci_failed": "red CI",
     "budget_stopped": "budget",
+    "usage_limited": "usage limit",
     "decided": "decided, Sortie closed the session",
 }
 
@@ -80,9 +81,12 @@ def partial(r):
 
 def status(r):
     """A decide session ends by closing its own decision issue; Sortie then stops the worker of a
-    terminal issue, and run_history records it as cancelled with port_exit. That is the normal end,
-    not a failure."""
-    if r["rule_name"] == "decide" and r["status"] == "cancelled" and "port_exit" in (r["error"] or ""):
+    terminal issue, and run_history records it as cancelled with the cause "issue reached terminal
+    state: <state>" (rows written before Sortie 1.33 hold a port_exit error instead). That is the
+    normal end, not a failure."""
+    error = r["error"] or ""
+    if r["rule_name"] == "decide" and r["status"] == "cancelled" and (
+            error.startswith("issue reached terminal state: ") or "port_exit" in error):
         return "decided"
     return r["status"]
 

@@ -100,6 +100,9 @@ class Transcripts(unittest.TestCase):
         encoded = ''.join(c if c.isascii() and c.isalnum() else '-' for c in str(self.workspace))
         if agent == 'codex':
             path = self.home / '.codex/sessions/2026/10/23/rollout-00000000-0000-4000-8000-000000000042.jsonl'
+        elif agent == 'agent-client-protocol':
+            path = (self.home / '.gemini/antigravity-cli/brain/00000000-0000-4000-8000-000000000042' /
+                    '.system_generated/logs/transcript.jsonl')
         else:
             path = self.home / '.claude/projects' / encoded / '00000000-0000-4000-8000-000000000042.jsonl'
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -107,8 +110,32 @@ class Transcripts(unittest.TestCase):
         return path
 
     def run_record(self, agent, role='implement'):
-        return dict(identifier='42', agent_adapter=agent, workspace=str(self.workspace), rule_name=role,
-                    started_at='2026-10-23T10:00:00Z', completed_at='2026-10-23T10:06:00Z')
+        run = dict(identifier='42', agent_adapter=agent, workspace=str(self.workspace), rule_name=role,
+                   started_at='2026-10-23T10:00:00Z', completed_at='2026-10-23T10:06:00Z')
+        if agent == 'agent-client-protocol':
+            run['session_id'] = '00000000-0000-4000-8000-000000000042'
+        return run
+
+    def test_antigravity_needs_the_session_id(self):
+        self.fixture('agent-client-protocol', 'active')
+        run = self.run_record('agent-client-protocol')
+        self.assertEqual(self.reader.for_run(run, self.home)[0]['tools'], 3)
+        for session in ('', '00000000-0000-4000-8000-000000000043', '../42'):
+            self.assertEqual(self.reader.for_run(dict(run, session_id=session), self.home), [], session)
+
+    def test_rows_migrated_from_before_session_ids_are_reported(self):
+        # Sortie 1.33 adds run_history.session_id to older rows as NULL.
+        today = datetime.now(timezone.utc).strftime('%Y-%m-%d')
+        for agent, found in (('codex', 'sessions=1 tools=3 finished=1'), ('claude-code', 'sessions=1 tools=3 finished=1'),
+                             ('agent-client-protocol', 'unknown')):
+            with self.subTest(agent=agent):
+                path = self.fixture(agent, 'active')
+                path.write_text(path.read_text().replace('2026-10-23', today))
+                self.database(dict(self.run_record(agent), session_id=None, started_at=today + 'T10:00:00Z',
+                                   completed_at=today + 'T10:06:00Z'))
+                report = self.call([INSTALLED_PYTHON, '-I', str(self.install / 'runs-report.py'),
+                                    'game=' + str(self.install), '--until', today + 'T12:00:00Z'], env=self.env)
+                self.assertIn(f'| {agent} | {found} |', report)
 
     def database(self, run):
         path = self.install / 'sortie.db'
@@ -130,7 +157,7 @@ class Transcripts(unittest.TestCase):
     def test_parity_for_active_quiet_finished_and_swapped_roles(self):
         for kind in ('active', 'quiet', 'finished'):
             records = []
-            for agent in ('codex', 'claude-code'):
+            for agent in ('codex', 'claude-code', 'agent-client-protocol'):
                 path = self.fixture(agent, kind)
                 direct = self.reader.read_transcript(path, agent)
                 self.assertEqual(direct['finished'], kind == 'finished')
@@ -142,14 +169,15 @@ class Transcripts(unittest.TestCase):
                 # The same adapter may implement, review, decide or audit.
                 for role in ('implement', 'review', 'decide', 'audit'):
                     self.assertEqual(self.reader.for_run(self.run_record(agent, role), self.home)[0]['role'], role)
-            self.assertEqual(*records)
+            self.assertEqual(records[0], records[1])
+            self.assertEqual(records[0], records[2])
 
     def test_installed_run_report_reads_actual_adapter_and_keeps_tokens(self):
         reports = []
         today = datetime.now(timezone.utc).strftime('%Y-%m-%d')
         # Compare adapters over one fixed window, independent of command duration or time of day.
         until = today + 'T12:00:00Z'
-        for agent in ('codex', 'claude-code'):
+        for agent in ('codex', 'claude-code', 'agent-client-protocol'):
             self.fixture(agent, 'active')
             run = self.run_record(agent)
             # Keep both fixtures in the same 24-hour report window.
@@ -167,7 +195,7 @@ class Transcripts(unittest.TestCase):
         self.health_processes()
         outputs = []
         boundary_outputs = []
-        for offset, agent in enumerate(('codex', 'claude-code')):
+        for offset, agent in enumerate(('codex', 'claude-code', 'agent-client-protocol')):
             # Remove the other adapter's same-id fixture: live ids select one transcript.
             for path in self.home.rglob('*.jsonl'):
                 path.unlink()
@@ -175,10 +203,11 @@ class Transcripts(unittest.TestCase):
             # Different start minutes expose accidental age equality without waiting
             # for a wall-clock boundary. Keep the real installed health path.
             events = [json.loads(line) for line in path.read_text().splitlines()]
+            field = 'created_at' if agent == 'agent-client-protocol' else 'timestamp'
             for event in events:
-                event['timestamp'] = (self.reader.timestamp(event['timestamp']) - timedelta(minutes=offset)).isoformat()
+                event[field] = (self.reader.timestamp(event[field]) - timedelta(minutes=offset)).isoformat()
             path.write_text(''.join(json.dumps(event) + '\n' for event in events))
-            start = self.reader.timestamp(events[0]['timestamp'])
+            start = self.reader.timestamp(events[0][field])
             self.database(self.run_record(agent))
             with sqlite3.connect(self.install / 'sortie.db') as con:
                 con.execute('insert into session_metadata values (?,?,?)', ('42', '00000000-0000-4000-8000-000000000042', '502'))
@@ -231,7 +260,7 @@ with patch('datetime.datetime', Clock):
     runpy.run_path(sys.argv[0], run_name='__main__')
 ''', f'2026-10-24T14:17:0{offset}+00:00',
                 str(self.install / 'session-status.py'), str(self.install)], env=self.env)
-            self.assertIn(f'#42 {1696 + 2 * offset}m', boundary)
+            self.assertIn(f'#42 {1696 + offset + bool(offset)}m', boundary)
             self.assertIn(f'agent={agent} tools=0', boundary)
             for issue in ('99', '1068', '43', '44', '45'):
                 self.assertNotIn('#' + issue, boundary)

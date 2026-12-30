@@ -1,9 +1,9 @@
 diff --git a/internal/orchestrator/trusted_app_review_mac_test.go b/internal/orchestrator/trusted_app_review_mac_test.go
 new file mode 100644
-index 0000000..d062264
+index 00000000..c1e99a95
 --- /dev/null
 +++ b/internal/orchestrator/trusted_app_review_mac_test.go
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,226 @@
 +package orchestrator
 +
 +// mac22: the reviewer GitHub App reviews as "<slug>[bot]", whose user type is
@@ -30,8 +30,8 @@ index 0000000..d062264
 +	"time"
 +
 +	"github.com/sortie-ai/sortie/internal/config"
-+	"github.com/sortie-ai/sortie/internal/persistence"
 +	"github.com/sortie-ai/sortie/internal/scm/github"
++	"github.com/sortie-ai/sortie/internal/storage/sqlite"
 +)
 +
 +const (
@@ -72,6 +72,18 @@ index 0000000..d062264
 +			payload = reviews
 +		case "/repos/owner/repo/pulls/7/comments":
 +			payload = []any{}
++		case "/repos/owner/repo/pulls/7":
++			// Upstream 1.28 reads the pull request's own state for its views and
++			// for the approval watch. The reply carries text that must stay out.
++			payload = map[string]any{
++				"number": 7, "state": "open", "merged": false, "draft": false, "mergeable": true,
++				"body": strangerText,
++				"head": map[string]any{"sha": "headsha0001", "ref": "feature/issue-1"},
++				"base": map[string]any{"ref": "main"}, "user": map[string]any{"login": strangerLogin, "type": "User"},
++			}
++		case "/graphql":
++			payload = map[string]any{"data": map[string]any{"repository": map[string]any{
++				"pullRequest": map[string]any{"reviewDecision": "CHANGES_REQUESTED"}}}}
 +		default:
 +			unexpected = append(unexpected, r.Method+" "+r.URL.Path)
 +			w.WriteHeader(http.StatusNotFound)
@@ -88,7 +100,7 @@ index 0000000..d062264
 +	if err != nil {
 +		t.Fatalf("NewGitHubSCMAdapter: %v", err)
 +	}
-+	store, err := persistence.Open(ctx, filepath.Join(t.TempDir(), "sortie.db"))
++	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "sortie.db"))
 +	if err != nil {
 +		t.Fatal(err)
 +	}
@@ -214,13 +226,13 @@ index 0000000..d062264
 +	mu.Lock()
 +	defer mu.Unlock()
 +	if len(unexpected) != 0 {
-+		t.Fatalf("reaction read more than reviews and review comments: %v", unexpected)
++		t.Fatalf("reaction read more than reviews, review comments and the pull request state: %v", unexpected)
 +	}
 +	t.Logf("log proof:\n%s", logs.String())
 +}
 diff --git a/internal/orchestrator/trusted_authors_mac_test.go b/internal/orchestrator/trusted_authors_mac_test.go
 new file mode 100644
-index 0000000..db4ef0b
+index 00000000..841ab482
 --- /dev/null
 +++ b/internal/orchestrator/trusted_authors_mac_test.go
 @@ -0,0 +1,242 @@
@@ -467,7 +479,7 @@ index 0000000..db4ef0b
 +	}
 +}
 diff --git a/internal/scm/github/review.go b/internal/scm/github/review.go
-index a0a3874..b53f50c 100644
+index a0a38740..b53f50ca 100644
 --- a/internal/scm/github/review.go
 +++ b/internal/scm/github/review.go
 @@ -60,6 +60,8 @@ type GitHubSCMAdapter struct {
@@ -519,11 +531,11 @@ index a0a3874..b53f50c 100644
  }
  
 diff --git a/internal/scm/github/tracker.go b/internal/scm/github/tracker.go
-index a8ec6bc..b338c8f 100644
+index e4603703..598d12cc 100644
 --- a/internal/scm/github/tracker.go
 +++ b/internal/scm/github/tracker.go
-@@ -62,6 +62,8 @@ type GitHubAdapter struct {
- 	model       *issuekit.LabelStateModel
+@@ -71,6 +71,8 @@ type GitHubAdapter struct {
+ 	access      *scmcore.WriteAccessCache
  	// priorityLabels maps a lowercased label to a dispatch priority (mac3).
  	priorityLabels map[string]int
 +	// mac10: logins whose comments fetch_comments returns; nil keeps upstream.
@@ -531,7 +543,7 @@ index a8ec6bc..b338c8f 100644
  }
  
  // NewGitHubAdapter creates a [GitHubAdapter] from adapter configuration.
-@@ -155,6 +157,10 @@ func NewGitHubAdapter(config map[string]any) (domain.TrackerAdapter, error) {
+@@ -165,6 +167,10 @@ func NewGitHubAdapter(config map[string]any) (domain.TrackerAdapter, error) {
  	if err != nil {
  		return nil, err
  	}
@@ -540,34 +552,49 @@ index a8ec6bc..b338c8f 100644
 +		return nil, &domain.TrackerError{Kind: domain.ErrTrackerPayload, Message: trustFault}
 +	}
  
- 	return &GitHubAdapter{
- 		StateSource:    source,
-@@ -165,6 +171,7 @@ func NewGitHubAdapter(config map[string]any) (domain.TrackerAdapter, error) {
- 		etagCache:      newETagCache(etagCacheSize),
- 		model:          issuekit.NewLabelStateModel(source, slog.Default()),
+ 	adapter := &GitHubAdapter{
+ 		StateSource: source,
+@@ -177,6 +183,7 @@ func NewGitHubAdapter(config map[string]any) (domain.TrackerAdapter, error) {
+ 		model:       issuekit.NewLabelStateModel(source, slog.Default()),
+ 
  		priorityLabels: priorityLabels,
 +		trustedAuthors: trustedAuthors,
- 	}, nil
- }
- 
-@@ -718,7 +725,13 @@ func (a *GitHubAdapter) fetchAllComments(ctx context.Context, issueNumber string
+ 	}
+ 	adapter.access = scmcore.NewWriteAccessCache(adapter.lookupWriteAccess)
+ 	return adapter, nil
+@@ -755,7 +762,19 @@ func (a *GitHubAdapter) fetchAllComments(ctx context.Context, issueNumber string
  		return nil, err
  	}
  
 -	return normalizeComments(allComments), nil
-+	kept := allComments[:0]
-+	for _, comment := range allComments {
++	return normalizeComments(a.trustedComments(ctx, issueNumber, allComments)), nil
++}
++
++// trustedComments keeps the comments of trusted authors (mac10). Every read
++// that hands comment text to a session goes through it.
++func (a *GitHubAdapter) trustedComments(ctx context.Context, issueNumber string, comments []githubComment) []githubComment {
++	kept := comments[:0]
++	for _, comment := range comments {
 +		if trusted(ctx, a.trustedAuthors, comment.User.Login, "issue_comment", a.owner+"/"+a.repo+"#"+issueNumber, comment.ID) {
 +			kept = append(kept, comment)
 +		}
 +	}
-+	return normalizeComments(kept), nil
++	return kept
  }
  
- // TransitionIssue moves an issue to the specified target state. The target
+ // commentPageSize is GitHub's maximum page size for the comments route.
+@@ -853,7 +872,7 @@ func (a *GitHubAdapter) readCommentChanges(ctx context.Context, issueNumber stri
+ 		}
+ 	}
+ 
+-	changes := domain.CommentChanges{Comments: normalizeComments(changed)}
++	changes := domain.CommentChanges{Comments: normalizeComments(a.trustedComments(ctx, issueNumber, changed))}
+ 	if conditional {
+ 		changes.Next = encodeCommentPoint(pages)
+ 	}
 diff --git a/internal/scm/github/trusted_authors.go b/internal/scm/github/trusted_authors.go
 new file mode 100644
-index 0000000..14c4010
+index 00000000..14c4010b
 --- /dev/null
 +++ b/internal/scm/github/trusted_authors.go
 @@ -0,0 +1,87 @@
@@ -657,4 +684,53 @@ index 0000000..14c4010
 +	}
 +	_, ok := set[strings.ToLower(login)]
 +	return ok
++}
+diff --git a/internal/scm/github/trusted_authors_changes_test.go b/internal/scm/github/trusted_authors_changes_test.go
+new file mode 100644
+index 00000000..13dc436d
+--- /dev/null
++++ b/internal/scm/github/trusted_authors_changes_test.go
+@@ -0,0 +1,43 @@
++package github
++
++import (
++	"context"
++	"net/http"
++	"net/http/httptest"
++	"testing"
++)
++
++// The comment feed (upstream 1.32) reads comments on its own path. mac10 holds
++// there too: only a trusted author's comment reaches a session, and the read
++// point still counts the whole page, so the next read stays conditional.
++func TestTrustedAuthorsFilterCommentChanges(t *testing.T) {
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.Header.Get("If-None-Match") == `"page"` {
++			w.WriteHeader(http.StatusNotModified)
++			return
++		}
++		w.Header().Set("Content-Type", "application/json")
++		w.Header().Set("ETag", `"page"`)
++		_, _ = w.Write([]byte(`[
++			{"id":1,"body":"keep","created_at":"2026-01-02T03:04:05Z","user":{"login":"Owner-Login","type":"User"}},
++			{"id":2,"body":"drop","created_at":"2026-01-02T03:04:06Z","user":{"login":"stranger","type":"User"}}]`))
++	}))
++	defer srv.Close()
++
++	adapter := mustAdapter(t, map[string]any{
++		"endpoint": srv.URL, "api_key": "test-token", "project": "owner/repo",
++		"active_states": []any{"active"}, "terminal_states": []any{"done"},
++		"trusted_authors": []any{"owner-login"},
++	})
++	got, err := adapter.FetchIssueCommentChanges(context.Background(), "7", "")
++	if err != nil {
++		t.Fatal(err)
++	}
++	if len(got.Comments) != 1 || got.Comments[0].Body != "keep" {
++		t.Fatalf("comments = %+v, want only the trusted author's", got.Comments)
++	}
++	again, err := adapter.FetchIssueCommentChanges(context.Background(), "7", got.Next)
++	if err != nil || len(again.Comments) != 0 {
++		t.Fatalf("unchanged page = %+v, %v, want no comments", again.Comments, err)
++	}
 +}

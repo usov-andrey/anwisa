@@ -1,8 +1,8 @@
 diff --git a/cmd/sortie/boot.go b/cmd/sortie/boot.go
-index 0f850dd..893a4f8 100644
+index e155ee0a..f862ed9a 100644
 --- a/cmd/sortie/boot.go
 +++ b/cmd/sortie/boot.go
-@@ -276,6 +276,8 @@ func boot(ctx context.Context, p bootParams) (bootResult, int) {
+@@ -291,6 +291,8 @@ func boot(ctx context.Context, p bootParams) (bootResult, int) {
  			Terminal:   tracker.TerminalStates,
  			Handoff:    tracker.HandoffState,
  			InProgress: tracker.InProgressState,
@@ -12,30 +12,30 @@ index 0f850dd..893a4f8 100644
  	})
  
 diff --git a/cmd/sortie/resolve.go b/cmd/sortie/resolve.go
-index b6ea03f..805ef78 100644
+index 5d81bd9a..ffaa8fa2 100644
 --- a/cmd/sortie/resolve.go
 +++ b/cmd/sortie/resolve.go
-@@ -35,6 +35,7 @@ func trackerConfigMap(tc config.TrackerConfig) map[string]any {
- 		"terminal_states":   tc.TerminalStates,
+@@ -36,6 +36,7 @@ func trackerConfigMap(tc config.TrackerConfig) map[string]any {
  		"query_filter":      tc.QueryFilter,
+ 		"issue_types":       tc.IssueTypes,
  		"handoff_state":     tc.HandoffState,
 +		"handoff_aliases":   tc.HandoffAliases,
  		"handoff_evidence":  string(tc.HandoffEvidence.Effective()),
  		"no_change_state":   tc.NoChangeState,
  		"in_progress_state": tc.InProgressState,
 diff --git a/internal/config/config.go b/internal/config/config.go
-index c52c3b9..cb6eec0 100644
+index 1e0bca47..667a0a27 100644
 --- a/internal/config/config.go
 +++ b/internal/config/config.go
-@@ -182,6 +182,7 @@ type TrackerConfig struct {
- 	TerminalStates  []string
+@@ -198,6 +198,7 @@ type TrackerConfig struct {
  	QueryFilter     string
+ 	IssueTypes      []string
  	HandoffState    string
 +	HandoffAliases  []string
  	HandoffEvidence HandoffEvidencePolicy
  	NoChangeState   string
  	InProgressState string
-@@ -628,6 +629,9 @@ func NewServiceConfig(raw map[string]any, opts ...ServiceConfigOption) (ServiceC
+@@ -679,6 +680,9 @@ func NewServiceConfig(raw map[string]any, opts ...ServiceConfigOption) (ServiceC
  	if err := ValidateHandoffState(tracker.HandoffState, tracker.ActiveStates, tracker.TerminalStates); err != nil {
  		return ServiceConfig{}, err
  	}
@@ -45,15 +45,15 @@ index c52c3b9..cb6eec0 100644
  
  	if rawVal, ok := rawTracker["no_change_state"]; ok && rawVal != nil && tracker.NoChangeState == "" {
  		return ServiceConfig{}, &ConfigError{
-@@ -914,6 +918,7 @@ func buildTrackerConfig(m map[string]any, envKeys map[string]bool) (TrackerConfi
- 		TerminalStates:  extractStringSlice(mapVal(m, "terminal_states")),
+@@ -973,6 +977,7 @@ func buildTrackerConfig(m map[string]any, envKeys map[string]bool) (TrackerConfi
  		QueryFilter:     queryFilter,
+ 		IssueTypes:      extractStringSlice(mapVal(m, "issue_types")),
  		HandoffState:    handoffState,
 +		HandoffAliases:  extractStringSlice(mapVal(m, "handoff_aliases")),
  		NoChangeState:   noChangeState,
  		InProgressState: inProgressState,
  		APIVersion:      apiVersion,
-@@ -1478,6 +1483,35 @@ func ValidateHandoffState(handoffState string, activeStates, terminalStates []st
+@@ -1650,6 +1655,35 @@ func ValidateHandoffState(handoffState string, activeStates, terminalStates []st
  	return nil
  }
  
@@ -90,19 +90,19 @@ index c52c3b9..cb6eec0 100644
  // collides with a terminal state, is absent from the active states, or
  // equals handoffState. Comparison is case-insensitive and an empty
 diff --git a/internal/config/schema.go b/internal/config/schema.go
-index 76e7105..04f890f 100644
+index 8365ee7b..16eaaeec 100644
 --- a/internal/config/schema.go
 +++ b/internal/config/schema.go
-@@ -52,6 +52,7 @@ type SectionSchema struct {
- 			{Name: "terminal_states", Type: FieldStringList},
+@@ -54,6 +54,7 @@ type SectionSchema struct {
  			{Name: "query_filter", Type: FieldString},
+ 			{Name: "issue_types", Type: FieldStringList},
  			{Name: "handoff_state", Type: FieldString},
 +			{Name: "handoff_aliases", Type: FieldStringList},
  			{Name: "handoff_evidence", Type: FieldString},
  			{Name: "no_change_state", Type: FieldString},
  			{Name: "in_progress_state", Type: FieldString},
 diff --git a/internal/domain/tracker.go b/internal/domain/tracker.go
-index 024fbc7..7956ba9 100644
+index 539968e5..526de18f 100644
 --- a/internal/domain/tracker.go
 +++ b/internal/domain/tracker.go
 @@ -17,6 +17,10 @@ type TrackerStates struct {
@@ -118,7 +118,7 @@ index 024fbc7..7956ba9 100644
  }
 diff --git a/internal/issuekit/handoff_aliases_test.go b/internal/issuekit/handoff_aliases_test.go
 new file mode 100644
-index 0000000..0c6fc85
+index 00000000..0c6fc85a
 --- /dev/null
 +++ b/internal/issuekit/handoff_aliases_test.go
 @@ -0,0 +1,89 @@
@@ -212,7 +212,7 @@ index 0000000..0c6fc85
 +	}
 +}
 diff --git a/internal/issuekit/labelstate.go b/internal/issuekit/labelstate.go
-index 46353dd..8d31594 100644
+index 46353dd3..8d315945 100644
 --- a/internal/issuekit/labelstate.go
 +++ b/internal/issuekit/labelstate.go
 @@ -11,19 +11,25 @@
@@ -298,7 +298,7 @@ index 46353dd..8d31594 100644
  	out := slices.Clone(in)
  	slices.Sort(out)
 diff --git a/internal/issuekit/states.go b/internal/issuekit/states.go
-index f6bb168..dce9879 100644
+index f6bb168a..dce98799 100644
 --- a/internal/issuekit/states.go
 +++ b/internal/issuekit/states.go
 @@ -58,5 +58,7 @@ func TrackerStatesFromConfig(config map[string]any) (domain.TrackerStates, error
@@ -310,7 +310,7 @@ index f6bb168..dce9879 100644
  	}, nil
  }
 diff --git a/internal/issuekit/transition.go b/internal/issuekit/transition.go
-index 971a59f..80cdca2 100644
+index 971a59f5..80cdca22 100644
 --- a/internal/issuekit/transition.go
 +++ b/internal/issuekit/transition.go
 @@ -72,6 +72,10 @@ func (s LabelStates) PlanTransition(target string, labels []string, closed bool)

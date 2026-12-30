@@ -359,19 +359,114 @@ index 180e9ec9..011b4175 100644
  			if counts.PendingReleased > 0 || counts.AttemptsReleased > 0 || counts.ClaimReleased || counts.RetryCancelled {
  				entryLog.Info("released reaction state for terminal issue",
  					slog.String("state", stateName),
+diff --git a/internal/scm/github/merge_completion_states_test.go b/internal/scm/github/merge_completion_states_test.go
+new file mode 100644
+index 00000000..f7eb86fd
+--- /dev/null
++++ b/internal/scm/github/merge_completion_states_test.go
+@@ -0,0 +1,86 @@
++package github
++
++import (
++	"context"
++	"fmt"
++	"maps"
++	"net/http"
++	"net/http/httptest"
++	"path"
++	"strconv"
++	"testing"
++)
++
++// Pull requests merged within one poll are read together, up to eight at a
++// time. An unguarded write in that read loses an entry or ends the process with
++// "concurrent map writes". The server answers each round's reads together, so a
++// few rounds are enough for two writes to meet.
++func TestFetchMergeCompletionStatesByIDs_SeveralIssuesAtOnce(t *testing.T) {
++	t.Parallel()
++
++	const rounds = 40
++	issues := map[string]struct{ label, state string }{
++		"1": {"needs-human", "closed"},
++		"2": {"in-progress", "open"},
++		"3": {"needs-human", "open"},
++		"4": {"done", "closed"},
++		"5": {"needs-human", "closed"},
++		"6": {"review", "open"},
++		"7": {"needs-human", "closed"},
++	}
++	const reads = 8
++	arrived := make(chan struct{}, rounds*reads)
++	release := make(chan struct{})
++	go func() {
++		for range rounds {
++			for range reads {
++				<-arrived
++			}
++			for range reads {
++				release <- struct{}{}
++			}
++		}
++	}()
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		arrived <- struct{}{}
++		select {
++		case <-release:
++		case <-r.Context().Done(): // Another read of the round failed.
++			return
++		}
++		issue, ok := issues[path.Base(r.URL.Path)]
++		if !ok {
++			w.WriteHeader(http.StatusNotFound)
++			return
++		}
++		fmt.Fprintf(w, `{"number":%s,"state":%q,"labels":[{"name":%q}]}`, path.Base(r.URL.Path), issue.state, issue.label) //nolint:errcheck // test helper
++	}))
++	defer srv.Close()
++
++	config := validConfig(srv.URL)
++	config["handoff_state"] = "needs-human"
++	a := mustAdapter(t, config)
++
++	ids := make([]string, 0, reads)
++	for number := 1; number <= reads; number++ { // Issue 8 does not exist.
++		ids = append(ids, strconv.Itoa(number))
++	}
++	wantStates := make(map[string]string, len(issues))
++	wantClosed := make(map[string]bool, len(issues))
++	for id, issue := range issues {
++		wantStates[id], wantClosed[id] = issue.label, issue.state == "closed"
++	}
++
++	for round := range rounds {
++		states, closed, err := a.FetchMergeCompletionStatesByIDs(context.Background(), ids)
++		if err != nil {
++			t.Fatalf("round %d: FetchMergeCompletionStatesByIDs: %v", round, err)
++		}
++		if !maps.Equal(states, wantStates) {
++			t.Fatalf("round %d: states = %v, want %v", round, states, wantStates)
++		}
++		if !maps.Equal(closed, wantClosed) {
++			t.Fatalf("round %d: closed = %v, want %v", round, closed, wantClosed)
++		}
++	}
++}
 diff --git a/internal/scm/github/tracker.go b/internal/scm/github/tracker.go
-index 31fa1ce1..85419978 100644
+index 31fa1ce1..dce419f4 100644
 --- a/internal/scm/github/tracker.go
 +++ b/internal/scm/github/tracker.go
-@@ -20,6 +20,7 @@
+@@ -20,8 +20,10 @@
  	"fmt"
  	"log/slog"
  	"net/url"
 +	"slices"
  	"strconv"
  	"strings"
++	"sync"
  
-@@ -670,6 +671,38 @@ func (a *GitHubAdapter) FetchIssueStatesByIdentifiers(ctx context.Context, ident
+ 	"github.com/sortie-ai/sortie/internal/domain"
+ 	"github.com/sortie-ai/sortie/internal/httpkit"
+@@ -670,6 +672,41 @@ func (a *GitHubAdapter) FetchIssueStatesByIdentifiers(ctx context.Context, ident
  	return states, err
  }
  
@@ -380,6 +475,7 @@ index 31fa1ce1..85419978 100644
 +// uses this view: ordinary tracker state and candidate admission are unchanged.
 +// Native closure is returned separately so completion can recognize cancellation.
 +func (a *GitHubAdapter) FetchMergeCompletionStatesByIDs(ctx context.Context, ids []string) (map[string]string, map[string]bool, error) {
++	var closedMu sync.Mutex // ReadStates runs the reads concurrently.
 +	closed := make(map[string]bool, len(ids))
 +	snapshot := a.model.Snapshot()
 +	reads, err := issuekit.ReadStates(ctx, ids, func(ctx context.Context, num string) (domain.IssueStateAndLabels, bool, error) {
@@ -387,7 +483,9 @@ index 31fa1ce1..85419978 100644
 +		if err != nil || !found {
 +			return domain.IssueStateAndLabels{}, false, err
 +		}
++		closedMu.Lock()
 +		closed[num] = isClosed
++		closedMu.Unlock()
 +		state := a.model.Derive(snapshot, num, labels, isClosed)
 +		if snapshot.Handoff != "" && slices.ContainsFunc(labels, func(label string) bool {
 +			return strings.EqualFold(label, snapshot.Handoff) ||
@@ -410,7 +508,7 @@ index 31fa1ce1..85419978 100644
  func (a *GitHubAdapter) fetchStatesByNumbers(ctx context.Context, numbers []string) (map[string]domain.IssueStateAndLabels, error) {
  	if len(numbers) == 0 {
  		return map[string]domain.IssueStateAndLabels{}, nil
-@@ -684,45 +717,51 @@ func (a *GitHubAdapter) fetchStatesByNumbers(ctx context.Context, numbers []stri
+@@ -684,45 +721,51 @@ func (a *GitHubAdapter) fetchStatesByNumbers(ctx context.Context, numbers []stri
  // readState reads one issue's state and labels, reporting false for an
  // issue that does not exist or is a pull request.
  func (a *GitHubAdapter) readState(ctx context.Context, snapshot issuekit.LabelStates, num string) (domain.IssueStateAndLabels, bool, error) {

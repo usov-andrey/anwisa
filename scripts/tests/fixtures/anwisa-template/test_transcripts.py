@@ -123,6 +123,20 @@ class Transcripts(unittest.TestCase):
         for session in ('', '00000000-0000-4000-8000-000000000043', '../42'):
             self.assertEqual(self.reader.for_run(dict(run, session_id=session), self.home), [], session)
 
+    def test_rows_migrated_from_before_session_ids_are_reported(self):
+        # Sortie 1.33 adds run_history.session_id to older rows as NULL.
+        today = datetime.now(timezone.utc).strftime('%Y-%m-%d')
+        for agent, found in (('codex', 'sessions=1 tools=3 finished=1'), ('claude-code', 'sessions=1 tools=3 finished=1'),
+                             ('agent-client-protocol', 'unknown')):
+            with self.subTest(agent=agent):
+                path = self.fixture(agent, 'active')
+                path.write_text(path.read_text().replace('2026-10-23', today))
+                self.database(dict(self.run_record(agent), session_id=None, started_at=today + 'T10:00:00Z',
+                                   completed_at=today + 'T10:06:00Z'))
+                report = self.call([INSTALLED_PYTHON, '-I', str(self.install / 'runs-report.py'),
+                                    'game=' + str(self.install), '--until', today + 'T12:00:00Z'], env=self.env)
+                self.assertIn(f'| {agent} | {found} |', report)
+
     def database(self, run):
         path = self.install / 'sortie.db'
         path.unlink(missing_ok=True)

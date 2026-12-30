@@ -187,25 +187,26 @@ def for_run(run, home=None, cache=None):
     result = []
     cache = {} if cache is None else cache
     start, end = timestamp(run.get('started_at')), timestamp(run.get('completed_at'))
+    # Sortie 1.33 adds the column to older rows as NULL.
+    session = run.get('session_id') or ''
     # Historical records need both boundaries. Exact live ids can omit boundaries,
     # but any boundaries supplied by a caller still constrain their event facts.
-    if ((not run.get('session_id') and (not start or not end))
+    if ((not session and (not start or not end))
             or (run.get('started_at') and not start)
             or (run.get('completed_at') and not end)
             or (start and end and end < start)):
         return []
-    key = ('paths', run['workspace'], agent, run.get('session_id', ''))
+    key = ('paths', run['workspace'], agent, session)
     if key not in cache:
-        cache[key] = candidates(run['workspace'], agent, home, run.get('session_id', ''))
+        cache[key] = candidates(run['workspace'], agent, home, session)
     for path in cache[key]:
         if (agent, path) not in cache:
             cache[agent, path] = read_transcript(path, agent)
         rec = cache[agent, path]
         if not rec or (agent != ANTIGRAVITY and rec['workspace'] != run['workspace']):
             continue
-        if run.get('session_id'):
-            if rec['session'] != run['session_id']:
-                continue
+        if session and rec['session'] != session:
+            continue
         events = [e for e in rec['_events']
                   if (not start or start <= timestamp(e['ts'])) and (not end or timestamp(e['ts']) <= end)]
         if not events:

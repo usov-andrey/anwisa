@@ -17,7 +17,8 @@ and transcript session/tool/finished counts. Unknown/missing transcripts stay
 
 Completed runs use their actual `run_history.agent_adapter`, workspace and time
 interval for every role. Rows written before Sortie 1.33 have no session id in that
-table: timestamped events from a matching workspace must fall within the run.
+table (NULL once 1.33 has migrated it): timestamped events from a matching workspace
+must fall within the run.
 A resumed session may contribute separate, bounded records to several runs. Tool
 counts, counted calls and reported start/end include only events within each run's
 interval; commands without timestamps are omitted. A completed run is marked

@@ -395,7 +395,7 @@ Install mac13 before adding `form_checks` to a receipt: on an older build the se
 after a return dispatches the frozen review rule, and that reviewer session stops at the
 conflict check or reviews the form-only PR.
 Builds before mac5 count every earlier turn of a resumed Claude session again and
-can stop an issue at the 200M token limit without real overspend. Builds before
+can stop an issue at its token limit without real overspend. Builds before
 mac6 keep `require_ci` withheld when the newer of two same-head runs was cancelled;
 the install needs the mac6 binary through the controller's switch step, no
 template or configuration change. Builds before mac14 leave a priority issue in
@@ -439,7 +439,7 @@ temporary directory can verify this route before merge, but does not prove insta
 Revert the source commit through review to roll back.
 
 For acceptance of the rendered hook across the actual orchestration boundary,
-set `SORTIE_SOURCE_DIR` to a checkout containing commit `6e397dc` and run
+set `SORTIE_SOURCE_DIR` to a checkout containing commit `cf6171c` and run
 `scripts/tests/run-tests.ps1 -OnlyFiles sortie-template.tests.ps1`. The fixture
 archives the pinned source into a temporary directory, applies the build's patches,
 then runs the real worker, exit handler, retry budget admission and SQLite store

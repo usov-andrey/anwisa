@@ -98,7 +98,10 @@ def agent_settings(settings, rule, mcp_config=None):
     kind = selection['agent']
     if kind not in AGENT_KINDS:
         raise ValueError('unsupported agent for ' + rule)
-    config = {'model': selection.get('model', settings['models'][kind]),
+    if 'model' not in selection and kind not in settings['models']:
+        # A receipt written before the template knew this agent.
+        raise ValueError('agents.models has no ' + kind + ' model for ' + rule)
+    config = {'model': selection.get('model', settings['models'].get(kind)),
               'effort': selection.get('effort', settings['effort'])}
     if not all(isinstance(value, str) and value for value in config.values()):
         raise ValueError('model and effort must be nonempty strings')

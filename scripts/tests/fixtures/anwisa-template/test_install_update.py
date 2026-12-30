@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import shutil
 import shlex
 import signal
@@ -315,7 +316,7 @@ class InstallUpdateFixture(unittest.TestCase):
         return subprocess.run(['/bin/sh', '-c', self.admit_line()], capture_output=True, text=True,
                               env=dict(self.env, SORTIE_ISSUE_IDENTIFIER=issue)).returncode
 
-    def update(self, **extra):
+    def update(self, largest_file=None, **extra):
         """The operator's explicit install run (README, Install update).
 
         An install of an older release has no such command: its watchdog line installs.
@@ -326,8 +327,9 @@ class InstallUpdateFixture(unittest.TestCase):
         else:
             self.assertIn(CHECK, watchdog)
             command = ['--install']
+        limit = largest_file and (lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (largest_file, largest_file)))
         proc = subprocess.run(['python3', '-B', str(self.install / 'install-update.py'), *command],
-                              env=dict(self.env, **extra), capture_output=True, text=True, timeout=300)
+                              env=dict(self.env, **extra), capture_output=True, text=True, timeout=300, preexec_fn=limit)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(proc.stderr, '', 'updater must not relay captured build output')
         status = (self.install / '.watchdog/install-update/status').read_text()
@@ -905,6 +907,28 @@ print('::endgroup::', flush=True)
                 backup, = self.install.glob('backup-*-' + target[:7])
                 self.assertEqual(read(backup / 'sortie.db', 'select max(version) from schema_migrations'), 24)
                 self.assertEqual(len(self.pids()), 1)
+
+    def test_failed_database_copy_leaves_the_live_one(self):
+        database = self.install / 'sortie.db'
+        with sqlite3.connect(database) as con:
+            con.execute('create table schema_migrations (version integer)')
+            con.execute('insert into schema_migrations values (24)')
+            con.execute('create table history (row blob)')
+            con.execute('insert into history values (zeroblob(4000000))')
+        before = self.snapshot()
+        target, _ = self.binary_target()
+        # The copy breaks off half-way, as on a full disk; every other file fits.
+        self.assertIn('rolled back: install step failed (OperationalError)', self.update(largest_file=2_000_000))
+        con = sqlite3.connect(database)
+        try:
+            self.assertEqual(con.execute('select max(version) from schema_migrations').fetchone()[0], 24)
+            self.assertEqual(con.execute('select length(row) from history').fetchone()[0], 4_000_000)
+        finally:
+            con.close()
+        backup, = self.install.glob('backup-*-' + target[:7])
+        self.assertEqual([p.name for p in backup.iterdir() if 'database' in p.name or 'sortie.db' in p.name], [])
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(len(self.pids()), 1)
 
     def test_patch_build_cached_while_busy_then_installed(self):
         before = self.snapshot()

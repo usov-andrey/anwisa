@@ -1277,6 +1277,20 @@ source "$(dirname "$0")/check.sh"
                 renderer.render(output, 'o/r', '/tmp/x', 'x', 1, agents_file=settings_file, **OWNER)
             self.assertFalse(output.exists())
 
+    def test_receipt_without_the_agents_model_is_refused_by_name(self):
+        settings = json.loads((ROOT / 'agents.json').read_text())
+        del settings['models']['antigravity']
+        settings['rules'] = {rule: {'agent': 'claude-code'} for rule in settings['rules']}
+        settings['rules']['implement'] = {'agent': 'antigravity'}
+        settings_file = self.base / 'older.json'
+        settings_file.write_text(json.dumps(settings))
+        with self.assertRaisesRegex(ValueError, 'agents.models has no antigravity model for implement'):
+            renderer.render(self.base / 'refused', 'o/r', '/tmp/x', 'x', 1, agents_file=settings_file, **OWNER)
+        settings['rules']['implement']['model'] = 'gemini-4-neon'
+        settings_file.write_text(json.dumps(settings))
+        output = self.install('own-model', with_profile=False, agents_file=settings_file)
+        self.assertIn('"model": "gemini-4-neon"', (output / 'WORKFLOW.md').read_text())
+
     def test_workspace_hook_keeps_status_clean_and_existing_instructions(self):
         for existing, swapped in ((False, False), (True, False), (False, True), (True, True)):
             settings_file = None

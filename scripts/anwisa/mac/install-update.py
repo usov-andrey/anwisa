@@ -436,15 +436,20 @@ class Updater:
     def save_database(self, backup):
         """Keep the stopped install's database: a new binary migrates it, and an older one then refuses it."""
         live = self.dir / 'sortie.db'
-        if live.is_file():
+        if not live.is_file():
+            return
+        # Only a complete copy may ever replace the live one, so it gets its name last.
+        with tempfile.TemporaryDirectory(prefix='.database-', dir=backup) as partial:
+            copied = Path(partial) / 'sortie.db'
             with contextlib.closing(sqlite3.connect(live)) as source, \
-                    contextlib.closing(sqlite3.connect(backup / 'sortie.db')) as copy:
+                    contextlib.closing(sqlite3.connect(copied)) as copy:
                 source.backup(copy)
+            os.replace(copied, backup / 'sortie.db')
 
     def restore_database(self, backup):
         """Undo a migration on rollback. An unmigrated database stays: it holds the newest run history."""
         saved, live = backup / 'sortie.db', self.dir / 'sortie.db'
-        if not saved.is_file() or self.schema(saved) == self.schema(live):
+        if self.schema(saved) in (None, self.schema(live)):
             return
         for suffix in ('-wal', '-shm'):
             live.with_name(live.name + suffix).unlink(missing_ok=True)

@@ -137,7 +137,7 @@ def build(source, output, go_tests=True):
         go_test('GitHub adapter', output, './internal/scm/github')
         go_test('worker, exit handler and retry', output, './internal/orchestrator', '-run',
                 'TestSetupDeferral|TestWorkspacePreparationBudget|TestCredentialStartBudget|TestReviewDeferr|TestHandleWorkerExit|TestHandleRetryTimer|'
-                'TestUntrustedAuthors|TestTrustedAuthors|TestRetryPriority|TestAdmission|TestMergeCompletionClosed|TestNativeBlockerResume|TestCredentialProbe_|TestSetupSlots|TestDispatchReserve|TestAutoMergeHandoff')
+                'TestUntrustedAuthors|TestTrustedAuthors|TestRetryPriority|TestAdmission|TestMergeCompletionClosed|TestNativeBlockerResume|TestCredentialProbe_|TestSetupSlots|TestTickLogging|TestDispatchReserve|TestAutoMergeHandoff')
         go_test('WIP command', output, './cmd/sortie', '-run', 'TestAdmission')
         go_test('workspace hooks', output, './internal/workspace', '-run', 'TestPrepare|TestHookEnv')
         go_test('agent accounting', output, './internal/agent/claude', './internal/agent/agentcore',

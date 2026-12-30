@@ -334,7 +334,10 @@ Upstream v1.33.0 (commit `cf6171c`) needs all 18 patches, applied in this order:
   `running` counts setups and sessions; `deferred_waiting` counts setup holds in
   the retry queue, also included in `retrying`. Due retries retain priority/age
   ordering and take the next free slot. WIP accounting and install slot counts stay
-  unchanged. The normal updater builds, signs, drains and restarts all three profiles
+  unchanged. Since mac26 the patch also keeps `tick completed` at INFO on every poll:
+  upstream 1.33 lowers an unchanged summary to DEBUG, the watchdog restarts a Sortie
+  whose log shows no tick for ten minutes, and `runs-report.py` and `wip-metrics.py`
+  measure time by the same lines. The normal updater builds, signs, drains and restarts all three profiles
   from green main; local fixtures do not establish installed delivery.
 
 - `sortie-dispatch-reserve.patch` (mac23): hold dispatch and retries when completed
@@ -362,7 +365,7 @@ cd sortie
 git checkout v1.33.0
 git apply <template>/sortie-latest-check-run.patch <template>/sortie-codex-maxline.patch <template>/sortie-priority-labels.patch <template>/sortie-setup-defer.patch <template>/sortie-review-ci-hold.patch <template>/sortie-session-budget.patch <template>/sortie-trusted-authors.patch <template>/sortie-token-file.patch <template>/sortie-handoff-aliases.patch <template>/sortie-retry-priority.patch <template>/sortie-admission.patch <template>/sortie-merge-terminal.patch <template>/sortie-blocker-resume.patch <template>/sortie-credential-probe.patch <template>/sortie-setup-slots.patch <template>/sortie-dispatch-reserve.patch <template>/sortie-merge-handoff.patch <template>/sortie-antigravity-usage.patch
 go test ./internal/scm/github
-go test ./internal/orchestrator -run 'TestSetupDeferral|TestWorkspacePreparationBudget|TestReviewDeferr|TestHandleWorkerExit|TestHandleRetryTimer|TestUntrustedAuthors|TestTrustedAuthors|TestRetryPriority|TestAdmission|TestMergeCompletionClosed|TestNativeBlockerResume|TestCredentialProbe_|TestSetupSlots|TestDispatchReserve|TestAutoMergeHandoff'
+go test ./internal/orchestrator -run 'TestSetupDeferral|TestWorkspacePreparationBudget|TestReviewDeferr|TestHandleWorkerExit|TestHandleRetryTimer|TestUntrustedAuthors|TestTrustedAuthors|TestRetryPriority|TestAdmission|TestMergeCompletionClosed|TestNativeBlockerResume|TestCredentialProbe_|TestSetupSlots|TestTickLogging|TestDispatchReserve|TestAutoMergeHandoff'
 go test ./internal/workspace -run 'TestPrepare|TestHookEnv'
 go test ./internal/agent/claude ./internal/agent/agentcore
 go test ./internal/agent/clientprotocol/usagesource

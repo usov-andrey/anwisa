@@ -41,7 +41,7 @@ index e920aad5..bdf10002 100644
  		t.Fatalf("relabelled issues stayed parked: %v", state.Parked)
  	}
 diff --git a/internal/orchestrator/orchestrator.go b/internal/orchestrator/orchestrator.go
-index b8e2073e..42546bf2 100644
+index b8e2073e..cd9e1e64 100644
 --- a/internal/orchestrator/orchestrator.go
 +++ b/internal/orchestrator/orchestrator.go
 @@ -5,6 +5,7 @@
@@ -60,17 +60,20 @@ index b8e2073e..42546bf2 100644
  )
  
  // WorkflowManager provides the current workflow config and prompt template.
-@@ -387,6 +389,9 @@ type Orchestrator struct {
- 	// completed" record, nil before the first. Read and written only by
+@@ -383,10 +385,8 @@ type Orchestrator struct {
  	// handleTick.
- 	lastTickSummary []slog.Attr
-+
+ 	reportedAdvisories []config.Advisory
+ 
+-	// lastTickSummary holds the attributes of the most recent "tick
+-	// completed" record, nil before the first. Read and written only by
+-	// handleTick.
+-	lastTickSummary []slog.Attr
 +	// A completed setup can leave admitted work waiting until the next poll.
 +	setupSlotFreed bool
  }
  
  // NewOrchestrator creates an [Orchestrator] with all dependencies wired.
-@@ -735,6 +740,9 @@ func (o *Orchestrator) handleWorkerExit(ctx context.Context, workerExit WorkerRe
+@@ -735,6 +735,9 @@ func (o *Orchestrator) handleWorkerExit(ctx context.Context, workerExit WorkerRe
  	rates := o.workflowManager.Rates()
  	o.updateRouter(cfg)
  	for _, result := range exits {
@@ -80,7 +83,7 @@ index b8e2073e..42546bf2 100644
  		outcome := HandleWorkerExit(o.state, result, HandleWorkerExitParams{
  			Rates:                             rates,
  			Store:                             o.store,
-@@ -825,11 +833,19 @@ func (o *Orchestrator) Run(ctx context.Context) {
+@@ -825,11 +828,19 @@ func (o *Orchestrator) Run(ctx context.Context) {
  		case <-tickTimer.C:
  			o.handleTick(ctx)
  			interval := time.Duration(o.state.PollIntervalMS) * time.Millisecond
@@ -100,7 +103,7 @@ index b8e2073e..42546bf2 100644
  
  		case issueID := <-o.retryTimerCh:
  			o.handleRetryTimer(ctx, issueID)
-@@ -1086,6 +1102,8 @@ func (o *Orchestrator) reactionWatchWindows(cfg config.ServiceConfig) map[string
+@@ -1086,6 +1097,8 @@ func (o *Orchestrator) reactionWatchWindows(cfg config.ServiceConfig) map[string
  // fails, keeping state aligned with the tracker using last-known-good
  // config. Dispatch is the only step gated on preflight success.
  func (o *Orchestrator) handleTick(ctx context.Context) {
@@ -109,7 +112,7 @@ index b8e2073e..42546bf2 100644
  	tickStart := time.Now()
  	pollResult := outcomeSuccess
  	defer func() {
-@@ -1261,10 +1279,20 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
+@@ -1261,10 +1274,20 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
  	}
  	held := newHeldPass(o.state.Held, passStart, spendHoldEntry(spendHold, o.state.SpendCeilings), usageHold)
  
@@ -130,7 +133,7 @@ index b8e2073e..42546bf2 100644
  		if GlobalAvailableSlots(o.state.MaxConcurrentAgents, len(o.state.Running)) == 0 {
  			held.holdEligible(input[i:], o.state, activeSet, terminalSet, HeldEntry{
  				Reason: SkipAgentSlotsFull,
-@@ -1535,6 +1563,7 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
+@@ -1535,6 +1558,7 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
  		)
  	}
  
@@ -138,7 +141,7 @@ index b8e2073e..42546bf2 100644
  	summary := []slog.Attr{
  		slog.Int("candidates", len(sorted)),
  		slog.Int("dispatched", dispatched),
-@@ -1543,6 +1572,7 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
+@@ -1543,18 +1567,16 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
  		slog.Int("dispatched_by_fallback", dispatchedByFallback),
  		slog.Int("running", len(o.state.Running)),
  		slog.Int("retrying", len(o.state.RetryAttempts)),
@@ -146,7 +149,22 @@ index b8e2073e..42546bf2 100644
  		slog.Int("held_by_blockers", heldByBlockers),
  		slog.Int("blockers_unresolved", blockersUnresolvedHeld),
  		slog.Int("blockers_not_read", blockersNotReadHeld),
-@@ -2789,3 +2819,23 @@ func (o *Orchestrator) RefreshFunc() func() bool {
+ 		slog.Int("blockers_incomplete", blockersIncompleteHeld),
+ 		slog.Int("budget_exhausted", len(o.state.BudgetExhausted)),
+ 	}
+-	level := slog.LevelInfo
+-	if slices.EqualFunc(o.lastTickSummary, summary, slog.Attr.Equal) {
+-		level = slog.LevelDebug
+-	}
+-	o.lastTickSummary = summary
+-	o.logger.LogAttrs(ctx, level, "tick completed", summary...)
++	// Every poll logs at info, changed or not: the watchdog takes a missing
++	// record for a hung process, and the reports measure time by them.
++	o.logger.LogAttrs(ctx, slog.LevelInfo, "tick completed", summary...)
+ 
+ 	o.pruneAttentionAcknowledgements(ctx)
+ 	o.notifyObservers()
+@@ -2789,3 +2811,23 @@ func (o *Orchestrator) RefreshFunc() func() bool {
  		}
  	}
  }
@@ -170,6 +188,30 @@ index b8e2073e..42546bf2 100644
 +	}
 +	return count
 +}
+diff --git a/internal/orchestrator/orchestrator_test.go b/internal/orchestrator/orchestrator_test.go
+index 2eaa8b9b..6c50ed7f 100644
+--- a/internal/orchestrator/orchestrator_test.go
++++ b/internal/orchestrator/orchestrator_test.go
+@@ -2766,7 +2766,9 @@ func TestOrchestratorPreflightFailure(t *testing.T) {
+ 
+ func (e errorString) Error() string { return string(e) }
+ 
+-func TestTickLogging_TickCompletedLevelFollowsSummaryChange(t *testing.T) {
++// An unchanged summary logs at info like a changed one: the watchdog restarts
++// a Sortie whose log shows no completed tick for ten minutes.
++func TestTickLogging_EveryPollLogsTickCompletedAtInfo(t *testing.T) {
+ 	t.Parallel()
+ 
+ 	cfg := config.ServiceConfig{
+@@ -2800,7 +2802,7 @@ func TestTickLogging_TickCompletedLevelFollowsSummaryChange(t *testing.T) {
+ 		PreflightParams: pf,
+ 	})
+ 
+-	for i, want := range []string{"INFO", "DEBUG", "INFO"} {
++	for i, want := range []string{"INFO", "INFO", "INFO"} {
+ 		if i == 2 {
+ 			fetched = []domain.Issue{{ID: "1", Identifier: "T-1", State: "Backlog"}}
+ 		}
 diff --git a/internal/orchestrator/retry_priority.go b/internal/orchestrator/retry_priority.go
 index b5926917..2b8a6751 100644
 --- a/internal/orchestrator/retry_priority.go

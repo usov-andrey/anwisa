@@ -22,7 +22,7 @@ in the following application order (files under scripts/anwisa/mac/):
 12. sortie-merge-terminal.patch: finish terminal writes after keyword closure, retain retries for failed writes and release watchers on confirmed cancellation.
 13. sortie-blocker-resume.patch: resume agent-blocked parks once all native blockers close and record the blockers once per park.
 14. sortie-credential-probe.patch: cap credential probes and graceful shutdown, retry timed-out stages without a failed run and distinguish safeguard refusals.
-15. sortie-setup-slots.patch: keep setup holds until due, drain completed workers before slot checks, wake intake on deferral and report deferred waiters separately.
+15. sortie-setup-slots.patch: keep setup holds until due, drain completed workers before slot checks, wake intake on deferral, report deferred waiters separately and log every completed tick at INFO.
 16. sortie-dispatch-reserve.patch: hold issues before dispatch using the selected rule's token reserve and deliver a budget-hold notice.
 17. sortie-merge-handoff.patch: merge only while the issue is unclaimed and in the handoff state, so a rework head never merges before its own review.
 18. sortie-antigravity-usage.patch: count each Antigravity turn's tokens with cache reads outside its input count, as a lower bound without subagents.

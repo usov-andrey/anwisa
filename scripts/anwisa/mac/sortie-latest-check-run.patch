@@ -1,8 +1,8 @@
 diff --git a/internal/scm/github/ci.go b/internal/scm/github/ci.go
-index e56877be..a853206e 100644
+index 09e704d9..b105779e 100644
 --- a/internal/scm/github/ci.go
 +++ b/internal/scm/github/ci.go
-@@ -40,6 +40,43 @@ type githubCheckRun struct {
+@@ -39,6 +39,43 @@ type githubCheckRun struct {
  	App        *checkRunApp `json:"app"`
  }
  
@@ -46,7 +46,7 @@ index e56877be..a853206e 100644
  type checkRunApp struct {
  	Slug string `json:"slug"`
  }
-@@ -132,6 +169,7 @@ func (p *GitHubCIProvider) FetchCIStatus(ctx context.Context, ref string) (domai
+@@ -109,6 +146,7 @@ func (p *GitHubCIProvider) FetchCIStatus(ctx context.Context, owner, repo, ref s
  	if err != nil {
  		return domain.CIResult{}, scmcore.ToCIError(fmt.Errorf("fetching checks for ref %q: %w", ref, err))
  	}
@@ -56,7 +56,7 @@ index e56877be..a853206e 100644
  	for i, gh := range raw {
 diff --git a/internal/scm/github/latest_check_runs_test.go b/internal/scm/github/latest_check_runs_test.go
 new file mode 100644
-index 00000000..191d38c8
+index 00000000..3f237ea0
 --- /dev/null
 +++ b/internal/scm/github/latest_check_runs_test.go
 @@ -0,0 +1,75 @@
@@ -136,10 +136,10 @@ index 00000000..191d38c8
 +	}
 +}
 diff --git a/internal/scm/github/merge.go b/internal/scm/github/merge.go
-index 9cedbefc..72a55e10 100644
+index 5aa193c3..6d8148be 100644
 --- a/internal/scm/github/merge.go
 +++ b/internal/scm/github/merge.go
-@@ -201,6 +201,7 @@ func (a *GitHubSCMAdapter) GetCIStatus(ctx context.Context, prNumber int, owner,
+@@ -202,6 +202,7 @@ func (a *GitHubSCMAdapter) GetCIStatus(ctx context.Context, prNumber int, owner,
  		return "", scmcore.AsSCMError(checksErr)
  	}
  

@@ -1,8 +1,8 @@
 diff --git a/internal/agent/codex/codex.go b/internal/agent/codex/codex.go
-index e105468..0c8687d 100644
+index 1bfcff07..6dae8311 100644
 --- a/internal/agent/codex/codex.go
 +++ b/internal/agent/codex/codex.go
-@@ -536,7 +536,10 @@ func (a *CodexAdapter) StartSession(ctx context.Context, params domain.StartSess
+@@ -580,7 +580,10 @@ func (a *CodexAdapter) StartSession(ctx context.Context, params domain.StartSess
  	state.inbox = jsonrpc.NewInbox[jsonrpc.Message]()
  	state.readerDone = make(chan struct{})
  
@@ -16,7 +16,7 @@ index e105468..0c8687d 100644
  	go watchTermination(state)
 diff --git a/internal/agent/codex/maxline_mac.go b/internal/agent/codex/maxline_mac.go
 new file mode 100644
-index 0000000..67adb3a
+index 00000000..67adb3a9
 --- /dev/null
 +++ b/internal/agent/codex/maxline_mac.go
 @@ -0,0 +1,5 @@

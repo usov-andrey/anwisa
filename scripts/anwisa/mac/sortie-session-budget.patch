@@ -1,9 +1,9 @@
 diff --git a/internal/orchestrator/workspace_budget_mac_test.go b/internal/orchestrator/workspace_budget_mac_test.go
 new file mode 100644
-index 0000000..5f0507e
+index 00000000..d5a42c89
 --- /dev/null
 +++ b/internal/orchestrator/workspace_budget_mac_test.go
-@@ -0,0 +1,241 @@
+@@ -0,0 +1,242 @@
 +package orchestrator
 +
 +import (
@@ -19,8 +19,9 @@ index 0000000..5f0507e
 +
 +	"github.com/sortie-ai/sortie/internal/config"
 +	"github.com/sortie-ai/sortie/internal/domain"
-+	"github.com/sortie-ai/sortie/internal/persistence"
 +	"github.com/sortie-ai/sortie/internal/prompt"
++	"github.com/sortie-ai/sortie/internal/storage"
++	"github.com/sortie-ai/sortie/internal/storage/sqlite"
 +	"github.com/sortie-ai/sortie/internal/workspace"
 +)
 +
@@ -33,7 +34,7 @@ index 0000000..5f0507e
 +	// All setup, exit handling, persistence and retry code is production code.
 +	t.Setenv("SORTIE_FIXTURE_PIN", strings.Repeat("0", 40))
 +	ctx := context.Background()
-+	store, err := persistence.Open(ctx, filepath.Join(t.TempDir(), "sortie.db"))
++	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "sortie.db"))
 +	if err != nil {
 +		t.Fatal(err)
 +	}
@@ -71,10 +72,10 @@ index 0000000..5f0507e
 +
 +func TestWorkspacePreparationBudget(t *testing.T) {
 +	prep := "workspace preparation: hook run: exit_code=1"
-+	assertStartFailureBudget(t, persistence.RunHistory{Status: "failed", Error: &prep, RuleName: "review"})
++	assertStartFailureBudget(t, storage.RunHistory{Status: "failed", Error: &prep, RuleName: "review"})
 +	t.Run("conservative-neighbors", func(t *testing.T) {
 +		ctx := context.Background()
-+		store, err := persistence.Open(ctx, filepath.Join(t.TempDir(), "sortie.db"))
++		store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "sortie.db"))
 +		if err != nil {
 +			t.Fatal(err)
 +		}
@@ -83,7 +84,7 @@ index 0000000..5f0507e
 +			t.Fatal(err)
 +		}
 +		agentError := "agent: workspace preparation: hook run: exit_code=1"
-+		for _, run := range []persistence.RunHistory{
++		for _, run := range []storage.RunHistory{
 +			{Status: "failed"}, {Status: "failed", Error: &agentError},
 +			{Status: "succeeded", Error: &prep}, {Status: "failed", Error: &prep, TurnsCompleted: 1},
 +			{Status: "failed", Error: &prep, UnaccountedTurns: 1},
@@ -106,7 +107,7 @@ index 0000000..5f0507e
 +
 +// assertStartFailureBudget fills budgets with copies of failure next to real
 +// agent sessions and checks the count, the per-tick hold and retry admission.
-+func assertStartFailureBudget(t *testing.T, failure persistence.RunHistory) {
++func assertStartFailureBudget(t *testing.T, failure storage.RunHistory) {
 +	t.Helper()
 +	for _, tc := range []struct {
 +		name               string
@@ -119,7 +120,7 @@ index 0000000..5f0507e
 +	} {
 +		t.Run(tc.name, func(t *testing.T) {
 +			ctx := context.Background()
-+			store, err := persistence.Open(ctx, filepath.Join(t.TempDir(), "sortie.db"))
++			store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "sortie.db"))
 +			if err != nil {
 +				t.Fatal(err)
 +			}
@@ -128,7 +129,7 @@ index 0000000..5f0507e
 +				t.Fatal(err)
 +			}
 +			issue := candidateIssue("1150", "1150", "To Do")
-+			appendRun := func(run persistence.RunHistory) {
++			appendRun := func(run storage.RunHistory) {
 +				t.Helper()
 +				run.IssueID, run.Identifier = issue.ID, issue.Identifier
 +				run.StartedAt, run.CompletedAt = time.Now().UTC().Format(time.RFC3339), time.Now().UTC().Format(time.RFC3339)
@@ -141,7 +142,7 @@ index 0000000..5f0507e
 +			}
 +			// Ordinary failed agent sessions count even without measured spend.
 +			for i := 0; i < tc.real; i++ {
-+				appendRun(persistence.RunHistory{Status: "failed", TurnsCompleted: 1})
++				appendRun(storage.RunHistory{Status: "failed", TurnsCompleted: 1})
 +			}
 +			count, err := store.CountRunHistoryByIssue(ctx, issue.ID)
 +			if err != nil || count != tc.want {
@@ -186,7 +187,7 @@ index 0000000..5f0507e
 +// when the provider answers the probe with a usage limit.
 +func TestCredentialStartBudget(t *testing.T) {
 +	ctx := context.Background()
-+	store, err := persistence.Open(ctx, filepath.Join(t.TempDir(), "sortie.db"))
++	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "sortie.db"))
 +	if err != nil {
 +		t.Fatal(err)
 +	}
@@ -218,7 +219,7 @@ index 0000000..5f0507e
 +
 +	t.Run("conservative-neighbors", func(t *testing.T) {
 +		ctx := context.Background()
-+		store, err := persistence.Open(ctx, filepath.Join(t.TempDir(), "sortie.db"))
++		store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "sortie.db"))
 +		if err != nil {
 +			t.Fatal(err)
 +		}
@@ -229,7 +230,7 @@ index 0000000..5f0507e
 +		turnFailed := "agent session start: agent: turn_failed: the model rejected the request"
 +		unanchored := "agent: credential_unverified: the agent runtime refused its credential"
 +		later := "agent turn: agent: credential_unverified: the agent runtime refused its credential"
-+		for _, run := range []persistence.RunHistory{
++		for _, run := range []storage.RunHistory{
 +			{Status: "failed", Error: &turnFailed}, {Status: "failed", Error: &unanchored}, {Status: "failed", Error: &later},
 +			{Status: "succeeded", Error: failure.Error}, {Status: "failed", Error: failure.Error, TurnsCompleted: 1},
 +		} {
@@ -245,22 +246,22 @@ index 0000000..5f0507e
 +		}
 +	})
 +}
-diff --git a/internal/persistence/run_history.go b/internal/persistence/run_history.go
-index 36a661b..ab5fdc2 100644
---- a/internal/persistence/run_history.go
-+++ b/internal/persistence/run_history.go
-@@ -333,12 +333,26 @@ func (s *Store) RecordRunStageResult(ctx context.Context, runID int64, targetRul
+diff --git a/internal/storage/sqlite/run_history.go b/internal/storage/sqlite/run_history.go
+index 76ee2e7b..ce673ba2 100644
+--- a/internal/storage/sqlite/run_history.go
++++ b/internal/storage/sqlite/run_history.go
+@@ -660,12 +660,26 @@ func (s *Store) RecordRunStageResult(ctx context.Context, runID int64, targetRul
  	return nil
  }
  
 -// CountRunHistoryByIssue returns the number of entries for the issue, or
--// (0, nil) when none exist.
+-// (0, nil) when none exist. Rows with status "usage_limited" are not counted.
 +// sessionBudgetRow excludes only failures produced before StartSession, including
-+// historical rows. The worker owns these anchored error prefixes; unknown failures
-+// and any evidence of agent work remain chargeable. Keep diagnostic rows intact.
-+// A credential probe that did not verify (for example a provider usage limit)
-+// started no agent session; its own request spend stays in the token ceiling.
-+const sessionBudgetRow = `NOT (
++// historical rows, and runs that ended in a provider usage limit. The worker owns
++// these anchored error prefixes; unknown failures and any evidence of agent work
++// remain chargeable. Keep diagnostic rows intact. A credential probe that did not
++// verify started no agent session; its own request spend stays in the token ceiling.
++const sessionBudgetRow = `status <> 'usage_limited' AND NOT (
 +    status = 'failed' AND turns_completed = 0 AND ((
 +        COALESCE(error, '') GLOB 'workspace preparation: *'
 +        AND unaccounted_turns = 0
@@ -270,20 +271,20 @@ index 36a661b..ab5fdc2 100644
 +)`
 +
 +// CountRunHistoryByIssue returns the chargeable session count for the issue,
-+// or (0, nil) when none exist.
++// or (0, nil) when none exist. Rows with status "usage_limited" are not counted.
  func (s *Store) CountRunHistoryByIssue(ctx context.Context, issueID string) (int, error) {
  	var count int
  	err := s.db.QueryRowContext(ctx,
--		`SELECT COUNT(*) FROM run_history WHERE issue_id = ?`, issueID,
+-		`SELECT COUNT(*) FROM run_history WHERE issue_id = ? AND status <> 'usage_limited'`, issueID,
 +		`SELECT COUNT(*) FROM run_history WHERE issue_id = ? AND `+sessionBudgetRow, issueID,
  	).Scan(&count)
  	if err != nil {
  		return 0, fmt.Errorf("count run history by issue %q: %w", issueID, err)
-@@ -466,7 +480,7 @@ func (s *Store) QueryBudgetExhaustedIssues(ctx context.Context, candidateIDs []s
+@@ -794,7 +808,7 @@ func (s *Store) QueryBudgetExhaustedIssues(ctx context.Context, candidateIDs []s
  	args = append(args, maxSessions)
  
  	query := fmt.Sprintf( //nolint:gosec // placeholders is "?,?,..." built from len(candidateIDs); no user data in format string
--		`SELECT issue_id, COUNT(*) FROM run_history WHERE issue_id IN (%s) GROUP BY issue_id HAVING COUNT(*) >= ?`,
+-		`SELECT issue_id, COUNT(*) FROM run_history WHERE issue_id IN (%s) AND status <> 'usage_limited' GROUP BY issue_id HAVING COUNT(*) >= ?`,
 +		`SELECT issue_id, COUNT(*) FROM run_history WHERE issue_id IN (%s) AND `+sessionBudgetRow+` GROUP BY issue_id HAVING COUNT(*) >= ?`,
  		placeholders,
  	)

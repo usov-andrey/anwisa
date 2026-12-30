@@ -1,6 +1,6 @@
 diff --git a/internal/scm/github/priority_labels.go b/internal/scm/github/priority_labels.go
 new file mode 100644
-index 0000000..aa19e23
+index 00000000..aa19e238
 --- /dev/null
 +++ b/internal/scm/github/priority_labels.go
 @@ -0,0 +1,68 @@
@@ -72,95 +72,9 @@ index 0000000..aa19e23
 +	}
 +	return issue
 +}
-diff --git a/internal/scm/github/tracker.go b/internal/scm/github/tracker.go
-index 412fe24..a8ec6bc 100644
---- a/internal/scm/github/tracker.go
-+++ b/internal/scm/github/tracker.go
-@@ -60,6 +60,8 @@ type GitHubAdapter struct {
- 	metrics     domain.Metrics
- 	etagCache   *etagCache
- 	model       *issuekit.LabelStateModel
-+	// priorityLabels maps a lowercased label to a dispatch priority (mac3).
-+	priorityLabels map[string]int
- }
- 
- // NewGitHubAdapter creates a [GitHubAdapter] from adapter configuration.
-@@ -149,14 +151,20 @@ func NewGitHubAdapter(config map[string]any) (domain.TrackerAdapter, error) {
- 		}
- 	}
- 
-+	priorityLabels, err := parsePriorityLabels(config)
-+	if err != nil {
-+		return nil, err
-+	}
-+
- 	return &GitHubAdapter{
--		StateSource: source,
--		client:      newGitHubClient(endpoint, apiKey, userAgent),
--		owner:       owner,
--		repo:        repo,
--		queryFilter: queryFilter,
--		etagCache:   newETagCache(etagCacheSize),
--		model:       issuekit.NewLabelStateModel(source, slog.Default()),
-+		StateSource:    source,
-+		client:         newGitHubClient(endpoint, apiKey, userAgent),
-+		owner:          owner,
-+		repo:           repo,
-+		queryFilter:    queryFilter,
-+		etagCache:      newETagCache(etagCacheSize),
-+		model:          issuekit.NewLabelStateModel(source, slog.Default()),
-+		priorityLabels: priorityLabels,
- 	}, nil
- }
- 
-@@ -213,7 +221,7 @@ func (a *GitHubAdapter) fetchCandidatesViaIssues(ctx context.Context, states iss
- 			if isPullRequest(gi) {
- 				continue
- 			}
--			issue := normalizeIssue(gi, a.model, states)
-+			issue := a.normalize(gi, states)
- 			a.qualifyDisplayID(&issue)
- 			issue.Comments = nil
- 			issues = append(issues, issue)
-@@ -263,7 +271,7 @@ func (a *GitHubAdapter) fetchCandidatesViaSearch(ctx context.Context, states iss
- 			if isPullRequest(gi) {
- 				continue
- 			}
--			issue := normalizeIssue(gi, a.model, states)
-+			issue := a.normalize(gi, states)
- 			a.qualifyDisplayID(&issue)
- 			issue.Comments = nil
- 			issues = append(issues, issue)
-@@ -320,7 +328,7 @@ func (a *GitHubAdapter) FetchIssueByID(ctx context.Context, issueID string) (dom
- 			}
- 		}
- 
--		fetchedIssue := normalizeIssue(gi, a.model, states)
-+		fetchedIssue := a.normalize(gi, states)
- 		a.qualifyDisplayID(&fetchedIssue)
- 
- 		fetchedIssue.BlockedBy, err = a.fetchBlockers(ctx, issueID, states)
-@@ -502,7 +510,7 @@ func (a *GitHubAdapter) fetchOpenIssuesByStates(ctx context.Context, stateSet ma
- 			if isPullRequest(gi) {
- 				continue
- 			}
--			issue := normalizeIssue(gi, a.model, states)
-+			issue := a.normalize(gi, states)
- 			a.qualifyDisplayID(&issue)
- 			if _, ok := stateSet[issue.State]; !ok {
- 				continue
-@@ -556,7 +564,7 @@ func (a *GitHubAdapter) fetchClosedIssuesByLabel(ctx context.Context, label stri
- 			if isPullRequest(gi) {
- 				continue
- 			}
--			issue := normalizeIssue(gi, a.model, states)
-+			issue := a.normalize(gi, states)
- 			a.qualifyDisplayID(&issue)
- 			if _, dup := seen[issue.Identifier]; dup {
- 				continue
 diff --git a/internal/scm/github/priority_labels_test.go b/internal/scm/github/priority_labels_test.go
 new file mode 100644
-index 0000000..e543a08
+index 00000000..986bd1b9
 --- /dev/null
 +++ b/internal/scm/github/priority_labels_test.go
 @@ -0,0 +1,75 @@
@@ -239,3 +153,82 @@ index 0000000..e543a08
 +		}
 +	}
 +}
+diff --git a/internal/scm/github/tracker.go b/internal/scm/github/tracker.go
+index 59bbadcc..e4603703 100644
+--- a/internal/scm/github/tracker.go
++++ b/internal/scm/github/tracker.go
+@@ -69,6 +69,8 @@ type GitHubAdapter struct {
+ 	etagCache   *etagCache
+ 	model       *issuekit.LabelStateModel
+ 	access      *scmcore.WriteAccessCache
++	// priorityLabels maps a lowercased label to a dispatch priority (mac3).
++	priorityLabels map[string]int
+ }
+ 
+ // NewGitHubAdapter creates a [GitHubAdapter] from adapter configuration.
+@@ -159,6 +161,11 @@ func NewGitHubAdapter(config map[string]any) (domain.TrackerAdapter, error) {
+ 		}
+ 	}
+ 
++	priorityLabels, err := parsePriorityLabels(config)
++	if err != nil {
++		return nil, err
++	}
++
+ 	adapter := &GitHubAdapter{
+ 		StateSource: source,
+ 		client:      newGitHubClient(endpoint, apiKey, userAgent),
+@@ -168,6 +175,8 @@ func NewGitHubAdapter(config map[string]any) (domain.TrackerAdapter, error) {
+ 		projectURL:  webBase(endpoint) + "/" + owner + "/" + repo,
+ 		etagCache:   newETagCache(etagCacheSize),
+ 		model:       issuekit.NewLabelStateModel(source, slog.Default()),
++
++		priorityLabels: priorityLabels,
+ 	}
+ 	adapter.access = scmcore.NewWriteAccessCache(adapter.lookupWriteAccess)
+ 	return adapter, nil
+@@ -231,7 +240,7 @@ func (a *GitHubAdapter) fetchCandidatesViaIssues(ctx context.Context, states iss
+ 			if isPullRequest(gi) {
+ 				continue
+ 			}
+-			issue := normalizeIssue(gi, a.model, states)
++			issue := a.normalize(gi, states)
+ 			a.qualifyDisplayID(&issue)
+ 			issue.Comments = nil
+ 			issues = append(issues, issue)
+@@ -281,7 +290,7 @@ func (a *GitHubAdapter) fetchCandidatesViaSearch(ctx context.Context, states iss
+ 			if isPullRequest(gi) {
+ 				continue
+ 			}
+-			issue := normalizeIssue(gi, a.model, states)
++			issue := a.normalize(gi, states)
+ 			a.qualifyDisplayID(&issue)
+ 			issue.Comments = nil
+ 			issues = append(issues, issue)
+@@ -338,7 +347,7 @@ func (a *GitHubAdapter) FetchIssueByID(ctx context.Context, issueID string) (dom
+ 			}
+ 		}
+ 
+-		fetchedIssue := normalizeIssue(gi, a.model, states)
++		fetchedIssue := a.normalize(gi, states)
+ 		a.qualifyDisplayID(&fetchedIssue)
+ 
+ 		fetchedIssue.BlockedBy, err = a.fetchBlockers(ctx, issueID, states)
+@@ -520,7 +529,7 @@ func (a *GitHubAdapter) fetchOpenIssuesByStates(ctx context.Context, stateSet ma
+ 			if isPullRequest(gi) {
+ 				continue
+ 			}
+-			issue := normalizeIssue(gi, a.model, states)
++			issue := a.normalize(gi, states)
+ 			a.qualifyDisplayID(&issue)
+ 			if _, ok := stateSet[issue.State]; !ok {
+ 				continue
+@@ -574,7 +583,7 @@ func (a *GitHubAdapter) fetchClosedIssuesByLabel(ctx context.Context, label stri
+ 			if isPullRequest(gi) {
+ 				continue
+ 			}
+-			issue := normalizeIssue(gi, a.model, states)
++			issue := a.normalize(gi, states)
+ 			a.qualifyDisplayID(&issue)
+ 			if _, dup := seen[issue.Identifier]; dup {
+ 				continue

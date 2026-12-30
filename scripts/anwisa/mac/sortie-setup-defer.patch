@@ -1,8 +1,8 @@
 diff --git a/internal/orchestrator/exit.go b/internal/orchestrator/exit.go
-index acfdba2..ba258ee 100644
+index 2da8331a..f384bc43 100644
 --- a/internal/orchestrator/exit.go
 +++ b/internal/orchestrator/exit.go
-@@ -261,6 +261,43 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
+@@ -297,6 +297,39 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
  		}
  	}
  
@@ -14,7 +14,7 @@ index acfdba2..ba258ee 100644
 +		errors.Is(workerResult.Error, workspace.ErrSetupDeferred) {
 +		if ctx.Err() != nil || entry.PendingCleanup {
 +			delete(state.Claimed, workerResult.IssueID)
-+			return
++			return ""
 +		}
 +		if retrySlotIncumbent(state, workerResult.IssueID) == nil {
 +			ScheduleRetry(state, ScheduleRetryParams{
@@ -22,43 +22,39 @@ index acfdba2..ba258ee 100644
 +				DisplayID: entry.Issue.DisplayID, Attempt: normalizeAttempt(entry.RetryAttempt),
 +				DelayMS: 60_000, Error: workspace.ErrSetupDeferred.Error(), LastSSHHost: workerResult.SSHHost,
 +				ContinuationContext: entry.ContinuationContext, ReactionKind: entry.ReactionKind,
-+				AgentKind: entry.AgentKind, RuleName: entry.RuleName,
++				Continuation: entry.Continuation,
++				AgentKind:    entry.AgentKind, ConfiguredModel: entry.ConfiguredModel, RuleName: entry.RuleName,
 +				StageLineage: entry.StageLineage, RuleSettingsApplied: entry.RuleSettingsApplied,
 +				TemplateID: entry.TemplateID, Logger: log,
++				IssueIdentity: issueIdentityOf(entry.Issue), Trigger: triggerError,
 +			}, params.OnRetryFire)
 +			retry := state.RetryAttempts[workerResult.IssueID]
 +			if !isKnownReactionKind(retry.ReactionKind) {
-+				if err := params.Store.SaveRetryEntry(ctx, persistence.RetryEntry{
-+					IssueID: retry.IssueID, Identifier: retry.Identifier,
-+					Attempt: retry.Attempt, DueAtMs: retry.DueAtMS, Error: stringPtr(retry.Error),
-+					RuleName: retry.RuleName, TemplateID: retry.TemplateID, AgentKind: retry.AgentKind,
-+					StagePrevious:        retry.StageLineage.PreviousRule,
-+					StagePreviousOutcome: retry.StageLineage.PreviousOutcome, ChainID: retry.StageLineage.ChainID,
-+				}); err != nil {
++				if err := params.Store.SaveRetryEntry(ctx, retryEntryRow(retry)); err != nil {
 +					log.Error("failed to persist setup deferral", slog.Any("error", err))
 +				}
 +			}
 +		}
 +		log.Info("setup deferred without consuming a session")
-+		return
++		return ""
 +	}
 +
  	now := time.Now().UTC()
  	if params.NowFunc != nil {
  		now = params.NowFunc().UTC()
 diff --git a/internal/orchestrator/retry.go b/internal/orchestrator/retry.go
-index 51c7a74..8642e1f 100644
+index efb13d52..f57f8118 100644
 --- a/internal/orchestrator/retry.go
 +++ b/internal/orchestrator/retry.go
-@@ -13,6 +13,7 @@
- 	"github.com/sortie-ai/sortie/internal/notify/route"
- 	"github.com/sortie-ai/sortie/internal/persistence"
+@@ -15,6 +15,7 @@
+ 	"github.com/sortie-ai/sortie/internal/pricing"
  	"github.com/sortie-ai/sortie/internal/prompt"
+ 	"github.com/sortie-ai/sortie/internal/storage"
 +	"github.com/sortie-ai/sortie/internal/workspace"
  )
  
  // pausedRetryMaxDwell bounds how long a known-reaction retry may be
-@@ -581,6 +582,27 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+@@ -751,6 +752,27 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
  		return
  	}
  
@@ -84,14 +80,14 @@ index 51c7a74..8642e1f 100644
 +	}
 +
  	if !HasAvailableSlots(state, issue.State) {
- 		nextAttempt := popped.Attempt + 1
- 		delayMS := computeBackoffDelay(nextAttempt, params.MaxRetryBackoffMS)
+ 		if popped.holdRearmed {
+ 			log.Warn("no available orchestrator slots, rescheduling retry",
 diff --git a/internal/orchestrator/setup_defer_test.go b/internal/orchestrator/setup_defer_test.go
 new file mode 100644
-index 0000000..df44763
+index 00000000..204b75e2
 --- /dev/null
 +++ b/internal/orchestrator/setup_defer_test.go
-@@ -0,0 +1,325 @@
+@@ -0,0 +1,326 @@
 +package orchestrator
 +
 +import (
@@ -108,8 +104,9 @@ index 0000000..df44763
 +
 +	"github.com/sortie-ai/sortie/internal/config"
 +	"github.com/sortie-ai/sortie/internal/domain"
-+	"github.com/sortie-ai/sortie/internal/persistence"
 +	"github.com/sortie-ai/sortie/internal/prompt"
++	"github.com/sortie-ai/sortie/internal/storage"
++	"github.com/sortie-ai/sortie/internal/storage/sqlite"
 +	"github.com/sortie-ai/sortie/internal/workspace"
 +)
 +
@@ -126,7 +123,7 @@ index 0000000..df44763
 +func testSetupDeferralPreservesReviewReserve(t *testing.T, snapshot string) {
 +	ctx := context.Background()
 +	root := t.TempDir()
-+	store, err := persistence.Open(ctx, filepath.Join(root, "sortie.db"))
++	store, err := sqlite.Open(ctx, filepath.Join(root, "sortie.db"))
 +	if err != nil {
 +		t.Fatal(err)
 +	}
@@ -137,7 +134,7 @@ index 0000000..df44763
 +	issue := candidateIssue("42", "42", "To Do")
 +	issue.Labels = []string{"anwisa:sortie", "anwisa:stage-review"}
 +	for i := 0; i < 26; i++ {
-+		if _, err := store.AppendRunHistory(ctx, persistence.RunHistory{
++		if _, err := store.AppendRunHistory(ctx, storage.RunHistory{
 +			IssueID: issue.ID, Identifier: issue.Identifier, Status: "succeeded",
 +			StartedAt: time.Now().UTC().Format(time.RFC3339), CompletedAt: time.Now().UTC().Format(time.RFC3339),
 +		}); err != nil {
@@ -211,7 +208,7 @@ index 0000000..df44763
 +		ActiveStates: cfg.Tracker.ActiveStates, MaxSessions: 28, Logger: discardLogger(), Ctx: ctx,
 +		OnRetryFire:            noopRetryFire,
 +		AgentAdapterByKind:     func(string) (domain.AgentAdapter, error) { return agent, nil },
-+		ResolveAttemptSettings: func(DispatchResolution, string) AttemptSettings { return AttemptSettings{} },
++		ResolveAttemptSettings: func(DispatchResolution) AttemptSettings { return AttemptSettings{} },
 +		MakeWorkerFn: func(_, _, _, _, _ string, _ domain.AgentAdapter, _ AttemptSettings) WorkerFunc {
 +			return func(ctx context.Context, issue domain.Issue, attempt *int) {
 +				RunWorkerAttempt(ctx, issue, attempt, deps)
@@ -305,7 +302,7 @@ index 0000000..df44763
 +func TestSetupDeferralReturnReleasesStageRetry(t *testing.T) {
 +	ctx := context.Background()
 +	root := t.TempDir()
-+	store, err := persistence.Open(ctx, filepath.Join(root, "sortie.db"))
++	store, err := sqlite.Open(ctx, filepath.Join(root, "sortie.db"))
 +	if err != nil {
 +		t.Fatal(err)
 +	}
@@ -387,7 +384,7 @@ index 0000000..df44763
 +		ActiveStates: cfg.Tracker.ActiveStates, Dispatch: cfg.Dispatch, MaxSessions: 28, Logger: discardLogger(), Ctx: ctx,
 +		OnRetryFire:            noopRetryFire,
 +		AgentAdapterByKind:     func(string) (domain.AgentAdapter, error) { return agent, nil },
-+		ResolveAttemptSettings: func(DispatchResolution, string) AttemptSettings { return AttemptSettings{} },
++		ResolveAttemptSettings: func(DispatchResolution) AttemptSettings { return AttemptSettings{} },
 +		MakeWorkerFn: func(_, _, _, _, _ string, _ domain.AgentAdapter, _ AttemptSettings) WorkerFunc {
 +			return func(ctx context.Context, issue domain.Issue, attempt *int) {
 +				dispatched.Add(1)
@@ -418,7 +415,7 @@ index 0000000..df44763
 +	}
 +}
 diff --git a/internal/workspace/lifecycle.go b/internal/workspace/lifecycle.go
-index 234bf00..f5dcf71 100644
+index 649bb7a8..baa55690 100644
 --- a/internal/workspace/lifecycle.go
 +++ b/internal/workspace/lifecycle.go
 @@ -12,6 +12,10 @@

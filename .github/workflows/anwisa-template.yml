@@ -147,7 +147,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       - name: fetch pinned upstream
         shell: bash
-        run: git clone --branch v1.27.0 --depth 1 https://github.com/sortie-ai/sortie.git "$RUNNER_TEMP/sortie-upstream"
+        run: git clone --branch v1.33.0 --depth 1 https://github.com/sortie-ai/sortie.git "$RUNNER_TEMP/sortie-upstream"
       - name: apply pinned patches in order, test and build
         shell: bash
         run: python3 -B scripts/anwisa/ci.py build --source "$RUNNER_TEMP/sortie-upstream" --output "$RUNNER_TEMP/sortie-build" ${{ steps.scope.outputs.go-tests == 'false' && '--no-go-tests' || '' }}

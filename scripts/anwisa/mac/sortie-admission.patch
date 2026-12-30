@@ -1,8 +1,8 @@
 diff --git a/cmd/sortie/boot.go b/cmd/sortie/boot.go
-index 893a4f8..de48ac2 100644
+index f862ed9a..fa592d60 100644
 --- a/cmd/sortie/boot.go
 +++ b/cmd/sortie/boot.go
-@@ -95,6 +95,9 @@ func boot(ctx context.Context, p bootParams) (bootResult, int) {
+@@ -96,6 +96,9 @@ func boot(ctx context.Context, p bootParams) (bootResult, int) {
  	if len(p.args) > 0 && p.args[0] == "validate" {
  		return bootResult{}, runValidate(ctx, p.args[1:], p.stdout, p.stderr)
  	}
@@ -14,7 +14,7 @@ index 893a4f8..de48ac2 100644
  	}
 diff --git a/cmd/sortie/wip.go b/cmd/sortie/wip.go
 new file mode 100644
-index 0000000..5e6505a
+index 00000000..c72b0fc4
 --- /dev/null
 +++ b/cmd/sortie/wip.go
 @@ -0,0 +1,73 @@
@@ -27,8 +27,8 @@ index 0000000..5e6505a
 +	"path/filepath"
 +
 +	"github.com/sortie-ai/sortie/internal/config"
-+	"github.com/sortie-ai/sortie/internal/persistence"
 +	"github.com/sortie-ai/sortie/internal/registry"
++	"github.com/sortie-ai/sortie/internal/storage/sqlite"
 +	"github.com/sortie-ai/sortie/internal/workflow"
 +)
 +
@@ -66,7 +66,7 @@ index 0000000..5e6505a
 +	if err != nil {
 +		return "", err
 +	}
-+	store, err := persistence.OpenReadOnly(ctx, resolveDBPath(cfg.DBPath, filepath.Dir(path)))
++	store, err := sqlite.OpenReadOnly(ctx, resolveDBPath(cfg.DBPath, filepath.Dir(path)))
 +	if err != nil {
 +		return "", err
 +	}
@@ -93,10 +93,10 @@ index 0000000..5e6505a
 +}
 diff --git a/cmd/sortie/wip_test.go b/cmd/sortie/wip_test.go
 new file mode 100644
-index 0000000..053358c
+index 00000000..c5e21e43
 --- /dev/null
 +++ b/cmd/sortie/wip_test.go
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,72 @@
 +package main
 +
 +import (
@@ -110,7 +110,8 @@ index 0000000..053358c
 +	"strings"
 +	"testing"
 +
-+	"github.com/sortie-ai/sortie/internal/persistence"
++	"github.com/sortie-ai/sortie/internal/storage"
++	"github.com/sortie-ai/sortie/internal/storage/sqlite"
 +)
 +
 +func TestAdmission_WIPCommand(t *testing.T) {
@@ -128,21 +129,21 @@ index 0000000..053358c
 +	}))
 +	defer srv.Close()
 +	path := filepath.Join(t.TempDir(), "WORKFLOW.md")
-+	store, err := persistence.Open(context.Background(), filepath.Join(filepath.Dir(path), ".sortie.db"))
++	store, err := sqlite.Open(context.Background(), filepath.Join(filepath.Dir(path), ".sortie.db"))
 +	if err != nil {
 +		t.Fatal(err)
 +	}
 +	if err := store.Migrate(context.Background()); err != nil {
 +		t.Fatal(err)
 +	}
-+	if _, err := store.AppendRunHistory(context.Background(), persistence.RunHistory{IssueID: "1", Status: "failed", TurnsCompleted: 1}); err != nil {
++	if _, err := store.AppendRunHistory(context.Background(), storage.RunHistory{IssueID: "1", Status: "failed", TurnsCompleted: 1}); err != nil {
 +		t.Fatal(err)
 +	}
-+	if err := store.UpsertSessionMetadata(context.Background(), persistence.SessionMetadata{IssueID: "2", SessionID: "in-flight-first-run"}); err != nil {
++	if err := store.UpsertSessionMetadata(context.Background(), storage.SessionMetadata{IssueID: "2", SessionID: "in-flight-first-run"}); err != nil {
 +		t.Fatal(err)
 +	}
 +	for _, id := range []string{"3", "4"} {
-+		if _, err := store.AppendRunHistory(context.Background(), persistence.RunHistory{IssueID: id, Status: "failed", TurnsCompleted: 1}); err != nil {
++		if _, err := store.AppendRunHistory(context.Background(), storage.RunHistory{IssueID: id, Status: "failed", TurnsCompleted: 1}); err != nil {
 +			t.Fatal(err)
 +		}
 +	}
@@ -170,10 +171,10 @@ index 0000000..053358c
 +}
 diff --git a/internal/orchestrator/admission_test.go b/internal/orchestrator/admission_test.go
 new file mode 100644
-index 0000000..9144e91
+index 00000000..e920aad5
 --- /dev/null
 +++ b/internal/orchestrator/admission_test.go
-@@ -0,0 +1,269 @@
+@@ -0,0 +1,277 @@
 +package orchestrator
 +
 +import (
@@ -192,8 +193,9 @@ index 0000000..9144e91
 +
 +	"github.com/sortie-ai/sortie/internal/config"
 +	"github.com/sortie-ai/sortie/internal/domain"
-+	"github.com/sortie-ai/sortie/internal/persistence"
 +	githubscm "github.com/sortie-ai/sortie/internal/scm/github"
++	"github.com/sortie-ai/sortie/internal/storage"
++	"github.com/sortie-ai/sortie/internal/storage/sqlite"
 +)
 +
 +type admissionTracker struct {
@@ -212,7 +214,7 @@ index 0000000..9144e91
 +}
 +func TestAdmission_RealHistoryWiring(t *testing.T) {
 +	ctx := context.Background()
-+	store, err := persistence.Open(ctx, ":memory:")
++	store, err := sqlite.Open(ctx, ":memory:")
 +	if err != nil {
 +		t.Fatal(err)
 +	}
@@ -220,7 +222,7 @@ index 0000000..9144e91
 +	if err := store.Migrate(ctx); err != nil {
 +		t.Fatal(err)
 +	}
-+	if _, err := store.AppendRunHistory(ctx, persistence.RunHistory{IssueID: "42", Status: "failed", StartedAt: "2026-10-31T00:00:00Z", CompletedAt: "2026-10-31T00:01:00Z", TurnsCompleted: 1}); err != nil {
++	if _, err := store.AppendRunHistory(ctx, storage.RunHistory{IssueID: "42", Status: "failed", StartedAt: "2026-10-31T00:00:00Z", CompletedAt: "2026-10-31T00:01:00Z", TurnsCompleted: 1}); err != nil {
 +		t.Fatal(err)
 +	}
 +	cfg := config.ServiceConfig{Agent: config.AgentConfig{Kind: "mock"}}
@@ -230,7 +232,7 @@ index 0000000..9144e91
 +	if tracker.history == nil {
 +		t.Fatal("production constructor did not connect history")
 +	}
-+	if err := store.UpsertSessionMetadata(ctx, persistence.SessionMetadata{IssueID: "45", SessionID: "interrupted-first-run"}); err != nil {
++	if err := store.UpsertSessionMetadata(ctx, storage.SessionMetadata{IssueID: "45", SessionID: "interrupted-first-run"}); err != nil {
 +		t.Fatal(err)
 +	}
 +	state.Running["43"] = &RunningEntry{}
@@ -285,6 +287,8 @@ index 0000000..9144e91
 +			json.NewEncoder(w).Encode(map[string]any{"items": rows, "total_count": len(rows)})
 +		case strings.HasSuffix(r.URL.Path, "/labels"):
 +			fmt.Fprint(w, `[{"name":"active"}]`)
++		case strings.HasSuffix(r.URL.Path, "/comments"):
++			fmt.Fprint(w, `[]`)
 +		case strings.HasSuffix(r.URL.Path, "/issues"):
 +			json.NewEncoder(w).Encode(rows)
 +		case strings.Contains(r.URL.Path, "/issues/"):
@@ -301,7 +305,7 @@ index 0000000..9144e91
 +		t.Fatal(err)
 +	}
 +	ctx := context.Background()
-+	store, err := persistence.Open(ctx, ":memory:")
++	store, err := sqlite.Open(ctx, ":memory:")
 +	if err != nil {
 +		t.Fatal(err)
 +	}
@@ -316,7 +320,7 @@ index 0000000..9144e91
 +	state := NewState(60000, 20, 0, nil, AgentTotals{})
 +	o := NewOrchestrator(OrchestratorParams{State: state, TrackerAdapter: tracker, Store: store, AgentAdapter: &mockAgentAdapter{}, WorkflowManager: &stubWorkflowManager{config: cfg, template: mustParseTemplate(t, "work")}, PreflightParams: pf})
 +	for _, id := range []string{"1", "2"} {
-+		row := persistence.ParkedIssue{IssueID: id, Identifier: id, Reason: parkReasonAgentBlocked, ParkedState: "active", Label: "stuck", LabelApplied: id == "1"}
++		row := storage.ParkedIssue{IssueID: id, Identifier: id, Reason: parkReasonAgentBlocked, ParkedState: "active", Label: "stuck", LabelApplied: id == "1"}
 +		if err := store.UpsertParkedIssue(ctx, row); err != nil {
 +			t.Fatal(err)
 +		}
@@ -330,9 +334,14 @@ index 0000000..9144e91
 +	status := &atomic.Int32{}
 +	state.Parked["1"].LabelWriteStatus = status
 +	state.Parked["1"].LabelApplied = false
++	// Upstream 1.30 writes an unconfirmed label again once its backoff ends; the
++	// first write is still inside it here.
++	for _, parked := range state.Parked {
++		parked.labelWriteStartedAt, parked.labelWrites = time.Now(), 1
++	}
 +	for _, value := range []int32{0, 2} {
 +		status.Store(value)
-+		o.refreshParkedIssues(ctx, candidate)
++		o.refreshParkedIssues(ctx, candidate, nil)
 +		if state.Parked["1"] == nil {
 +			t.Fatalf("pending/failed parking write (%d) released park", value)
 +		}
@@ -395,7 +404,7 @@ index 0000000..9144e91
 +				t.Fatal(err)
 +			}
 +			ctx := context.Background()
-+			store, err := persistence.Open(ctx, ":memory:")
++			store, err := sqlite.Open(ctx, ":memory:")
 +			if err != nil {
 +				t.Fatal(err)
 +			}
@@ -424,17 +433,17 @@ index 0000000..9144e91
 +			case "ci":
 +				escalateCIFailure(state, params, pending, domain.CIResult{}, "head", 3, EscalationTriggerBudget, time.Now(), time.Second, log, ctx, metrics)
 +			case "review":
-+				escalateReviewFailure(state, params, pending, 3, EscalationTriggerBudget, &ReviewReactionData{}, log, ctx, metrics)
++				escalateReviewFailure(state, params, pending, 3, EscalationTriggerBudget, &ReviewReactionData{}, "fp", time.Now(), time.Second, log, ctx, metrics)
 +			case "bot-review":
-+				escalateBotReviewFailure(state, params, pending, 3, EscalationTriggerBudget, &BotReviewReactionData{}, log, ctx, metrics)
++				escalateBotReviewFailure(state, params, pending, 3, EscalationTriggerBudget, &BotReviewReactionData{}, "fp", time.Now(), time.Second, log, ctx, metrics)
 +			case "auto-merge":
-+				escalateAutoMergeFailure(state, params, pending, 3, &AutoMergeReactionData{}, log, ctx, metrics)
++				escalateAutoMergeFailure(state, params, pending, 3, EscalationTriggerBudget, "", &AutoMergeReactionData{}, time.Now(), time.Second, log, ctx, metrics)
 +			case "merge-conflict":
-+				escalateMergeConflictFailure(state, params, pending, 3, EscalationTriggerBudget, &MergeConflictReactionData{}, log, ctx, metrics)
++				escalateMergeConflictFailure(state, params, pending, 3, EscalationTriggerBudget, &MergeConflictReactionData{}, "fp", time.Now(), time.Second, log, ctx, metrics)
 +			case "merge-completion":
-+				escalateMergeCompletion(state, params, pending, &MergeCompletionReactionData{}, 3, log, ctx)
++				escalateMergeCompletion(state, params, ReactionKey("7", ReactionKindMergeCompletion), pending, &MergeCompletionReactionData{}, 3, EscalationTriggerBudget, "sha", time.Now(), time.Second, log, ctx)
 +			case "missing-sha":
-+				escalateMergeCompletionMissingSHA(state, params, pending, &MergeCompletionReactionData{}, time.Hour, log, ctx)
++				escalateMergeCompletionMissingSHA(state, params, ReactionKey("7", ReactionKindMergeCompletion), pending, &MergeCompletionReactionData{}, time.Hour, time.Now(), time.Second, log, ctx)
 +			}
 +			state.TrackerOpsWg.Wait()
 +			if !reflect.DeepEqual(labels, []string{"keep", "stuck"}) || !reflect.DeepEqual(writes, []string{"add:stuck", "remove:active", "remove:active-alt"}) {
@@ -444,10 +453,10 @@ index 0000000..9144e91
 +	}
 +}
 diff --git a/internal/orchestrator/orchestrator.go b/internal/orchestrator/orchestrator.go
-index d7d1621..4be8d95 100644
+index ebc3af42..916ec1b6 100644
 --- a/internal/orchestrator/orchestrator.go
 +++ b/internal/orchestrator/orchestrator.go
-@@ -426,6 +426,29 @@ func NewOrchestrator(params OrchestratorParams) *Orchestrator {
+@@ -548,6 +548,29 @@ func NewOrchestrator(params OrchestratorParams) *Orchestrator {
  	}
  	// Startup preflight must have passed for construction to reach here.
  	o.preflightOK.Store(true)
@@ -466,7 +475,7 @@ index d7d1621..4be8d95 100644
 +				return count > 0, err
 +			}
 +			if sessions, ok := o.store.(interface {
-+				LoadSessionMetadata(context.Context, string) (persistence.SessionMetadata, bool, error)
++				LoadSessionMetadata(context.Context, string) (storage.SessionMetadata, bool, error)
 +			}); ok {
 +				meta, found, err := sessions.LoadSessionMetadata(ctx, id)
 +				return found && meta.SessionID != "", err
@@ -474,12 +483,12 @@ index d7d1621..4be8d95 100644
 +			return false, nil
 +		})
 +	}
+ 	o.publishSnapshot()
  	return o
  }
- 
-@@ -929,6 +952,9 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
- 		})
- 		DispatchIssue(dispatchCtx, o.state, issue, nil, host, o.makeWorkerFn("", host, resolution.AgentKind, resolution.TemplateID, "", adapter, attemptSettings))
+@@ -1437,6 +1460,9 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
+ 		DispatchIssue(dispatchCtx, o.state, issue, nil, host, o.makeWorkerFn(resumeSessionID, host, resolution.AgentKind, resolution.TemplateID, "", adapter, attemptSettings))
+ 		o.once.drop(issue.ID)
  		if entry := o.state.Running[issue.ID]; entry != nil {
 +			if admission, ok := o.trackerAdapter.(interface{ RecordAdmissionStart(context.Context, string) }); ok {
 +				admission.RecordAdmissionStart(ctx, issue.ID)
@@ -487,7 +496,7 @@ index d7d1621..4be8d95 100644
  			entry.ContinuationContext = seed
  			entry.WorkflowFile = o.workflowFile()
  			entry.AgentKind = resolution.AgentKind
-@@ -1268,6 +1294,13 @@ func (o *Orchestrator) refreshParkedIssues(ctx context.Context, candidates []dom
+@@ -1900,6 +1926,13 @@ func (o *Orchestrator) refreshParkedIssues(ctx context.Context, candidates []dom
  			continue
  		}
  		seen[issue.ID] = struct{}{}
@@ -495,14 +504,14 @@ index d7d1621..4be8d95 100644
 +			QueueReopened(context.Context, domain.Issue) bool
 +		}); ok &&
 +			(entry.LabelWriteStatus == nil || entry.LabelWriteStatus.Load() == 1) && queue.QueueReopened(ctx, issue) {
-+			unparkIssue(ctx, o.state, issue.ID, "queue_reopened", o.store, o.logger)
++			unparkIssue(ctx, o.state, issue.ID, unparkTriggerQueueReopened, o.store, o.logger)
 +			continue
 +		}
  		if !observeParkedState(ctx, o.state, o.store, o.logger, entry, issue.ID, issue.State) {
+ 			o.recordParkReleaseOutcome(ctx, issue.ID, entry.Identifier, issue.State, terminalStates)
  			continue
- 		}
 diff --git a/internal/orchestrator/park.go b/internal/orchestrator/park.go
-index 1319719..0127c9f 100644
+index 2c39b7a3..4013bbd1 100644
 --- a/internal/orchestrator/park.go
 +++ b/internal/orchestrator/park.go
 @@ -5,6 +5,7 @@
@@ -513,14 +522,22 @@ index 1319719..0127c9f 100644
  	"time"
  
  	"github.com/sortie-ai/sortie/internal/domain"
-@@ -119,12 +120,17 @@ func parkIssue(state *State, params parkIssueParams) {
- 	issueID := params.IssueID
- 	label := params.Label
- 	tracker := params.TrackerAdapter
+@@ -20,6 +21,7 @@
+ 
+ 	unparkTriggerStateChanged     = "state_changed"
+ 	unparkTriggerLabelRemoved     = "label_removed"
++	unparkTriggerQueueReopened    = "queue_reopened" // mac: a person queued the parked issue again
+ 	unparkTriggerEvidenceObserved = "evidence_observed"
+ )
+ 
+@@ -212,12 +214,17 @@ func writeParkLabel(ctx context.Context, state *State, tracker domain.TrackerAda
+ 	entry.labelWriteStartedAt = time.Now()
+ 	entry.labelWrites++
+ 	label := entry.Label
 +	status := &atomic.Int32{}
 +	entry.LabelWriteStatus = status
  	state.TrackerOpsWg.Go(func() {
- 		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+ 		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), parkLabelWriteTimeout)
  		defer cancel()
  
  		if err := tracker.AddLabel(dctx, issueID, label); err != nil {
@@ -531,11 +548,20 @@ index 1319719..0127c9f 100644
  		}
  	})
  }
+@@ -280,7 +287,7 @@ func rewriteUnconfirmedParkLabel(ctx context.Context, state *State, tracker doma
+ // isReleaseGesture reports whether trigger is a person's release, as opposed
+ // to a worker exit that observed work.
+ func isReleaseGesture(trigger string) bool {
+-	return trigger == unparkTriggerLabelRemoved || trigger == unparkTriggerStateChanged
++	return trigger == unparkTriggerLabelRemoved || trigger == unparkTriggerStateChanged || trigger == unparkTriggerQueueReopened
+ }
+ 
+ // unparkIssue lifts the park, resets the absence sequence and the issue's
 diff --git a/internal/orchestrator/retry.go b/internal/orchestrator/retry.go
-index 0d63deb..d516815 100644
+index 9959e50d..2853d1f9 100644
 --- a/internal/orchestrator/retry.go
 +++ b/internal/orchestrator/retry.go
-@@ -387,6 +387,19 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+@@ -552,6 +552,19 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
  
  	// Re-validate with a single-issue fetch rather than a full candidate
  	// sweep: one API request regardless of the tracker's active count.
@@ -555,8 +581,8 @@ index 0d63deb..d516815 100644
  	issue, err := params.TrackerAdapter.FetchIssueByID(ctx, issueID)
  	if err != nil {
  		var trackerErr *domain.TrackerError
-@@ -742,6 +755,10 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
- 	})
+@@ -957,6 +970,10 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
+ 	dispatchCtx = withDispatchCommentRead(dispatchCtx, nonNilComments(issue.Comments))
  	DispatchIssue(dispatchCtx, state, issue, &attempt, host, params.MakeWorkerFn(resumeSessionID, host, agentKind, templateID, popped.ReactionKind, adapter, attemptSettings))
  	if entry := state.Running[issue.ID]; entry != nil {
 +		if admission, ok := params.TrackerAdapter.(interface{ RecordAdmissionStart(context.Context, string) }); ok {
@@ -567,36 +593,32 @@ index 0d63deb..d516815 100644
  		entry.AgentKind = agentKind
  		entry.RuleName = ruleName
 diff --git a/internal/orchestrator/state.go b/internal/orchestrator/state.go
-index 62d3765..74e7c54 100644
+index 449684d2..05591731 100644
 --- a/internal/orchestrator/state.go
 +++ b/internal/orchestrator/state.go
-@@ -753,13 +753,16 @@ type BudgetAnnouncement struct {
+@@ -1096,6 +1096,10 @@ type BudgetAnnouncement struct {
  // ParkedEntry is the runtime view of one issue held out of primary
  // dispatch until the orchestrator observes that a person acted on it.
  type ParkedEntry struct {
--	Identifier   string
--	DisplayID    string
--	Reason       string // "agent_blocked" or "handoff_absence"
--	ParkedState  string // tracker state observed at park time; empty when unobserved
--	Label        string // parking label the orchestrator applied
--	LabelApplied bool
--	ParkedAt     time.Time
 +	// LabelWriteStatus is runtime-only: 0 pending, 1 succeeded, 2 failed.
 +	// Recovered records have nil; their tracker labels are authoritative.
 +	LabelWriteStatus *atomic.Int32
-+	Identifier       string
-+	DisplayID        string
-+	Reason           string // "agent_blocked" or "handoff_absence"
-+	ParkedState      string // tracker state observed at park time; empty when unobserved
-+	Label            string // parking label the orchestrator applied
-+	LabelApplied     bool
-+	ParkedAt         time.Time
- }
++
+ 	Identifier string
+ 	DisplayID  string
+ 	// IssueIdentity is the issue's title, link, issue type, and labels as
+@@ -1129,7 +1133,7 @@ type ParkedEntry struct {
+ 	// ReleasedAt and ReleaseGesture record a person's release; both are
+ 	// zero while the park holds.
+ 	ReleasedAt     time.Time
+-	ReleaseGesture string // "label_removed" or "state_changed"
++	ReleaseGesture string // "label_removed", "state_changed" or "queue_reopened"
  
- // StageLineage is the frozen stage.previous pair and chain identifier of a
+ 	// labelWriteStartedAt is when this process last started a write of
+ 	// Label; zero when it started none, as for a park loaded at startup.
 diff --git a/internal/scm/github/admission.go b/internal/scm/github/admission.go
 new file mode 100644
-index 0000000..4a7caae
+index 00000000..4a7caae6
 --- /dev/null
 +++ b/internal/scm/github/admission.go
 @@ -0,0 +1,396 @@
@@ -998,7 +1020,7 @@ index 0000000..4a7caae
 +}
 diff --git a/internal/scm/github/admission_test.go b/internal/scm/github/admission_test.go
 new file mode 100644
-index 0000000..f7bc87d
+index 00000000..f7bc87db
 --- /dev/null
 +++ b/internal/scm/github/admission_test.go
 @@ -0,0 +1,282 @@
@@ -1286,7 +1308,7 @@ index 0000000..f7bc87d
 +}
 diff --git a/internal/scm/github/parking.go b/internal/scm/github/parking.go
 new file mode 100644
-index 0000000..7327ee0
+index 00000000..7327ee07
 --- /dev/null
 +++ b/internal/scm/github/parking.go
 @@ -0,0 +1,56 @@
@@ -1347,38 +1369,50 @@ index 0000000..7327ee0
 +	return active
 +}
 diff --git a/internal/scm/github/tracker.go b/internal/scm/github/tracker.go
-index b338c8f..783930e 100644
+index 598d12cc..31fa1ce1 100644
 --- a/internal/scm/github/tracker.go
 +++ b/internal/scm/github/tracker.go
-@@ -62,6 +62,7 @@ type GitHubAdapter struct {
- 	model       *issuekit.LabelStateModel
+@@ -71,6 +71,7 @@ type GitHubAdapter struct {
+ 	access      *scmcore.WriteAccessCache
  	// priorityLabels maps a lowercased label to a dispatch priority (mac3).
  	priorityLabels map[string]int
 +	admission      *admissionState
  	// mac10: logins whose comments fetch_comments returns; nil keeps upstream.
  	trustedAuthors map[string]struct{}
  }
-@@ -162,6 +163,11 @@ func NewGitHubAdapter(config map[string]any) (domain.TrackerAdapter, error) {
+@@ -172,17 +173,22 @@ func NewGitHubAdapter(config map[string]any) (domain.TrackerAdapter, error) {
  		return nil, &domain.TrackerError{Kind: domain.ErrTrackerPayload, Message: trustFault}
  	}
  
+-	adapter := &GitHubAdapter{
+-		StateSource: source,
+-		client:      newGitHubClient(endpoint, apiKey, userAgent),
+-		owner:       owner,
+-		repo:        repo,
+-		queryFilter: queryFilter,
+-		projectURL:  webBase(endpoint) + "/" + owner + "/" + repo,
+-		etagCache:   newETagCache(etagCacheSize),
+-		model:       issuekit.NewLabelStateModel(source, slog.Default()),
 +	admission, err := parseAdmission(config)
 +	if err != nil {
 +		return nil, err
 +	}
-+
- 	return &GitHubAdapter{
- 		StateSource:    source,
- 		client:         newGitHubClient(endpoint, apiKey, userAgent),
-@@ -171,6 +177,7 @@ func NewGitHubAdapter(config map[string]any) (domain.TrackerAdapter, error) {
- 		etagCache:      newETagCache(etagCacheSize),
- 		model:          issuekit.NewLabelStateModel(source, slog.Default()),
+ 
++	adapter := &GitHubAdapter{
++		StateSource:    source,
++		client:         newGitHubClient(endpoint, apiKey, userAgent),
++		owner:          owner,
++		repo:           repo,
++		queryFilter:    queryFilter,
++		projectURL:     webBase(endpoint) + "/" + owner + "/" + repo,
++		etagCache:      newETagCache(etagCacheSize),
++		model:          issuekit.NewLabelStateModel(source, slog.Default()),
  		priorityLabels: priorityLabels,
 +		admission:      admission,
  		trustedAuthors: trustedAuthors,
- 	}, nil
- }
-@@ -201,7 +208,10 @@ func (a *GitHubAdapter) FetchCandidateIssues(ctx context.Context) ([]domain.Issu
+ 	}
+ 	adapter.access = scmcore.NewWriteAccessCache(adapter.lookupWriteAccess)
+@@ -220,7 +226,10 @@ func (a *GitHubAdapter) FetchCandidateIssues(ctx context.Context) ([]domain.Issu
  		issues, fetchErr = a.fetchCandidatesViaIssues(ctx, states)
  		return fetchErr
  	})
@@ -1390,7 +1424,7 @@ index b338c8f..783930e 100644
  }
  
  func (a *GitHubAdapter) fetchCandidatesViaIssues(ctx context.Context, states issuekit.LabelStates) ([]domain.Issue, error) {
-@@ -827,7 +837,10 @@ func (a *GitHubAdapter) SetMetrics(m domain.Metrics) {
+@@ -1006,7 +1015,10 @@ func (a *GitHubAdapter) SetMetrics(m domain.Metrics) {
  // when the label is blank or the issue does not carry it afterwards.
  func (a *GitHubAdapter) AddLabel(ctx context.Context, issueID string, label string) error {
  	return trackermetrics.Track(a.metrics, "add_label", func() error {

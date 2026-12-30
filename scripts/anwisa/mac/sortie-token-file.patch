@@ -1,5 +1,5 @@
 diff --git a/internal/scm/github/client.go b/internal/scm/github/client.go
-index b134def..3d91d10 100644
+index b134def1..3d91d10b 100644
 --- a/internal/scm/github/client.go
 +++ b/internal/scm/github/client.go
 @@ -13,13 +13,13 @@
@@ -20,7 +20,7 @@ index b134def..3d91d10 100644
  			req.Header.Set("User-Agent", userAgent)
 diff --git a/internal/scm/github/token_file.go b/internal/scm/github/token_file.go
 new file mode 100644
-index 0000000..93d4a7d
+index 00000000..93d4a7db
 --- /dev/null
 +++ b/internal/scm/github/token_file.go
 @@ -0,0 +1,61 @@
@@ -87,7 +87,7 @@ index 0000000..93d4a7d
 +}
 diff --git a/internal/scm/github/token_file_test.go b/internal/scm/github/token_file_test.go
 new file mode 100644
-index 0000000..967da79
+index 00000000..5e1bf69f
 --- /dev/null
 +++ b/internal/scm/github/token_file_test.go
 @@ -0,0 +1,68 @@

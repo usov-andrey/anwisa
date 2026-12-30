@@ -16,11 +16,11 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE = ROOT / 'scripts/anwisa/mac'
 EXAMPLE = ROOT / 'examples/consumer'
-COMMIT = '6e397dc85b75f2919e88cc4546089da0b540a3dc'
-TAG = 'v1.27.0'
-VERSION = '1.27.0-mac25'
+COMMIT = 'cf6171c9178417b6498659da7970091e1a19a2a1'
+TAG = 'v1.33.0'
+VERSION = '1.33.0-mac26'
 PATCHES = ('latest-check-run', 'codex-maxline', 'priority-labels', 'setup-defer',
-           'claude-resume-usage', 'review-ci-hold', 'session-budget', 'trusted-authors', 'token-file',
+           'review-ci-hold', 'session-budget', 'trusted-authors', 'token-file',
            'handoff-aliases', 'retry-priority', 'admission', 'merge-terminal', 'blocker-resume', 'credential-probe', 'setup-slots',
            'dispatch-reserve', 'merge-handoff')
 # Only these paths change Sortie's Go code or how it is tested: the patches, Go test fixtures,

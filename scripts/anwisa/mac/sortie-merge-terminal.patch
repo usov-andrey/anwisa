@@ -1,6 +1,6 @@
 diff --git a/internal/orchestrator/merge_completion_closed_test.go b/internal/orchestrator/merge_completion_closed_test.go
 new file mode 100644
-index 0000000..fb7779e
+index 00000000..fb7779ec
 --- /dev/null
 +++ b/internal/orchestrator/merge_completion_closed_test.go
 @@ -0,0 +1,242 @@
@@ -247,11 +247,11 @@ index 0000000..fb7779e
 +	}
 +}
 diff --git a/internal/orchestrator/merge_completion_reconcile.go b/internal/orchestrator/merge_completion_reconcile.go
-index ab1196b..86368db 100644
+index 206c709d..4fdb40de 100644
 --- a/internal/orchestrator/merge_completion_reconcile.go
 +++ b/internal/orchestrator/merge_completion_reconcile.go
-@@ -13,6 +13,13 @@
- 	"github.com/sortie-ai/sortie/internal/logging"
+@@ -14,6 +14,13 @@
+ 	"github.com/sortie-ai/sortie/internal/storage"
  )
  
 +// mergeCompletionStateReader is an optional label-tracker view. Native state
@@ -264,7 +264,7 @@ index ab1196b..86368db 100644
  // mergeCompletionPendingBackoffBase is the floor for the merge-completion
  // poll interval and, through it, for the per-tick deferral and
  // fetch-error backoff delays. The exponential backoff itself is computed
-@@ -38,6 +45,7 @@ type mergeCompletionDueEntry struct {
+@@ -39,6 +46,7 @@ type mergeCompletionDueEntry struct {
  	key     string
  	pending *PendingReaction
  	data    *MergeCompletionReactionData
@@ -272,7 +272,7 @@ index ab1196b..86368db 100644
  }
  
  // reconcileMergeCompletion observes the merge state of managed pull
-@@ -98,7 +106,14 @@ func reconcileMergeCompletion(state *State, params ReconcileParams, log *slog.Lo
+@@ -100,7 +108,14 @@ func reconcileMergeCompletion(state *State, params ReconcileParams, log *slog.Lo
  		issueIDs = append(issueIDs, entry.pending.IssueID)
  	}
  
@@ -288,7 +288,7 @@ index ab1196b..86368db 100644
  	if err != nil {
  		for _, entry := range due {
  			backoffMergeCompletionReenqueue(state, entry.key, entry.pending, now, pollInterval)
-@@ -112,6 +127,7 @@ func reconcileMergeCompletion(state *State, params ReconcileParams, log *slog.Lo
+@@ -114,6 +129,7 @@ func reconcileMergeCompletion(state *State, params ReconcileParams, log *slog.Lo
  	terminalSet := stateSet(params.TerminalStates)
  
  	for _, entry := range due {
@@ -296,7 +296,7 @@ index ab1196b..86368db 100644
  		processMergeCompletionEntry(state, params, entry, statesByID, terminalSet, now, pollInterval, log, ctx)
  	}
  }
-@@ -158,6 +174,13 @@ func processMergeCompletionEntry(
+@@ -160,6 +176,13 @@ func processMergeCompletionEntry(
  	ctx context.Context,
  ) {
  	key, pending, data := entry.key, entry.pending, entry.data
@@ -310,26 +310,27 @@ index ab1196b..86368db 100644
  	entryLog := logging.WithIssue(log, pending.IssueID, pending.Identifier)
  
  	stateName, known := statesByID[pending.IssueID]
-@@ -205,6 +228,12 @@ func processMergeCompletionEntry(
- 	}
+@@ -222,6 +245,13 @@ func processMergeCompletionEntry(
+ 	notePullRequestURL(pending, status)
  
  	if !status.Merged {
 +		// Drop a confirmed cancellation. An open PR response can lag the
 +		// merge/keyword close, so that response must keep the watcher alive.
 +		if entry.closed && status.Closed {
 +			clearMergeCompletionMissingSHAObservation(params.Store, pending.IssueID, entryLog, ctx)
++			endEscalationAndCounter(ctx, state, params.Store, pending, entryLog)
 +			return
 +		}
  		clearMergeCompletionMissingSHAObservationForChangedPR(
  			params.Store,
  			pending.IssueID,
 diff --git a/internal/orchestrator/reconcile.go b/internal/orchestrator/reconcile.go
-index add280c..41e5530 100644
+index 180e9ec9..011b4175 100644
 --- a/internal/orchestrator/reconcile.go
 +++ b/internal/orchestrator/reconcile.go
-@@ -638,6 +638,15 @@ func reconcileTrackerState(state *State, params ReconcileParams, log *slog.Logge
- 				continue
- 			}
+@@ -648,6 +648,15 @@ func reconcileTrackerState(state *State, params ReconcileParams, log *slog.Logge
+ 			watch, _ := pendingMergeWatch(state, issueID)
+ 			recordIssueOutcome(ctx, params.Store, releaseReadOutcome(ctx, params.SCMAdapter, watch, issueID, stateName, now, entryLog), entryLog)
  
 +			// A GitHub close may precede the terminal label writes. Keep only
 +			// merge completion through runtime cleanup so it can inspect labels,
@@ -342,8 +343,8 @@ index add280c..41e5530 100644
 +			}
  			var counts issueReleaseCounts
  			if entry != nil {
- 				if entry.CancelFunc != nil {
-@@ -654,6 +663,14 @@ func reconcileTrackerState(state *State, params ReconcileParams, log *slog.Logge
+ 				entry.cancelRun(terminalCancelCause(stateName))
+@@ -662,6 +671,14 @@ func reconcileTrackerState(state *State, params ReconcileParams, log *slog.Logge
  				counts = releaseIssueRuntimeState(ctx, state, params.Store, issueID, entryLog)
  			}
  
@@ -359,10 +360,18 @@ index add280c..41e5530 100644
  				entryLog.Info("released reaction state for terminal issue",
  					slog.String("state", stateName),
 diff --git a/internal/scm/github/tracker.go b/internal/scm/github/tracker.go
-index 3287b48..4ba5adc 100644
+index 31fa1ce1..85419978 100644
 --- a/internal/scm/github/tracker.go
 +++ b/internal/scm/github/tracker.go
-@@ -667,12 +667,41 @@ func (a *GitHubAdapter) FetchIssueStatesByIdentifiers(ctx context.Context, ident
+@@ -20,6 +20,7 @@
+ 	"fmt"
+ 	"log/slog"
+ 	"net/url"
++	"slices"
+ 	"strconv"
+ 	"strings"
+ 
+@@ -670,6 +671,38 @@ func (a *GitHubAdapter) FetchIssueStatesByIdentifiers(ctx context.Context, ident
  	return states, err
  }
  
@@ -372,53 +381,98 @@ index 3287b48..4ba5adc 100644
 +// Native closure is returned separately so completion can recognize cancellation.
 +func (a *GitHubAdapter) FetchMergeCompletionStatesByIDs(ctx context.Context, ids []string) (map[string]string, map[string]bool, error) {
 +	closed := make(map[string]bool, len(ids))
-+	states, err := a.fetchStatesByNumbersForCompletion(ctx, ids, true, closed)
-+	return states, closed, err
-+}
-+
- func (a *GitHubAdapter) fetchStatesByNumbers(ctx context.Context, numbers []string) (map[string]string, error) {
-+	return a.fetchStatesByNumbersForCompletion(ctx, numbers, false, nil)
-+}
-+
-+func (a *GitHubAdapter) fetchStatesByNumbersForCompletion(ctx context.Context, numbers []string, completion bool, closedByID map[string]bool) (map[string]string, error) {
- 	if len(numbers) == 0 {
- 		return map[string]string{}, nil
- 	}
- 
- 	snapshot := a.model.Snapshot()
-+	derive := func(id string, labels []string, closed bool) string {
-+		if closedByID != nil {
-+			closedByID[id] = closed
++	snapshot := a.model.Snapshot()
++	reads, err := issuekit.ReadStates(ctx, ids, func(ctx context.Context, num string) (domain.IssueStateAndLabels, bool, error) {
++		labels, isClosed, found, err := a.readLabels(ctx, num)
++		if err != nil || !found {
++			return domain.IssueStateAndLabels{}, false, err
 +		}
-+		if completion && snapshot.Handoff != "" {
-+			for _, label := range labels {
-+				for _, handoff := range append([]string{snapshot.Handoff}, snapshot.HandoffAliases...) {
-+					if strings.EqualFold(label, handoff) {
-+						return snapshot.Handoff
-+					}
-+				}
-+			}
++		closed[num] = isClosed
++		state := a.model.Derive(snapshot, num, labels, isClosed)
++		if snapshot.Handoff != "" && slices.ContainsFunc(labels, func(label string) bool {
++			return strings.EqualFold(label, snapshot.Handoff) ||
++				slices.ContainsFunc(snapshot.HandoffAliases, func(alias string) bool { return strings.EqualFold(label, alias) })
++		}) {
++			state = snapshot.Handoff
 +		}
-+		return a.model.Derive(snapshot, id, labels, closed)
++		return domain.IssueStateAndLabels{State: state}, true, nil
++	})
++	if err != nil {
++		return nil, nil, err
 +	}
- 	states := make(map[string]string, len(numbers))
- 	for _, num := range numbers {
- 		if ctx.Err() != nil {
-@@ -692,7 +721,7 @@ func (a *GitHubAdapter) fetchStatesByNumbers(ctx context.Context, numbers []stri
++	states := make(map[string]string, len(reads))
++	for id, read := range reads {
++		states[id] = read.State
++	}
++	return states, closed, nil
++}
++
+ func (a *GitHubAdapter) fetchStatesByNumbers(ctx context.Context, numbers []string) (map[string]domain.IssueStateAndLabels, error) {
+ 	if len(numbers) == 0 {
+ 		return map[string]domain.IssueStateAndLabels{}, nil
+@@ -684,45 +717,51 @@ func (a *GitHubAdapter) fetchStatesByNumbers(ctx context.Context, numbers []stri
+ // readState reads one issue's state and labels, reporting false for an
+ // issue that does not exist or is a pull request.
+ func (a *GitHubAdapter) readState(ctx context.Context, snapshot issuekit.LabelStates, num string) (domain.IssueStateAndLabels, bool, error) {
++	labels, closed, found, err := a.readLabels(ctx, num)
++	if err != nil || !found {
++		return domain.IssueStateAndLabels{}, false, err
++	}
++	return domain.IssueStateAndLabels{
++		State:  a.model.Derive(snapshot, num, labels, closed),
++		Labels: issuekit.NormalizeLabels(labels),
++	}, true, nil
++}
++
++// readLabels reads one issue's labels as stored and whether it is closed,
++// reporting false for an issue that does not exist or is a pull request.
++func (a *GitHubAdapter) readLabels(ctx context.Context, num string) (labels []string, closed, found bool, err error) {
+ 	path := "/repos/" + a.owner + "/" + a.repo + "/issues/" + url.PathEscape(num)
+ 	etag, cachedLabels, cachedClosed, cacheHit := a.etagCache.lookup(path)
  
- 		if notModified && cacheHit {
- 			a.etagCache.touch(path)
--			states[num] = a.model.Derive(snapshot, num, cachedLabels, cachedClosed)
-+			states[num] = derive(num, cachedLabels, cachedClosed)
- 			continue
+ 	body, responseETag, notModified, err := a.client.GetConditional(ctx, path, etag, nil)
+ 	if err != nil {
+ 		if domain.IsNotFound(err) {
+-			return domain.IssueStateAndLabels{}, false, nil
++			return nil, false, false, nil
  		}
- 
-@@ -714,7 +743,7 @@ func (a *GitHubAdapter) fetchStatesByNumbers(ctx context.Context, numbers []stri
- 			a.etagCache.put(path, responseETag, labels, closed)
- 		}
- 
--		states[num] = a.model.Derive(snapshot, num, labels, closed)
-+		states[num] = derive(num, labels, closed)
+-		return domain.IssueStateAndLabels{}, false, err
++		return nil, false, false, err
  	}
  
- 	return states, nil
+ 	if notModified && cacheHit {
+ 		a.etagCache.touch(path)
+-		return domain.IssueStateAndLabels{
+-			State:  a.model.Derive(snapshot, num, cachedLabels, cachedClosed),
+-			Labels: issuekit.NormalizeLabels(cachedLabels),
+-		}, true, nil
++		return cachedLabels, cachedClosed, true, nil
+ 	}
+ 
+ 	var gi githubIssue
+ 	if err := json.Unmarshal(body, &gi); err != nil {
+-		return domain.IssueStateAndLabels{}, false, &domain.TrackerError{
++		return nil, false, false, &domain.TrackerError{
+ 			Kind:    domain.ErrTrackerPayload,
+ 			Message: "failed to parse issue response",
+ 			Err:     err,
+ 		}
+ 	}
+ 	if isPullRequest(gi) {
+-		return domain.IssueStateAndLabels{}, false, nil
++		return nil, false, false, nil
+ 	}
+-	labels := githubLabelNames(gi.Labels)
+-	closed := isClosed(gi)
++	labels, closed = githubLabelNames(gi.Labels), isClosed(gi)
+ 	if responseETag != "" {
+ 		a.etagCache.put(path, responseETag, labels, closed)
+ 	}
+-	return domain.IssueStateAndLabels{
+-		State:  a.model.Derive(snapshot, num, labels, closed),
+-		Labels: issuekit.NormalizeLabels(labels),
+-	}, true, nil
++	return labels, closed, true, nil
+ }
+ 
+ // FetchIssueComments returns comments for the specified issue.

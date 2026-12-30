@@ -1,18 +1,18 @@
 diff --git a/internal/orchestrator/admission_test.go b/internal/orchestrator/admission_test.go
-index 9144e91..8e039c0 100644
+index e920aad5..bdf10002 100644
 --- a/internal/orchestrator/admission_test.go
 +++ b/internal/orchestrator/admission_test.go
-@@ -124,7 +124,8 @@ func TestAdmission_TickDispatchesOnlyTopFour(t *testing.T) {
+@@ -127,7 +127,8 @@ func TestAdmission_TickDispatchesOnlyTopFour(t *testing.T) {
  	if err != nil {
  		t.Fatal(err)
  	}
 -	ctx := context.Background()
 +	ctx, cancel := context.WithCancel(context.Background())
 +	defer cancel()
- 	store, err := persistence.Open(ctx, ":memory:")
+ 	store, err := sqlite.Open(ctx, ":memory:")
  	if err != nil {
  		t.Fatal(err)
-@@ -138,7 +139,18 @@ func TestAdmission_TickDispatchesOnlyTopFour(t *testing.T) {
+@@ -141,7 +142,18 @@ func TestAdmission_TickDispatchesOnlyTopFour(t *testing.T) {
  	pf.ReloadWorkflow = func() error { return nil }
  	pf.ConfigFunc = func() config.ServiceConfig { return cfg }
  	state := NewState(60000, 20, 0, nil, AgentTotals{})
@@ -30,9 +30,9 @@ index 9144e91..8e039c0 100644
 +		o.cancelRetryTimers()
 +	}()
  	for _, id := range []string{"1", "2"} {
- 		row := persistence.ParkedIssue{IssueID: id, Identifier: id, Reason: parkReasonAgentBlocked, ParkedState: "active", Label: "stuck", LabelApplied: id == "1"}
+ 		row := storage.ParkedIssue{IssueID: id, Identifier: id, Reason: parkReasonAgentBlocked, ParkedState: "active", Label: "stuck", LabelApplied: id == "1"}
  		if err := store.UpsertParkedIssue(ctx, row); err != nil {
-@@ -163,7 +175,6 @@ func TestAdmission_TickDispatchesOnlyTopFour(t *testing.T) {
+@@ -171,7 +183,6 @@ func TestAdmission_TickDispatchesOnlyTopFour(t *testing.T) {
  	}
  	status.Store(1)
  	o.handleTick(ctx)
@@ -41,7 +41,7 @@ index 9144e91..8e039c0 100644
  		t.Fatalf("relabelled issues stayed parked: %v", state.Parked)
  	}
 diff --git a/internal/orchestrator/orchestrator.go b/internal/orchestrator/orchestrator.go
-index 8ce469c..3986729 100644
+index b8e2073e..42546bf2 100644
 --- a/internal/orchestrator/orchestrator.go
 +++ b/internal/orchestrator/orchestrator.go
 @@ -5,6 +5,7 @@
@@ -52,46 +52,44 @@ index 8ce469c..3986729 100644
  	"fmt"
  	"log/slog"
  	"slices"
-@@ -17,6 +18,7 @@
- 	"github.com/sortie-ai/sortie/internal/notify/route"
- 	"github.com/sortie-ai/sortie/internal/persistence"
+@@ -20,6 +21,7 @@
  	"github.com/sortie-ai/sortie/internal/prompt"
+ 	"github.com/sortie-ai/sortie/internal/storage"
+ 	"github.com/sortie-ai/sortie/internal/workflow"
 +	"github.com/sortie-ai/sortie/internal/workspace"
  )
  
  // WorkflowManager provides the current workflow config and prompt template.
-@@ -293,6 +295,9 @@ type Orchestrator struct {
- 	// most recent tick, empty at construction. Read and written only by
+@@ -387,6 +389,9 @@ type Orchestrator struct {
+ 	// completed" record, nil before the first. Read and written only by
  	// handleTick.
- 	reportedAdvisories []config.Advisory
+ 	lastTickSummary []slog.Attr
 +
 +	// A completed setup can leave admitted work waiting until the next poll.
 +	setupSlotFreed bool
  }
  
  // NewOrchestrator creates an [Orchestrator] with all dependencies wired.
-@@ -533,6 +538,9 @@ func (o *Orchestrator) handleWorkerExit(ctx context.Context, workerExit WorkerRe
- 	cfg := o.workflowManager.Config()
+@@ -735,6 +740,9 @@ func (o *Orchestrator) handleWorkerExit(ctx context.Context, workerExit WorkerRe
+ 	rates := o.workflowManager.Rates()
  	o.updateRouter(cfg)
  	for _, result := range exits {
 +		if errors.Is(result.Error, workspace.ErrSetupDeferred) && result.TurnsStarted == 0 && result.SessionID == "" {
 +			o.setupSlotFreed = true
 +		}
- 		HandleWorkerExit(o.state, result, HandleWorkerExitParams{
+ 		outcome := HandleWorkerExit(o.state, result, HandleWorkerExitParams{
+ 			Rates:                             rates,
  			Store:                             o.store,
- 			MaxRetryBackoffMS:                 cfg.Agent.MaxRetryBackoffMS,
-@@ -594,10 +602,20 @@ func (o *Orchestrator) Run(ctx context.Context) {
- 
+@@ -825,11 +833,19 @@ func (o *Orchestrator) Run(ctx context.Context) {
  		case <-tickTimer.C:
  			o.handleTick(ctx)
--			tickTimer.Reset(time.Duration(o.state.PollIntervalMS) * time.Millisecond)
+ 			interval := time.Duration(o.state.PollIntervalMS) * time.Millisecond
 +			if o.setupSlotFreed && GlobalAvailableSlots(o.state.MaxConcurrentAgents, len(o.state.Running)) > 0 {
-+				o.setupSlotFreed = false
-+				tickTimer.Reset(0)
-+			} else {
-+				o.setupSlotFreed = false
-+				tickTimer.Reset(time.Duration(o.state.PollIntervalMS) * time.Millisecond)
++				interval = 0
 +			}
++			o.setupSlotFreed = false
+ 			tickTimer.Reset(interval)
+ 			o.pollHealth.schedule(time.Now().Add(interval))
  
  		case workerExit := <-o.workerExitCh:
  			o.handleWorkerExit(ctx, workerExit)
@@ -102,7 +100,7 @@ index 8ce469c..3986729 100644
  
  		case issueID := <-o.retryTimerCh:
  			o.handleRetryTimer(ctx, issueID)
-@@ -716,6 +734,8 @@ func (o *Orchestrator) applyWorkerConfig(cfg config.ServiceConfig) []config.Advi
+@@ -1086,6 +1102,8 @@ func (o *Orchestrator) reactionWatchWindows(cfg config.ServiceConfig) map[string
  // fails, keeping state aligned with the tracker using last-known-good
  // config. Dispatch is the only step gated on preflight success.
  func (o *Orchestrator) handleTick(ctx context.Context) {
@@ -111,9 +109,9 @@ index 8ce469c..3986729 100644
  	tickStart := time.Now()
  	pollResult := outcomeSuccess
  	defer func() {
-@@ -838,10 +858,20 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
- 	// per-state limit is full so other states can still dispatch.
- 	pass := &TickResolution{offset: o.state.BlockerReadOffset}
+@@ -1261,10 +1279,20 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
+ 	}
+ 	held := newHeldPass(o.state.Held, passStart, spendHoldEntry(spendHold, o.state.SpendCeilings), usageHold)
  
 +	// A completed worker may hand off or release its claim while the poll's
 +	// candidate snapshot still says active. Do not redispatch that old snapshot.
@@ -124,23 +122,23 @@ index 8ce469c..3986729 100644
  	var dispatched, dispatchedByRule, dispatchedByDefault, dispatchedByFallback int
  	var heldByBlockers, blockersUnresolvedHeld, blockersNotReadHeld, blockersIncompleteHeld int
  	var readFailures int
- 	for _, issue := range sorted {
+ 	for i, issue := range input {
 +		o.drainCompletedWorkers(ctx)
 +		if runningAtDispatch[issue.ID] {
 +			continue
 +		}
  		if GlobalAvailableSlots(o.state.MaxConcurrentAgents, len(o.state.Running)) == 0 {
- 			break
- 		}
-@@ -1004,6 +1034,7 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
+ 			held.holdEligible(input[i:], o.state, activeSet, terminalSet, HeldEntry{
+ 				Reason: SkipAgentSlotsFull,
+@@ -1535,6 +1563,7 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
  		)
  	}
  
 +	o.drainCompletedWorkers(ctx)
- 	o.logger.Info("tick completed",
+ 	summary := []slog.Attr{
  		slog.Int("candidates", len(sorted)),
  		slog.Int("dispatched", dispatched),
-@@ -1012,6 +1043,7 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
+@@ -1543,6 +1572,7 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
  		slog.Int("dispatched_by_fallback", dispatchedByFallback),
  		slog.Int("running", len(o.state.Running)),
  		slog.Int("retrying", len(o.state.RetryAttempts)),
@@ -148,7 +146,7 @@ index 8ce469c..3986729 100644
  		slog.Int("held_by_blockers", heldByBlockers),
  		slog.Int("blockers_unresolved", blockersUnresolvedHeld),
  		slog.Int("blockers_not_read", blockersNotReadHeld),
-@@ -1814,3 +1846,23 @@ func (o *Orchestrator) RefreshFunc() func() bool {
+@@ -2789,3 +2819,23 @@ func (o *Orchestrator) RefreshFunc() func() bool {
  		}
  	}
  }
@@ -173,10 +171,10 @@ index 8ce469c..3986729 100644
 +	return count
 +}
 diff --git a/internal/orchestrator/retry_priority.go b/internal/orchestrator/retry_priority.go
-index 14caeb0..919f53a 100644
+index b5926917..461c33b3 100644
 --- a/internal/orchestrator/retry_priority.go
 +++ b/internal/orchestrator/retry_priority.go
-@@ -11,13 +11,15 @@
+@@ -13,13 +13,15 @@
  // order (priority, then age), firing it through the retry handler. A
  // slot wait qualifies at any priority: the retry is due and waits only
  // for capacity. A setup hold (mac4) qualifies when the issue has a
@@ -195,7 +193,7 @@ index 14caeb0..919f53a 100644
  )
  
  // noSlotsRetryError is the retry error HandleRetryTimer records when it
-@@ -38,7 +40,7 @@ func tickRetryCandidate(state *State, issue domain.Issue) *RetryEntry {
+@@ -40,7 +42,7 @@ func tickRetryCandidate(state *State, issue domain.Issue) *RetryEntry {
  	switch {
  	case retry.Error == noSlotsRetryError:
  		return retry
@@ -205,7 +203,7 @@ index 14caeb0..919f53a 100644
  	}
  	return nil
 diff --git a/internal/orchestrator/retry_priority_test.go b/internal/orchestrator/retry_priority_test.go
-index b4f31e2..4f5bbcf 100644
+index e0d6100a..8a3b0212 100644
 --- a/internal/orchestrator/retry_priority_test.go
 +++ b/internal/orchestrator/retry_priority_test.go
 @@ -5,6 +5,7 @@
@@ -216,7 +214,8 @@ index b4f31e2..4f5bbcf 100644
  
  	"github.com/sortie-ai/sortie/internal/config"
  	"github.com/sortie-ai/sortie/internal/domain"
-@@ -25,7 +26,7 @@ func (r *retryPriorityTracker) FetchIssueByID(_ context.Context, id string) (dom
+@@ -24,8 +25,8 @@ func (r *retryPriorityTracker) FetchIssueByID(_ context.Context, id string) (dom
+ 
  // A priority-queue case: a priority-0 review in the retry queue and an
  // older unlabelled fresh candidate, one free slot. The tick hands the slot
 -// to the priority issue, whether its retry is the setup hold that has not
@@ -248,10 +247,10 @@ index b4f31e2..4f5bbcf 100644
  			state.WorkerWg.Wait()
 diff --git a/internal/orchestrator/setup_slots_test.go b/internal/orchestrator/setup_slots_test.go
 new file mode 100644
-index 0000000..186d5e0
+index 00000000..7c9bd5b1
 --- /dev/null
 +++ b/internal/orchestrator/setup_slots_test.go
-@@ -0,0 +1,247 @@
+@@ -0,0 +1,248 @@
 +package orchestrator
 +
 +import (
@@ -270,9 +269,10 @@ index 0000000..186d5e0
 +
 +	"github.com/sortie-ai/sortie/internal/config"
 +	"github.com/sortie-ai/sortie/internal/domain"
-+	"github.com/sortie-ai/sortie/internal/persistence"
 +	"github.com/sortie-ai/sortie/internal/prompt"
 +	githubscm "github.com/sortie-ai/sortie/internal/scm/github"
++	"github.com/sortie-ai/sortie/internal/storage"
++	"github.com/sortie-ai/sortie/internal/storage/sqlite"
 +	"github.com/sortie-ai/sortie/internal/workflow"
 +)
 +
@@ -344,7 +344,7 @@ index 0000000..186d5e0
 +	if err != nil {
 +		t.Fatal(err)
 +	}
-+	store, err := persistence.Open(ctx, filepath.Join(t.TempDir(), "sortie.db"))
++	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "sortie.db"))
 +	if err != nil {
 +		t.Fatal(err)
 +	}
@@ -353,7 +353,7 @@ index 0000000..186d5e0
 +		t.Fatal(err)
 +	}
 +	for n := 1; n <= 3; n++ {
-+		if _, err = store.AppendRunHistory(ctx, persistence.RunHistory{IssueID: fmt.Sprint(n), Identifier: fmt.Sprint(n), Status: "succeeded", TurnsCompleted: 1, StartedAt: "2026-10-31T00:00:00Z", CompletedAt: "2026-10-31T00:01:00Z"}); err != nil {
++		if _, err = store.AppendRunHistory(ctx, storage.RunHistory{IssueID: fmt.Sprint(n), Identifier: fmt.Sprint(n), Status: "succeeded", TurnsCompleted: 1, StartedAt: "2026-10-31T00:00:00Z", CompletedAt: "2026-10-31T00:01:00Z"}); err != nil {
 +			t.Fatal(err)
 +		}
 +	}

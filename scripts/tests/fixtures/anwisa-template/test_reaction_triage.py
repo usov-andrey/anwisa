@@ -311,16 +311,19 @@ class Reaction(unittest.TestCase):
 
     def test_start_failures_do_not_consume_session_reserve(self):
         before = self.state()
-        failures = ('workspace preparation: hook run: exit_code=1',
-                    "agent session start: agent: credential_unverified: the agent runtime did not complete "
-                    "a credential verification request: You've hit your 5-hour limit")
-        for failure in failures:
+        limit = "agent: usage_limit: You've hit your 5-hour limit"
+        failures = (('failed', 'workspace preparation: hook run: exit_code=1'),
+                    ('failed', 'agent session start: agent: credential_unverified: the agent runtime '
+                     'did not complete a credential verification request'),
+                    ('failed', 'agent session start: ' + limit),
+                    ('usage_limited', 'agent turn 1: ' + limit))
+        for status, failure in failures:
             for real, preparation in ((0, 28), (8, 20), (26, 0)):
                 for kind in ('ci', 'merge-conflict', 'review'):
-                    self.assert_reserve(before, failure, real, preparation, kind)
+                    self.assert_reserve(before, status, failure, real, preparation, kind)
 
-    def assert_reserve(self, before, failure, real, preparation, kind):
-        with self.subTest(failure=failure, real=real, preparation=preparation, kind=kind):
+    def assert_reserve(self, before, status, failure, real, preparation, kind):
+        with self.subTest(status=status, failure=failure, real=real, preparation=preparation, kind=kind):
             self.save(**{**before, 'reviews': []})
             (self.base / 'calls.jsonl').unlink(missing_ok=True)
             with sqlite3.connect(self.install / 'sortie.db') as db:
@@ -328,7 +331,7 @@ class Reaction(unittest.TestCase):
                 db.executemany('''insert into run_history(issue_id, status, turns_completed)
                     values ('42', 'failed', 1)''', [()] * real)
                 db.executemany('''insert into run_history(issue_id, status, error)
-                    values ('42', 'failed', ?)''', [(failure,)] * preparation)
+                    values ('42', ?, ?)''', [(status, failure)] * preparation)
             self.finish(self.start(kind))
             if real == 26:
                 self.assert_handoff()

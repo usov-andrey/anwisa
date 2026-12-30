@@ -68,8 +68,8 @@ gh pr list --repo <owner>/<repo> --json number,title,statusCheckRollup --jq '.[]
 GitHub's `review:approved` search does not prove an approval of the current commit.
 
 After your merge Sortie marks the issue done, if it is running. Keep the Mac awake and online
-overnight. At a subscription's usage limit new sessions do not start; Sortie retries at most five
-minutes apart until the limit resets.
+overnight. At a subscription's usage limit new sessions do not start. When the agent reports the
+reset time, Sortie waits for it; otherwise it retries at most five minutes apart.
 
 ## Use one subscription
 

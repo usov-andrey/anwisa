@@ -240,9 +240,11 @@ Upstream v1.33.0 (commit `cf6171c`) needs all 18 patches, applied in this order:
 - `sortie-session-budget.patch` (mac9): session admission excludes failed
   workspace-preparation rows with no completed turns, token spend or unaccounted
   turns, and (since mac24) failed `agent session start: agent: credential_unverified: `
-  rows with no completed turn: a credential probe that did not verify, such as a provider
-  usage limit, started no agent session; its own request spend still counts toward
-  `max_tokens`. Both retry admission and the per-tick budget rebuild use the filter,
+  rows with no completed turn: a credential probe that did not verify started no agent
+  session; its own request spend still counts toward `max_tokens`. Since mac26 a probe that
+  a provider usage limit refused is recorded as `agent session start: agent: usage_limit: `
+  and is excluded the same way; so are upstream's `usage_limited` rows, the runs that a
+  usage limit with a known reset time stopped before any output token. Both retry admission and the per-tick budget rebuild use the filter,
   including history written before this build. Rows remain in history for diagnosis;
   real sessions and unknown failures still count. No database migration is needed.
 - `sortie-trusted-authors.patch` (mac10): `github.trusted_authors` lists the

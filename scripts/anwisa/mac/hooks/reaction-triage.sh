@@ -122,8 +122,9 @@ if has "$STAGE" || has "$HANDOFF" || has "$HANDOFF_ALT"; then in_review=1; fi
 # An active implementer keeps ownership even if an unpublished decision remains.
 
 # Session reserve: Sortie counts real sessions, including reviews and agent failures,
-# against agent.max_sessions. Workspace-preparation failures before agent work and credential
-# probes that did not verify (for example a provider usage limit) do not count.
+# against agent.max_sessions. Workspace-preparation failures before agent work, credential
+# probes that did not verify or met a provider usage limit, and runs that Sortie recorded as
+# usage_limited do not count.
 # An implementer session that would leave fewer than two for the review and its decision is not started;
 # the decision task is opened now instead. Finished work needs one session for the independent
 # review and one for the decision on it; without that reserve it would sit behind the session
@@ -131,13 +132,14 @@ if has "$STAGE" || has "$HANDOFF" || has "$HANDOFF_ALT"; then in_review=1; fi
 install_dir="$(cd "$(dirname "$0")/.." && pwd)"
 max_sessions="$(awk '/^  max_sessions:/ {print $2; exit}' "$install_dir/WORKFLOW.md")"
 # Keep this predicate identical to sessionBudgetRow in sortie-session-budget.patch.
-used="$(sqlite3 -readonly "$install_dir/sortie.db" "select count(*) from run_history where issue_id = '$n' and not (
+used="$(sqlite3 -readonly "$install_dir/sortie.db" "select count(*) from run_history where issue_id = '$n' and status <> 'usage_limited' and not (
   status = 'failed' and turns_completed = 0 and ((
     coalesce(error, '') glob 'workspace preparation: *'
     and unaccounted_turns = 0
     and input_tokens = 0 and output_tokens = 0 and total_tokens = 0
     and cache_read_tokens = 0 and cache_write_tokens = 0
-  ) or coalesce(error, '') glob 'agent session start: agent: credential_unverified: *')
+  ) or coalesce(error, '') glob 'agent session start: agent: credential_unverified: *'
+    or coalesce(error, '') glob 'agent session start: agent: usage_limit: *')
 )" 2>/dev/null || echo 0)"
 reserve=""
 case "$max_sessions:$used" in

@@ -1,9 +1,9 @@
 diff --git a/internal/orchestrator/workspace_budget_mac_test.go b/internal/orchestrator/workspace_budget_mac_test.go
 new file mode 100644
-index 00000000..d5a42c89
+index 00000000..82c888aa
 --- /dev/null
 +++ b/internal/orchestrator/workspace_budget_mac_test.go
-@@ -0,0 +1,242 @@
+@@ -0,0 +1,260 @@
 +package orchestrator
 +
 +import (
@@ -183,9 +183,27 @@ index 00000000..d5a42c89
 +	}
 +}
 +
-+// The failed credential row is the one the real worker and exit handler write
-+// when the provider answers the probe with a usage limit.
++// Each failed row is the one the real worker and exit handler write when the
++// credential probe does not pass. Adapters report a provider usage limit as
++// ErrUsageLimit, which the probe hands on unchanged; its unmeasured refusal stays "failed".
 +func TestCredentialStartBudget(t *testing.T) {
++	limit := "You've hit your 5-hour limit · resets 3am (UTC)"
++	for _, tc := range []struct {
++		name, kind string
++		err        *domain.AgentError
++	}{
++		{"usage-limit", "usage_limit", &domain.AgentError{Kind: domain.ErrUsageLimit, Message: limit,
++			UsageLimit: &domain.UsageLimit{ResetsAt: time.Now().Add(time.Hour)}}},
++		{"usage-limit-without-reset", "usage_limit", &domain.AgentError{Kind: domain.ErrUsageLimit, Message: limit,
++			UsageLimit: &domain.UsageLimit{}}},
++		{"unverified", "credential_unverified", &domain.AgentError{Kind: domain.ErrTurnFailed, Message: limit}},
++	} {
++		t.Run(tc.name, func(t *testing.T) { assertCredentialStartBudget(t, tc.kind, tc.err) })
++	}
++}
++
++func assertCredentialStartBudget(t *testing.T, kind string, probeErr *domain.AgentError) {
++	t.Helper()
 +	ctx := context.Background()
 +	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "sortie.db"))
 +	if err != nil {
@@ -196,7 +214,7 @@ index 00000000..d5a42c89
 +		t.Fatal(err)
 +	}
 +	adapter := &credentialPropertyAdapter{verifyRunFn: func(context.Context, domain.RunTurnParams) (domain.TurnResult, error) {
-+		return domain.TurnResult{}, &domain.AgentError{Kind: domain.ErrTurnFailed, Message: "You've hit your 5-hour limit · resets 3am (UTC)"}
++		return domain.TurnResult{}, probeErr
 +	}}
 +	result := runCredentialWorker(t, ctx, defaultWorkerConfig(t.TempDir()), adapter, nil)
 +	if adapter.workingStartCalls != 0 || result.TurnsStarted != 0 || result.SessionID != "" {
@@ -210,7 +228,7 @@ index 00000000..d5a42c89
 +	CancelRetry(state, issue.ID)
 +	rows, err := store.QueryRunHistoryByIssue(ctx, issue.ID)
 +	if err != nil || len(rows) != 1 || rows[0].Status != "failed" || rows[0].Error == nil ||
-+		!strings.Contains(*rows[0].Error, "credential_unverified") || !strings.Contains(*rows[0].Error, "5-hour limit") {
++		!strings.HasPrefix(*rows[0].Error, "agent session start: agent: "+kind+": ") || !strings.Contains(*rows[0].Error, "5-hour limit") {
 +		t.Fatalf("usage-limit start failure was not recorded as a failed run: %+v err=%v", rows, err)
 +	}
 +	failure := rows[0]
@@ -228,8 +246,8 @@ index 00000000..d5a42c89
 +			t.Fatal(err)
 +		}
 +		turnFailed := "agent session start: agent: turn_failed: the model rejected the request"
-+		unanchored := "agent: credential_unverified: the agent runtime refused its credential"
-+		later := "agent turn: agent: credential_unverified: the agent runtime refused its credential"
++		unanchored := "agent: " + kind + ": the agent runtime refused its credential"
++		later := "agent turn 1: agent: " + kind + ": the agent runtime refused its credential"
 +		for _, run := range []storage.RunHistory{
 +			{Status: "failed", Error: &turnFailed}, {Status: "failed", Error: &unanchored}, {Status: "failed", Error: &later},
 +			{Status: "succeeded", Error: failure.Error}, {Status: "failed", Error: failure.Error, TurnsCompleted: 1},
@@ -247,10 +265,10 @@ index 00000000..d5a42c89
 +	})
 +}
 diff --git a/internal/storage/sqlite/run_history.go b/internal/storage/sqlite/run_history.go
-index 76ee2e7b..ce673ba2 100644
+index 76ee2e7b..091b7f38 100644
 --- a/internal/storage/sqlite/run_history.go
 +++ b/internal/storage/sqlite/run_history.go
-@@ -660,12 +660,26 @@ func (s *Store) RecordRunStageResult(ctx context.Context, runID int64, targetRul
+@@ -660,12 +660,29 @@ func (s *Store) RecordRunStageResult(ctx context.Context, runID int64, targetRul
  	return nil
  }
  
@@ -260,14 +278,17 @@ index 76ee2e7b..ce673ba2 100644
 +// historical rows, and runs that ended in a provider usage limit. The worker owns
 +// these anchored error prefixes; unknown failures and any evidence of agent work
 +// remain chargeable. Keep diagnostic rows intact. A credential probe that did not
-+// verify started no agent session; its own request spend stays in the token ceiling.
++// verify, or that the provider refused with a usage limit, started no agent session;
++// its own request spend stays in the token ceiling. The probe's refusal stays "failed"
++// when its tokens were not measured or no reset time is known.
 +const sessionBudgetRow = `status <> 'usage_limited' AND NOT (
 +    status = 'failed' AND turns_completed = 0 AND ((
 +        COALESCE(error, '') GLOB 'workspace preparation: *'
 +        AND unaccounted_turns = 0
 +        AND input_tokens = 0 AND output_tokens = 0 AND total_tokens = 0
 +        AND cache_read_tokens = 0 AND cache_write_tokens = 0
-+    ) OR COALESCE(error, '') GLOB 'agent session start: agent: credential_unverified: *')
++    ) OR COALESCE(error, '') GLOB 'agent session start: agent: credential_unverified: *'
++      OR COALESCE(error, '') GLOB 'agent session start: agent: usage_limit: *')
 +)`
 +
 +// CountRunHistoryByIssue returns the chargeable session count for the issue,
@@ -280,7 +301,7 @@ index 76ee2e7b..ce673ba2 100644
  	).Scan(&count)
  	if err != nil {
  		return 0, fmt.Errorf("count run history by issue %q: %w", issueID, err)
-@@ -794,7 +808,7 @@ func (s *Store) QueryBudgetExhaustedIssues(ctx context.Context, candidateIDs []s
+@@ -794,7 +811,7 @@ func (s *Store) QueryBudgetExhaustedIssues(ctx context.Context, candidateIDs []s
  	args = append(args, maxSessions)
  
  	query := fmt.Sprintf( //nolint:gosec // placeholders is "?,?,..." built from len(candidateIDs); no user data in format string

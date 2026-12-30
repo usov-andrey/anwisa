@@ -2226,6 +2226,31 @@ source "$(dirname "$0")/check-extra.sh"
         self.assertIn('| 20 | session or token limit [log event] |', proc.stdout)
         self.assertIn('owner/game#42', proc.stdout)
 
+    def test_run_report_counts_a_decide_run_stopped_by_its_closed_issue(self):
+        output = self.install()
+        at = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        con = sqlite3.connect(output / 'sortie.db')
+        con.execute('create table run_history(identifier, rule_name, configured_model, configured_effort, started_at, completed_at, status, error, input_tokens, cache_read_tokens, output_tokens, total_tokens, tokens_measured, unaccounted_turns)')
+        for ident, rule, error in [
+                ('51', 'decide', 'issue reached terminal state: closed'),
+                ('52', 'decide', 'agent turn 1: agent: port_exit: signal: terminated'),  # before 1.33
+                ('53', 'decide', 'stall timeout exceeded'),
+                ('54', 'implement', 'issue reached terminal state: closed')]:
+            con.execute('insert into run_history values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                        (ident, rule, 'model', 'high', at, at, 'cancelled', error, 100, 80, 5, 105, 1, 0))
+        con.commit()
+        con.close()
+        proc = subprocess.run([sys.executable, '-B', str(output / 'runs-report.py'), 'game=' + str(output)],
+                              text=True, capture_output=True, timeout=20)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        by_issue = proc.stdout.split('## By issue')[1].split('\n## ')[0]
+        rows = [[c.strip() for c in line.strip('|').split('|')]
+                for line in by_issue.splitlines() if line.startswith('| game |')]
+        self.assertEqual({row[1].rsplit('#')[-1]: row[3] for row in rows},
+                         {'51': '1', '52': '1', '53': '0', '54': '0'}, by_issue)
+        runs = proc.stdout.split('## Runs')[1]
+        self.assertEqual(runs.count('decided, Sortie closed the session'), 2, runs)
+
     def pause_report(self, runs, events, blockers=(), decision_title='', install_name='game'):
         """Render and execute the shipped CLI; only GitHub is replaced at its process boundary."""
         output = self.install(name=install_name, time_zone='+07:00', process_cost_repo='owner/anwisa')

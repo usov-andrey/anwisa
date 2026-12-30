@@ -980,7 +980,11 @@ One `--install` run does the following and ends; nothing retries it or holds int
   target until a newer green main appears. Intake resumes when the marker goes.
 - A target that changes a Sortie patch or the README build line is built before the idle
   check and installed with the template. The old binary is retained and backed up; rollback
-  restores it by rename along with the files and pin. Failed or wrong-version builds
+  restores it by rename along with the files and pin. The stopped install's `sortie.db` is
+  backed up too: a new Sortie migrates it at its first start and an older one refuses the
+  migrated file, so rollback puts the copy back, but only when the schema changed. The update
+  that first installs this step runs in the previous updater: before moving an install from
+  Sortie 1.27 to 1.33, copy `sortie.db` by hand while Sortie is stopped. Failed or wrong-version builds
   record the target and attempt 1 in `.watchdog/install-update/build-failed`; the next
   `--install` run retries once. A second failure holds that target until a newer
   green main appears; a successful retry clears the marker and installs as usual.

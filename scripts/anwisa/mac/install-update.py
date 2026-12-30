@@ -25,6 +25,7 @@ import argparse
 from collections import deque
 from contextlib import contextmanager
 from datetime import date
+import contextlib
 import fcntl
 import hashlib
 import importlib.util
@@ -424,6 +425,32 @@ class Updater:
         return path
 
     @staticmethod
+    def schema(database):
+        """The database's newest Sortie migration; None when it has none."""
+        try:
+            with contextlib.closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as con:
+                return con.execute('select max(version) from schema_migrations').fetchone()[0]
+        except sqlite3.Error:
+            return None
+
+    def save_database(self, backup):
+        """Keep the stopped install's database: a new binary migrates it, and an older one then refuses it."""
+        live = self.dir / 'sortie.db'
+        if live.is_file():
+            with contextlib.closing(sqlite3.connect(live)) as source, \
+                    contextlib.closing(sqlite3.connect(backup / 'sortie.db')) as copy:
+                source.backup(copy)
+
+    def restore_database(self, backup):
+        """Undo a migration on rollback. An unmigrated database stays: it holds the newest run history."""
+        saved, live = backup / 'sortie.db', self.dir / 'sortie.db'
+        if not saved.is_file() or self.schema(saved) == self.schema(live):
+            return
+        for suffix in ('-wal', '-shm'):
+            live.with_name(live.name + suffix).unlink(missing_ok=True)
+        self.place(saved, live)
+
+    @staticmethod
     def files(root):
         return {p.relative_to(root) for p in root.rglob('*') if p.is_file()}
 
@@ -459,6 +486,7 @@ class Updater:
         self.sortie('stop')
         try:
             if binary is not None:
+                self.save_database(backup)
                 version = self.drift.build_version(
                     (self.drift.template_path(self.clone) / 'README.md').read_text(encoding='utf-8'))
                 self.place(backup / 'bin/sortie', self.dir / ('bin/sortie-' + version))
@@ -468,7 +496,7 @@ class Updater:
                 (self.dir / relative).unlink()
             self.git('checkout', '--quiet', '--detach', target)
             failure = self.started()
-        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        except (OSError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as error:
             failure = 'install step failed (' + type(error).__name__ + ')'
         if not failure:
             self.notice = self.permissions('--after')
@@ -478,6 +506,7 @@ class Updater:
             self.place(backup / relative, self.dir / relative)
         for relative in new:
             (self.dir / relative).unlink(missing_ok=True)
+        self.restore_database(backup)
         self.git('checkout', '--quiet', '--detach', pin)
         (self.state / 'failed-target').write_text(target + '\n')
         self.sortie('start')

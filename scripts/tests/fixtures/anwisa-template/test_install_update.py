@@ -731,6 +731,16 @@ class InstallUpdate(InstallUpdateFixture):
         code = SORTIE.replace('@BUILD@', version if mode != 'wrong' else '0.0.0-wrong').replace('@REFUSED@', REFUSED)
         if mode == 'unhealthy':
             code = code.replace('workflow = Path(sys.argv[-1])', 'sys.exit(1)\nworkflow = Path(sys.argv[-1])')
+        if mode in ('migrates', 'writes'):
+            # A new release that touches the database at its first start and then fails.
+            change = ('insert into schema_migrations values (46)' if mode == 'migrates' else
+                      "insert or replace into session_metadata values ('7', 'new', '', 'now')")
+            code = code.replace('workflow = Path(sys.argv[-1])', '''import sqlite3
+con = sqlite3.connect(Path(sys.argv[-1]).with_name('sortie.db'))
+con.execute(%r)
+con.commit()
+sys.exit(1)
+workflow = Path(sys.argv[-1])''' % change)
         counter = self.base / 'build-count'
         ci = self.source / 'scripts/anwisa/ci.py'
         ci.parent.mkdir(parents=True, exist_ok=True)
@@ -870,6 +880,31 @@ print('::endgroup::', flush=True)
         self.assertEqual(self.drift(), NO_DRIFT)
         self.assertEqual(len(self.pids()), 1)
         self.assertIn(target[:7] + ' was rolled back', self.update())
+
+    def test_rollback_undoes_a_database_migration_only(self):
+        database = self.install / 'sortie.db'
+
+        def read(path, query):
+            con = sqlite3.connect(path)
+            try:
+                return con.execute(query).fetchone()[0]
+            finally:
+                con.close()
+        with sqlite3.connect(database) as con:
+            con.execute('create table schema_migrations (version integer)')
+            con.execute('insert into schema_migrations values (24)')
+        for number, mode, kept in ((98, 'writes', 1), (99, 'migrates', 0)):
+            with self.subTest(mode=mode):
+                with sqlite3.connect(database) as con:
+                    con.execute('delete from session_metadata')
+                target, _ = self.binary_target(mode, version=f'9.9.{number}-mac99')
+                self.assertIn('rolled back: Sortie not running after restart', self.update())
+                # The previous binary refuses a newer schema; without a migration the newest rows stay.
+                self.assertEqual(read(database, 'select max(version) from schema_migrations'), 24)
+                self.assertEqual(read(database, 'select count(*) from session_metadata'), kept)
+                backup, = self.install.glob('backup-*-' + target[:7])
+                self.assertEqual(read(backup / 'sortie.db', 'select max(version) from schema_migrations'), 24)
+                self.assertEqual(len(self.pids()), 1)
 
     def test_patch_build_cached_while_busy_then_installed(self):
         before = self.snapshot()

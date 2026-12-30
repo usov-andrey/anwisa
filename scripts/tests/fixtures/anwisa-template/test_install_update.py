@@ -741,7 +741,7 @@ class InstallUpdate(InstallUpdateFixture):
 con = sqlite3.connect(Path(sys.argv[-1]).with_name('sortie.db'))
 con.execute(%r)
 con.commit()
-sys.exit(1)
+os._exit(1)  # A crash: in WAL mode the change stays in sortie.db-wal.
 workflow = Path(sys.argv[-1])''' % change)
         counter = self.base / 'build-count'
         ci = self.source / 'scripts/anwisa/ci.py'
@@ -893,6 +893,7 @@ print('::endgroup::', flush=True)
             finally:
                 con.close()
         with sqlite3.connect(database) as con:
+            con.execute('pragma journal_mode=wal')
             con.execute('create table schema_migrations (version integer)')
             con.execute('insert into schema_migrations values (24)')
         for number, mode, kept in ((98, 'writes', 1), (99, 'migrates', 0)):
@@ -907,6 +908,29 @@ print('::endgroup::', flush=True)
                 backup, = self.install.glob('backup-*-' + target[:7])
                 self.assertEqual(read(backup / 'sortie.db', 'select max(version) from schema_migrations'), 24)
                 self.assertEqual(len(self.pids()), 1)
+
+    def test_failed_database_restore_leaves_the_live_one_whole(self):
+        database = self.install / 'sortie.db'
+        with sqlite3.connect(database) as con:
+            con.execute('pragma journal_mode=wal')
+            con.execute('create table schema_migrations (version integer)')
+            con.execute('insert into schema_migrations values (24)')
+        con.close()
+        # The copy back cannot be written: its temporary name leads nowhere.
+        (self.install / '.sortie.db.install-update').symlink_to(self.base / 'missing/sortie.db')
+        target, _ = self.binary_target('migrates')
+        status = self.update()
+        backup, = self.install.glob('backup-*-' + target[:7])
+        self.assertIn('rolled back: Sortie not running after restart', status)
+        self.assertIn('; sortie.db NOT restored (FileNotFoundError), copy it from ' + backup.name, status)
+        # The migration is still in the write-ahead log, so the live file has lost nothing.
+        for path, version in ((database, 46), (backup / 'sortie.db', 24)):
+            con = sqlite3.connect(path)
+            try:
+                self.assertEqual(con.execute('select max(version) from schema_migrations').fetchone()[0], version)
+            finally:
+                con.close()
+        self.assertNotEqual(self.head(), target)
 
     def test_failed_database_copy_leaves_the_live_one(self):
         database = self.install / 'sortie.db'

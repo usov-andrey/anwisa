@@ -982,7 +982,8 @@ One `--install` run does the following and ends; nothing retries it or holds int
   check and installed with the template. The old binary is retained and backed up; rollback
   restores it by rename along with the files and pin. The stopped install's `sortie.db` is
   backed up too: a new Sortie migrates it at its first start and an older one refuses the
-  migrated file, so rollback puts the copy back, but only when the schema changed. The update
+  migrated file, so rollback puts the copy back, but only when the schema changed. If that copy
+  cannot be written, the migrated database stays whole and the status line names the backup. The update
   that first installs this step runs in the previous updater: before moving an install from
   Sortie 1.27 to 1.33, copy `sortie.db` by hand while Sortie is stopped. Failed or wrong-version builds
   record the target and attempt 1 in `.watchdog/install-update/build-failed`; the next

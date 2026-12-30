@@ -447,13 +447,23 @@ class Updater:
             os.replace(copied, backup / 'sortie.db')
 
     def restore_database(self, backup):
-        """Undo a migration on rollback. An unmigrated database stays: it holds the newest run history."""
+        """Undo a migration on rollback; return why it could not, or ''.
+
+        An unmigrated database stays: it holds the newest run history.
+        """
         saved, live = backup / 'sortie.db', self.dir / 'sortie.db'
         if self.schema(saved) in (None, self.schema(live)):
-            return
-        for suffix in ('-wal', '-shm'):
-            live.with_name(live.name + suffix).unlink(missing_ok=True)
-        self.place(saved, live)
+            return ''
+        # The live file needs its write-ahead log until the complete copy is there to replace both.
+        copied = live.with_name('.sortie.db.install-update')
+        try:
+            shutil.copy2(saved, copied)
+            for suffix in ('-wal', '-shm'):
+                live.with_name(live.name + suffix).unlink(missing_ok=True)
+            os.replace(copied, live)
+        except OSError as error:
+            return '; sortie.db NOT restored (' + type(error).__name__ + '), copy it from ' + backup.name
+        return ''
 
     @staticmethod
     def files(root):
@@ -511,13 +521,13 @@ class Updater:
             self.place(backup / relative, self.dir / relative)
         for relative in new:
             (self.dir / relative).unlink(missing_ok=True)
-        self.restore_database(backup)
+        unrestored = self.restore_database(backup)
         self.git('checkout', '--quiet', '--detach', pin)
         (self.state / 'failed-target').write_text(target + '\n')
         self.sortie('start')
         restored = 'running' if self.sortie_pids() else 'NOT running, watchdog restarts it'
         return ('install update: rolled back: ' + failure + '; ' + short(pin) + ' restored from ' +
-                backup.name + ' (Sortie ' + restored + '); ' + short(target) + ' skipped')
+                backup.name + ' (Sortie ' + restored + '); ' + short(target) + ' skipped' + unrestored)
 
     def newest(self, pin, supplier=None):
         """The green target, or None and the status line that says why there is none."""

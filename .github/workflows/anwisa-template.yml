@@ -112,6 +112,8 @@ jobs:
           tools="$RUNNER_TEMP/sortie-tools"
           mkdir -p "$tools/packages" "$tools/root"
           cd "$tools/packages"
+          # The image's package index can name versions the archive has already dropped.
+          sudo apt-get update
           apt-get download make shellcheck inn2 inn2-inews sqlite3
           for package in ./*.deb; do dpkg-deb -x "$package" "$tools/root"; done
           echo "$tools/root/usr/bin" >> "$GITHUB_PATH"

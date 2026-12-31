@@ -288,8 +288,10 @@ class Trust(Case):
         own_chat = {'chat': {'id': ROGUE, 'type': 'private'}, 'from': {'id': ROGUE, 'is_bot': True}}
         trusted = {'id': WIN, 'is_bot': True}
         with self.telegram.lock:
-            for message in ({'text': forged, **own_chat}, {'text': forged, 'chat': group, 'from': trusted},
+            for message in ({'text': forged, **own_chat}, {'text': forged.replace('task', 'routed'), **own_chat},
+                            {'text': forged, 'chat': group, 'from': trusted},
                             {'text': forged.replace('win/ccc3', 'lin/ccc3'), 'chat': {'id': WIN}, 'from': trusted},
+                            {'text': forged.replace('win/ccc3', 'win/script'), 'chat': {'id': WIN}, 'from': trusted},
                             {'text': 'mac/aaa1 in a group', 'chat': group, 'from': {'id': OWNER}}):
                 self.telegram.update('token-mac', message={'message_id': 5, **message})
             self.telegram.update('token-mac', managed_bot={'user': {'id': STRANGER}, 'bot': {'id': ROGUE, 'username': 'x'}})
@@ -545,6 +547,72 @@ class Front(Case):
         self.shown('win/ccc3 claude', WIN)
         self.shown('mac/aaa1 claude', WIN)
 
+    def test_routed_file_falls_back_to_remote_last_writer(self):
+        self.start()
+        program = self.win.stub('router', 'data = open(sys.argv[1]).read()\n'
+                                          'print(json.dumps({"to": data, "note": "slot 3"}))')
+        self.win.cli(None, 'route', program)
+        self.mac.cli(A, 'tell', 'Roof is ready')
+        self.shown('Roof is ready', WIN)
+        self.settled()
+        hook = self.listen(self.mac, A)
+        self.telegram.files['clip'] = b'mac/bbb2'
+        self.telegram.person(OWNER, bot=WIN, video={'file_id': 'clip'}, caption='Too dark')
+        text = self.woken(hook)
+        self.assertIn('sender ID verified on win', text)
+        self.assertIn('slot 3', text)
+        self.assertIn('mac/bbb2 is idle, not listening', text)
+        self.assertIn('Too dark', text)
+        self.assertEqual(Path(text.split('[Attached file: ')[1].split(']')[0]).read_bytes(), b'mac/bbb2')
+        until(lambda: any(item.startswith('\u2192 mac/aaa1') and 'mac/bbb2 is idle, not listening' in item
+                          for item in self.texts(OWNER)))
+
+    def test_router_fallback_waits_for_remote_session_and_closes_question(self):
+        self.start()
+        self.win.cli(None, 'route', self.win.stub('router', 'sys.exit(1)'))
+        self.ask()
+        message = self.shown('Which roof?', WIN)
+        self.settled()
+        self.telegram.files['clip'] = b'video-data'
+        self.telegram.person(OWNER, bot=WIN, video={'file_id': 'clip'}, caption='Too dark')
+        until(lambda: self.mac.rows("SELECT state FROM mail WHERE box='owner'") == [('closed',)])
+        until(lambda: '\u2713 Too dark' in message.get('text', '') and 'reply_markup' not in message)
+        text = self.woken(self.mac.hook(A))
+        self.assertIn('sender ID verified on win', text)
+        self.assertIn('the router failed', text)
+        self.assertIn('About your message "Which roof?"', text)
+        self.assertIn('Too dark', text)
+        self.assertEqual(Path(text.split('[Attached file: ')[1].split(']')[0]).read_bytes(), b'video-data')
+        self.mac.cli(A, 'ask', 'Again?', '--option', 'a', '--option', 'b')
+        self.shown('Again?', WIN)
+        self.settled()
+        (self.mac.home / 'agents.json').write_text('[]', encoding='utf-8')
+        with contextlib.closing(sqlite3.connect(self.mac.home / 'bridge.db', timeout=30)) as db:
+            db.execute('UPDATE sessions SET seen=0')
+            db.commit()
+        self.telegram.files['clip2'] = b'video-data-2'
+        self.telegram.person(OWNER, bot=WIN, video={'file_id': 'clip2'}, caption='No session')
+        until(lambda: any('no session mac/aaa1' in item for item in self.texts(OWNER)))
+        until(lambda: self.win.rows("SELECT COUNT(*) FROM outbox") == [(0,)])
+        self.assertEqual(self.win.rows("SELECT COUNT(*) FROM mail WHERE box='out' AND state='failed'"), [(1,)])
+
+    def test_script_post_reaches_front_and_handles_reply(self):
+        self.start()
+        self.mac.cli(A, 'tell', 'Session ready')
+        self.shown('Session ready', WIN)
+        self.settled()
+        self.mac.cli(None, 'tell', 'Nightly build done')
+        message = self.shown('Nightly build done', WIN)
+        self.settled()
+        self.assertTrue(message['text'].startswith('\u2705 session \u00b7 mac/script'))
+        self.assertEqual({item['from']['id'] for item in self.telegram.chats[OWNER].values()}, {WIN})
+        self.telegram.person(OWNER, 'Thanks script', bot=WIN, reply_to_message=message)
+        self.shown('mac/script is not a session', WIN)
+        self.assertEqual(self.win.rows("SELECT COUNT(*) FROM mail WHERE box='out'"), [(0,)])
+        hook = self.listen(self.mac, A)
+        self.telegram.person(OWNER, 'Still here', bot=WIN)
+        self.assertIn('Still here', self.woken(hook))
+
 
 class Failures(Case):
     extra = {'unread_after': 1}
@@ -676,6 +744,27 @@ class Install(Case):
         self.mac.cli(A, 'send', 'win/ccc3', 'Hello', '--kind', 'ask')
         self.win.cli(C, 'reply', self.woken(other).split()[1], 'Hi')
         self.assertIn('Hi', self.woken(own))
+
+    def test_invite_keeps_front_and_route_while_running(self):
+        self.mac.conf['peers'] = {'hub': {'id': ROGUE, 'bot': f'bot{ROGUE}'}}
+        (self.mac.home / 'config.json').write_text(json.dumps(self.mac.conf), encoding='utf-8')
+        self.mac.start()
+        until(lambda: (self.mac.home / 'bridge.db').exists() and self.mac.rows("SELECT v FROM kv WHERE k='polled'"))
+        self.mac.cli(None, 'front', 'hub')
+        self.mac.cli(None, 'route', self.mac.stub('router', 'print("{}")'))
+        self.mac.cli(None, 'invite', '--machine', 'win', '--source', BRIDGE.as_uri())
+        with self.telegram.lock:
+            self.telegram.update('token-mac', managed_bot={'user': {'id': OWNER},
+                                                           'bot': {'id': WIN, 'username': f'bot{WIN}'}})
+        until(lambda: any('<pre>' in text for text in self.texts(OWNER)))
+        conf = json.loads((self.mac.home / 'config.json').read_text(encoding='utf-8'))
+        self.assertEqual((conf.get('front'), sorted(conf['peers'])), ('hub', ['hub', 'win']))
+        self.assertIn('route', conf)
+        self.assertTrue(Path(conf['route']['command'][0]).is_absolute())
+        self.win.start()
+        hook = self.listen(self.win, C)
+        self.telegram.person(OWNER, 'win/ccc3 still connected', bot=MAC)
+        self.assertIn('still connected', self.woken(hook))
 
     def test_copied_token(self):
         good, bad = '123456789:' + 'g' * 35, '123456789:' + 'b' * 35

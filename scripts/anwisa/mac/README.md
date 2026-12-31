@@ -600,26 +600,17 @@ Sortie restarts, which the install update does.
 
 ## Common rules and reports
 
-`agents.json` is the common role configuration:
+`agents.json` sets the default role configuration for a new render:
 implement uses Claude Code, `claude-opus-5-5`, high; review, decide and audit use
 Codex, `gpt-6.1-sol`, high. The adapter's unattended permission mode is
 `bypassPermissions`. Model defaults appear once per adapter and effort once;
 each rule may override `model` and `effort` in its selection object. Changing an
 agent needs no prompt/code edit. Optional `fallback_model` applies only to Claude
-rules; null leaves it unset. `--agents-file` selects an alternate settings file.
+rules; null leaves it unset. `--agents-file` selects an alternate settings file
+for a new render; an existing install keeps its own resolved `agents` in
+`render-inputs.json`.
 
-Rollback is one line in `agents.json`:
-
-```json
-    "implement": {"agent": "codex"},
-```
-
-Antigravity is the third choice, on its own login (`agy` on the watchdog PATH, signed in once):
-
-```json
-    "implement": {"agent": "antigravity", "effort": "xhigh"},
-```
-
+Antigravity is the third choice, on its own login (`agy` on the watchdog PATH, signed in once).
 It runs `agy acp --dangerously-skip-permissions` under Sortie's `agent-client-protocol` kind,
 by default on `gemini-4-neon`. Sortie launches one `agent.command` per install and that kind has no
 default command, so Antigravity takes it; the render refuses an install that also selects Codex,
@@ -634,10 +625,15 @@ Change a role on an install with one command:
 <dir>/set-role.py <role> <agent> [<model>] [<effort>]
 ```
 
-For example, `<dir>/set-role.py implement antigravity gemini-4-neon xhigh` switches
-`implement` to Antigravity, and `<dir>/set-role.py implement claude-code` returns it
-to Claude Code's default model and effort. The command refuses an install that differs
-from its template, renders the updated `render-inputs.json` at the current pin,
+For example:
+- `<dir>/set-role.py implement codex` rolls `implement` back to Codex's default model and effort.
+- `<dir>/set-role.py implement antigravity gemini-4-neon xhigh` switches `implement` to Antigravity (on an install where no enabled role uses Codex).
+- `<dir>/set-role.py implement claude-code` returns `implement` to Claude Code's default model and effort.
+
+The command takes `<dir>/.watchdog/install-update/lock` before reading the receipt and holds
+it until the last file is placed; if an install update or another role change holds that lock,
+it leaves every file unchanged and exits non-zero with the reason. It refuses an install that
+differs from its template, renders the updated `render-inputs.json` at the current pin,
 validates the rendered `WORKFLOW.md`, backs up the files it replaces and puts the new
 files in place atomically with `WORKFLOW.md` last. An unrenderable combination (such
 as Codex alongside Antigravity) leaves every file unchanged and prints why. Sortie

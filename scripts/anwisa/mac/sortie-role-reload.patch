@@ -1,5 +1,5 @@
 diff --git a/cmd/sortie/main.go b/cmd/sortie/main.go
-index 55205ef..fad7d66 100644
+index 55205ef..cdb0b38 100644
 --- a/cmd/sortie/main.go
 +++ b/cmd/sortie/main.go
 @@ -16,7 +16,6 @@
@@ -18,7 +18,37 @@ index 55205ef..fad7d66 100644
  	"syscall"
  	"time"
  
-@@ -116,7 +116,16 @@ func buildAgentAdapterCache(cfg config.ServiceConfig, defaultAdapter domain.Agen
+@@ -99,16 +99,19 @@ func onceExitCode(res orchestrator.OnceResult) int {
+ // fires.
+ var abandonCh chan struct{}
+ 
+-// buildAgentAdapterCache eagerly constructs every registered agent
+-// adapter so dispatch-rule routing can resolve any referenced kind
+-// without per-issue construction. The workflow default kind reuses
+-// the already-constructed adapter to avoid double-initialization.
+-// Adapter resolution and construction failures for non-default kinds
+-// are logged at warn level and skipped, so a missing or misconfigured
+-// optional adapter does not block startup; the dispatch builder's
+-// preflight probe rejects unknown kinds before they reach this cache,
+-// and any rule that references a skipped kind surfaces as an unknown
+-// agent kind at dispatch time. If log is nil, [slog.Default] is used.
++// buildAgentAdapterCache pre-populates agent adapters for the workflow
++// default kind and any kinds named by the initial dispatch configuration
++// so startup validation and initial dispatch avoid per-issue construction.
++// The workflow default kind reuses the already-constructed adapter to
++// avoid double-initialization. Registered kinds introduced later by a
++// live workflow reload are constructed on first use by
++// [makeAgentAdapterByKind]. Adapter resolution and construction failures
++// for non-default kinds are logged at warn level and skipped, so a
++// missing or misconfigured optional adapter does not block startup; the
++// dispatch builder's preflight probe rejects unknown kinds before they
++// reach this cache, and any rule that references a skipped kind surfaces
++// as an unknown agent kind at dispatch time. If log is nil,
++// [slog.Default] is used.
+ func buildAgentAdapterCache(cfg config.ServiceConfig, defaultAdapter domain.AgentAdapter, log *slog.Logger) map[string]domain.AgentAdapter {
+ 	if log == nil {
+ 		log = slog.Default()
+@@ -116,7 +119,16 @@ func buildAgentAdapterCache(cfg config.ServiceConfig, defaultAdapter domain.Agen
  	cache := map[string]domain.AgentAdapter{
  		cfg.Agent.Kind: defaultAdapter,
  	}
@@ -36,11 +66,21 @@ index 55205ef..fad7d66 100644
  		if _, exists := cache[kind]; exists {
  			continue
  		}
-@@ -148,16 +157,23 @@ func buildAgentAdapterCache(cfg config.ServiceConfig, defaultAdapter domain.Agen
- // kinds so callers can detect the missing-adapter category. The
- // Available list on the returned error is sorted for stable diagnostic
- // output, matching the contract of [registry.Registry.Get].
+@@ -143,21 +155,28 @@ func buildAgentAdapterCache(cfg config.ServiceConfig, defaultAdapter domain.Agen
+ 
+ // makeAgentAdapterByKind returns the closure passed into
+ // [orchestrator.OrchestratorParams.AgentAdapterByKind] and the retry
+-// timer params. The returned function reads from cache for O(1)
+-// lookup and returns a wrapped *[registry.RegistryError] for unknown
+-// kinds so callers can detect the missing-adapter category. The
+-// Available list on the returned error is sorted for stable diagnostic
+-// output, matching the contract of [registry.Registry.Get].
 -func makeAgentAdapterByKind(cache map[string]domain.AgentAdapter) func(kind string) (domain.AgentAdapter, error) {
++// timer params. The returned function reads from cache under mu and
++// constructs and caches any registered agent kind on first use,
++// returning a wrapped *[registry.RegistryError] from
++// [registry.Registry.Get] for unknown kinds so callers can detect the
++// missing-adapter category.
 +func makeAgentAdapterByKind(cache map[string]domain.AgentAdapter, mu *sync.Mutex) func(kind string) (domain.AgentAdapter, error) {
  	return func(kind string) (domain.AgentAdapter, error) {
 +		mu.Lock()
@@ -65,7 +105,7 @@ index 55205ef..fad7d66 100644
  	}
  }
  
-@@ -470,8 +486,11 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
+@@ -470,8 +489,11 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
  		defer closer.Close() //nolint:errcheck // best-effort cleanup at shutdown
  	}
  
@@ -77,7 +117,7 @@ index 55205ef..fad7d66 100644
  		for kind, adapter := range agentAdapterCache {
  			if kind == br.cfg.Agent.Kind {
  				// Already closed via the top-level defer.
-@@ -487,7 +506,7 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
+@@ -487,7 +509,7 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
  			}
  		}
  	}()
@@ -219,6 +259,25 @@ index 9eb0217..d4e43b0 100644
  			}
  			h.state.Claimed[issue.ID] = struct{}{}
  			h.store.tokenSum = 900
+diff --git a/internal/orchestrator/orchestrator_test.go b/internal/orchestrator/orchestrator_test.go
+index 6c50ed7..ccedfc7 100644
+--- a/internal/orchestrator/orchestrator_test.go
++++ b/internal/orchestrator/orchestrator_test.go
+@@ -11004,12 +11004,12 @@ func TestRun_RetriesDispatchOnTheSelectionTheConfigurationInForceGives(t *testin
+ 			raw: func() map[string]any {
+ 				return rawWithBackendRule(map[string]any{"kind": "plain", "command": "plain-cmd"}, "legacy")
+ 			},
+-			frozen:      RetryEntry{Attempt: 1, AgentKind: "legacy", RuleName: "backend", TemplateID: held, SessionID: "sess-old"},
++			frozen:      RetryEntry{Attempt: 1, AgentKind: "legacy", RuleName: "old-backend", TemplateID: held, SessionID: "sess-old"},
+ 			issue:       candidate("id-retry", "R-1", "unrelated"),
+ 			wantKind:    "modern",
+ 			wantCommand: "legacy-cli serve",
+ 			wantMoved:   true,
+-			wantMovedTo: DispatchResolution{AgentKind: "modern", TemplateID: held, RuleName: "backend"},
++			wantMovedTo: DispatchResolution{AgentKind: "modern", TemplateID: held, RuleName: "old-backend"},
+ 		},
+ 		{
+ 			name: "template that is not held",
 diff --git a/internal/orchestrator/role_reload_test.go b/internal/orchestrator/role_reload_test.go
 new file mode 100644
 index 0000000..00433d6
@@ -280,12 +339,29 @@ index 0000000..00433d6
 +	}
 +}
 diff --git a/internal/orchestrator/route.go b/internal/orchestrator/route.go
-index 0e0718f..a07d063 100644
+index 0e0718f..67c000c 100644
 --- a/internal/orchestrator/route.go
 +++ b/internal/orchestrator/route.go
-@@ -241,6 +241,16 @@ func frozenRetrySelection(retry *RetryEntry, defaultAgentKind string) DispatchRe
- // issue was routed afresh, by hop and the issue's labels. templateHeld
- // reports whether the workflow holds a template for an ID.
+@@ -234,13 +234,27 @@ func frozenRetrySelection(retry *RetryEntry, defaultAgentKind string) DispatchRe
+ 
+ // retrySelection selects the agent kind, template ID, and rule name a
+ // waiting retry dispatches on under cfg, the configuration in force.
+-// frozen is the selection the retry entry carries. The frozen selection
+-// stands, with a retired kind replaced by its replacement, while its
+-// kind is still reachable and its template is still held; otherwise the
+-// issue is routed afresh. The second result is true only when the
+-// issue was routed afresh, by hop and the issue's labels. templateHeld
+-// reports whether the workflow holds a template for an ID.
++// frozen is the selection the retry entry carries. When frozen names a
++// rule that still exists in cfg.Dispatch, the retry takes that rule's
++// current agent kind, template ID, and token reserve while its template
++// is held; otherwise the issue is routed afresh. For unnamed or removed
++// rules, the frozen selection stands, with a retired kind replaced by
++// its replacement, while its kind is still reachable and its template
++// is still held; otherwise the issue is routed afresh. The second result
++// is true only when the issue was routed afresh, by hop and the issue's
++// labels. templateHeld reports whether the workflow holds a template for
++// an ID.
  func retrySelection(cfg config.ServiceConfig, templateHeld func(id string) bool, frozen DispatchResolution, issue domain.Issue, hop HopRoute) (DispatchResolution, bool) {
 +	if frozen.RuleName != "" {
 +		if rule, ok := cfg.Dispatch.RuleByName(frozen.RuleName); ok {
@@ -300,7 +376,7 @@ index 0e0718f..a07d063 100644
  	target := frozen.AgentKind
  	for _, conversion := range cfg.AgentKindConversions() {
  		if conversion.Kind == target {
-@@ -252,9 +262,7 @@ func retrySelection(cfg config.ServiceConfig, templateHeld func(id string) bool,
+@@ -252,9 +266,7 @@ func retrySelection(cfg config.ServiceConfig, templateHeld func(id string) bool,
  	reachable := slices.ContainsFunc(orderedUniqueAgentKinds(cfg), func(ref agentKindRef) bool { return ref.Kind == target })
  	if reachable && templateHeld(frozen.TemplateID) {
  		frozen.AgentKind = target
@@ -311,3 +387,46 @@ index 0e0718f..a07d063 100644
  			// Legacy or unnamed selections have no rule key to look up.
  			frozen.TokenReserve = ResolveRule(issue, cfg.Dispatch, hop, cfg.Agent.Kind, "").TokenReserve
  		}
+diff --git a/internal/orchestrator/route_test.go b/internal/orchestrator/route_test.go
+index f7d4e9e..9f1f3ad 100644
+--- a/internal/orchestrator/route_test.go
++++ b/internal/orchestrator/route_test.go
+@@ -938,7 +938,7 @@ func TestRetrySelection(t *testing.T) {
+ 		{
+ 			name:      "template that is not held routes the issue afresh",
+ 			cfg:       config.ServiceConfig{Agent: config.AgentConfig{Kind: "kind-a"}, Dispatch: plainRules},
+-			frozen:    DispatchResolution{AgentKind: "kind-b", TemplateID: "/prompts/renamed.md", RuleName: "held"},
++			frozen:    DispatchResolution{AgentKind: "kind-b", TemplateID: "/prompts/renamed.md", RuleName: "old-held"},
+ 			issue:     issueWithLabels("docs"),
+ 			want:      DispatchResolution{AgentKind: "kind-b", RuleName: "docs"},
+ 			wantFresh: true,
+@@ -949,9 +949,9 @@ func TestRetrySelection(t *testing.T) {
+ 				"agent":    map[string]any{"kind": "kind-a"},
+ 				"dispatch": map[string]any{"rules": []any{backendRuleRaw("legacy")}},
+ 			}),
+-			frozen: DispatchResolution{AgentKind: "legacy", TemplateID: held, RuleName: "backend"},
++			frozen: DispatchResolution{AgentKind: "legacy", TemplateID: held, RuleName: "old-backend"},
+ 			issue:  issueWithLabels("unrelated"),
+-			want:   DispatchResolution{AgentKind: "modern", TemplateID: held, RuleName: "backend"},
++			want:   DispatchResolution{AgentKind: "modern", TemplateID: held, RuleName: "old-backend"},
+ 		},
+ 		{
+ 			name: "retired kind whose replacement is the default kind moves to it",
+@@ -968,7 +968,7 @@ func TestRetrySelection(t *testing.T) {
+ 				"agent":    map[string]any{"kind": "kind-a"},
+ 				"dispatch": map[string]any{"rules": []any{backendRuleRaw("legacy")}},
+ 			}),
+-			frozen:    DispatchResolution{AgentKind: "legacy", TemplateID: "/prompts/renamed.md", RuleName: "backend"},
++			frozen:    DispatchResolution{AgentKind: "legacy", TemplateID: "/prompts/renamed.md", RuleName: "old-backend"},
+ 			issue:     issueWithLabels("backend"),
+ 			want:      DispatchResolution{AgentKind: "modern", RuleName: "backend"},
+ 			wantFresh: true,
+@@ -1031,7 +1031,7 @@ func TestRetrySelection(t *testing.T) {
+ 		{
+ 			name:      "template that is not held routes afresh through the stage step",
+ 			cfg:       config.ServiceConfig{Agent: config.AgentConfig{Kind: "kind-a"}, Dispatch: stagedRetryRules},
+-			frozen:    DispatchResolution{AgentKind: "kind-b", TemplateID: "/prompts/renamed.md", RuleName: "plan"},
++			frozen:    DispatchResolution{AgentKind: "kind-b", TemplateID: "/prompts/renamed.md", RuleName: "old-plan"},
+ 			issue:     issueWithLabels("stage-implement"),
+ 			want:      DispatchResolution{AgentKind: "kind-c", RuleName: "implement"},
+ 			wantFresh: true,

@@ -1,5 +1,6 @@
 """Acceptance for set-role.py on a made-up install with a running stub Sortie and session."""
 import contextlib
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -110,6 +111,7 @@ class SetRole(unittest.TestCase):
         agents['rules'] = {rule: {'agent': 'claude-code'} for rule in agents['rules']}
         install = self.make_install('live', agents=agents)
         self.assertEqual(self.drift(install), NO_DRIFT)
+        self.assertFalse((install / '.watchdog/install-update/lock').exists())
 
         daemon = subprocess.Popen([str(install / 'bin/sortie'), '--log-format', 'json', '--log-level', 'info',
                                    str(install / 'WORKFLOW.md')], env=self.env)
@@ -135,6 +137,7 @@ class SetRole(unittest.TestCase):
         for expected in ('kind: agent-client-protocol\n', 'agent: agent-client-protocol\n', '"model": "gemini-4-neon"', '"effort": "xhigh"'):
             self.assertIn(expected, workflow)
         self.assertEqual(self.drift(install), NO_DRIFT)
+        self.assertTrue((install / '.watchdog/install-update/lock').is_file())
 
         backups = sorted(install.glob('backup-role-*-implement'))
         self.assertEqual(len(backups), 1)
@@ -180,7 +183,8 @@ class SetRole(unittest.TestCase):
                 self.assertNotEqual(proc.returncode, 0, proc.stdout)
                 self.assertIn(reason, proc.stderr)
                 self.assertFalse(list(install.glob('backup-role-*')))
-                self.assertEqual({k: v for k, v in self.snapshot(install).items() if k != 'validated.log'}, before)
+                self.assertEqual({k: v for k, v in self.snapshot(install).items()
+                                  if k not in ('validated.log', '.watchdog/install-update/lock')}, before)
 
         workflow = install / 'WORKFLOW.md'
         workflow.write_text(workflow.read_text(encoding='utf-8') + '\n# local drift\n', encoding='utf-8')
@@ -191,14 +195,47 @@ class SetRole(unittest.TestCase):
         self.assertFalse(list(install.glob('backup-role-*')))
         self.assertEqual(self.snapshot(install), drifted)
 
+    def test_updater_lock_blocks_and_serializes_role_changes(self):
+        install = self.make_install('locked')
+        lock_path = install / '.watchdog/install-update/lock'
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with lock_path.open('w', encoding='utf-8') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            before = self.snapshot(install)
+            proc = self.run_set_role(install, 'implement', 'claude-code', 'claude-sonnet-5-5', 'medium')
+            self.assertNotEqual(proc.returncode, 0, proc.stdout)
+            self.assertIn('.watchdog/install-update/lock', proc.stderr)
+            self.assertFalse(list(install.glob('backup-role-*')))
+            self.assertEqual(self.snapshot(install), before)
+
+        # Two concurrent set-role.py runs serialize on the same lock and keep both edits.
+        first = subprocess.Popen([sys.executable, '-B', str(install / 'set-role.py'),
+                                  'implement', 'claude-code', 'claude-sonnet-5-5', 'medium'],
+                                 env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        second = subprocess.Popen([sys.executable, '-B', str(install / 'set-role.py'),
+                                   'review', 'claude-code', 'claude-opus-5-5', 'high'],
+                                  env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        out1, err1 = first.communicate(timeout=60)
+        out2, err2 = second.communicate(timeout=60)
+        self.assertEqual(first.returncode, 0, out1 + err1)
+        self.assertEqual(second.returncode, 0, out2 + err2)
+        rules = json.loads((install / 'render-inputs.json').read_text(encoding='utf-8'))['agents']['rules']
+        self.assertEqual(rules['implement'], {'agent': 'claude-code', 'model': 'claude-sonnet-5-5', 'effort': 'medium'})
+        self.assertEqual(rules['review'], {'agent': 'claude-code', 'model': 'claude-opus-5-5', 'effort': 'high'})
+        self.assertEqual(self.drift(install), NO_DRIFT)
+
 
 class SetRoleReadme(unittest.TestCase):
     def test_readme_describes_one_command_role_change_without_drain_or_replacement(self):
         section = (ROOT / 'README.md').read_text(encoding='utf-8').split('\n## Common rules and reports\n', 1)[1].split('\n## ', 1)[0]
         self.assertIn('set-role.py <role> <agent> [<model>] [<effort>]', section)
+        self.assertIn('set-role.py implement codex', section)
+        self.assertIn('set-role.py implement antigravity', section)
+        self.assertIn('.watchdog/install-update/lock', section)
         self.assertIn('one command', section)
         self.assertNotIn('drains and replaces', section)
         self.assertNotIn('render all installs again', section)
+        self.assertNotIn('Rollback is one line in `agents.json`', section)
 
 
 if __name__ == '__main__':

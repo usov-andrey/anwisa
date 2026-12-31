@@ -1,7 +1,7 @@
 # Session bridge
 
 Agent sessions on several machines write to each other, and to the owner, through Telegram.
-It works for Claude Code and Codex on macOS and Windows. It is an optional accelerator
+It works for Claude Code, Codex and Antigravity on macOS and Windows. It is an optional accelerator
 ([ARCHITECTURE](../../ARCHITECTURE.md) section 3 D): tasks, decisions and results still live in
 the tracker and in pull requests, and losing the bridge loses no project state.
 
@@ -9,7 +9,7 @@ The end-to-end tests run on Windows and macOS. They use a fake Telegram and need
 `python -B scripts/tests/fixtures/session-bridge/test_bridge.py`.
 
 ```text
-session --> bridge.py send --> local database --> hook / codex queue --> session, same machine
+session --> bridge.py send --> local database --> hook / codex queue / sidecar --> session, same machine
                                      |
                              background process --> Telegram: the other machine's bot --> its sessions
                                      |
@@ -62,14 +62,22 @@ reader. The command holds that bot's token: its message is deleted as soon as th
 and the invitation is valid for a day.
 
 Setup copies the program to `~/.session-bridge`, adds a `SessionStart` and a `Stop` hook to the
-Claude Code user settings (a backup stays next to them) and starts a background process at login:
+Claude Code user settings (a backup stays next to them), adds an Antigravity sidecar in
+`~/.gemini/config/sidecars/session-bridge/` when Antigravity is installed (with a backup of
+`~/.gemini/config/config.json`) and starts a background process at login:
 launchd on macOS, the user's `Run` registry key on Windows. `upgrade` run from a newer checkout
-replaces the installed copy. `uninstall` removes the hooks and the background process.
+replaces the installed copy and restarts the background process and sidecar. `uninstall` removes the
+hooks, the sidecar and the background process.
 
 An open Claude Code session starts to listen when its next turn ends. Codex needs no hook: the
 bridge uses `codex queue` and the desktop app's wake address. A Codex sandbox must be allowed to
 write to `~/.session-bridge`. On Windows the bridge starts the program behind npm's `codex.cmd`, never
 the `.cmd` file itself: `cmd.exe` would read the text of a message as commands.
+
+Antigravity App runs `bridge.py sidecar`, which delivers messages via `agentapi send-message`
+(`--as-user` for verified owner messages, and without `--as-user` for peer-agent or bridge system
+messages). Interactive root conversations are listed from `~/.gemini/antigravity/conversation_summaries.db`,
+skipping non-interactive CLI runs, subagents, killed or archived chats and excluded folders.
 
 ## Commands for a session
 
@@ -166,6 +174,7 @@ that is closed or not listening, the file goes to the session that wrote to you 
 | The session is closed | The message waits until it is opened; for Codex, the desktop app opens |
 | Telegram allows about one message a second in a chat | The bridge spaces them out |
 
-Two sources have no documented contract and may change with a client update: the Codex thread
-list is read from its local database, and `codex://threads/wake/` starts a turn in the desktop app.
-When the list cannot be read, a Codex session appears after its first bridge command.
+Three sources have no documented contract and may change with a client update: the Codex thread
+list is read from its local database, `codex://threads/wake/` starts a turn in the Codex desktop app,
+and the Antigravity session list is read from its local `conversation_summaries.db`. When a list
+cannot be read, a Codex or Antigravity session appears after its first bridge command.

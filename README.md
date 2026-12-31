@@ -27,7 +27,7 @@ Outside issues and pull requests are not accepted; see [CONTRIBUTING.md](CONTRIB
   Review [agent settings](scripts/anwisa/mac/agents.json), model availability and local
   permissions for your accounts. No model API key is required by Anwisa.
 - Network access to fetch Sortie and Go dependencies. The build pins upstream `v1.33.0`
-  at `cf6171c9178417b6498659da7970091e1a19a2a1` and applies all 18 Anwisa patches.
+  at `cf6171c9178417b6498659da7970091e1a19a2a1` and applies all 19 Anwisa patches.
 
 ## Quickstart
 

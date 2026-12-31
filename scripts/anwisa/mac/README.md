@@ -180,7 +180,7 @@ a local data directory. A legacy receipt that selected the former built-in
 profile must supply an external profile before it can render. Save the original
 receipt alongside the previous render when preparing a rollback.
 
-## Sortie build: 1.33.0-mac26
+## Sortie build: 1.33.0-mac27
 
 The install updater builds and installs a changed build with its template. It runs the
 target checkout's `ci.py build` using `python3.12 -I -B` before the idle check; the host
@@ -209,7 +209,7 @@ The signature is what macOS permissions hold on to: see [macOS permissions](#mac
 The build and fixture tests enforce that each new patch or upstream pin also updates
 `NOTICE`, with any upstream notice appended under `## Sortie upstream NOTICE`.
 
-Upstream v1.33.0 (commit `cf6171c`) needs all 18 patches, applied in this order:
+Upstream v1.33.0 (commit `cf6171c`) needs all 19 patches, applied in this order:
 
 - `sortie-latest-check-run.patch` (mac1, mac6): count only the latest run of
   each check; an older cancelled run on the same head must not withhold merging.
@@ -359,19 +359,25 @@ Upstream v1.33.0 (commit `cf6171c`) needs all 18 patches, applied in this order:
   as part of it and refuses the figure, so `max_tokens` never saw a working turn. The
   counts leave out the runtime's subagents: reports mark such runs partial.
 
+- `sortie-role-reload.patch` (mac27): a postponed retry whose saved rule name still
+  exists takes that rule's current agent kind, template and settings on live reload
+  (dropping the old session id when the kind or template changes, even while another
+  rule still uses the old kind), and a registered agent kind absent from the startup
+  configuration gets its adapter on first use without a restart.
+
 ```
 git clone https://github.com/sortie-ai/sortie.git
 cd sortie
 git checkout v1.33.0
-git apply <template>/sortie-latest-check-run.patch <template>/sortie-codex-maxline.patch <template>/sortie-priority-labels.patch <template>/sortie-setup-defer.patch <template>/sortie-review-ci-hold.patch <template>/sortie-session-budget.patch <template>/sortie-trusted-authors.patch <template>/sortie-token-file.patch <template>/sortie-handoff-aliases.patch <template>/sortie-retry-priority.patch <template>/sortie-admission.patch <template>/sortie-merge-terminal.patch <template>/sortie-blocker-resume.patch <template>/sortie-credential-probe.patch <template>/sortie-setup-slots.patch <template>/sortie-dispatch-reserve.patch <template>/sortie-merge-handoff.patch <template>/sortie-antigravity-usage.patch
+git apply <template>/sortie-latest-check-run.patch <template>/sortie-codex-maxline.patch <template>/sortie-priority-labels.patch <template>/sortie-setup-defer.patch <template>/sortie-review-ci-hold.patch <template>/sortie-session-budget.patch <template>/sortie-trusted-authors.patch <template>/sortie-token-file.patch <template>/sortie-handoff-aliases.patch <template>/sortie-retry-priority.patch <template>/sortie-admission.patch <template>/sortie-merge-terminal.patch <template>/sortie-blocker-resume.patch <template>/sortie-credential-probe.patch <template>/sortie-setup-slots.patch <template>/sortie-dispatch-reserve.patch <template>/sortie-merge-handoff.patch <template>/sortie-antigravity-usage.patch <template>/sortie-role-reload.patch
 go test ./internal/scm/github
-go test ./internal/orchestrator -run 'TestSetupDeferral|TestWorkspacePreparationBudget|TestReviewDeferr|TestHandleWorkerExit|TestHandleRetryTimer|TestUntrustedAuthors|TestTrustedAuthors|TestRetryPriority|TestAdmission|TestMergeCompletionClosed|TestNativeBlockerResume|TestCredentialProbe_|TestSetupSlots|TestTickLogging|TestDispatchReserve|TestAutoMergeHandoff'
+go test ./internal/orchestrator -run 'TestSetupDeferral|TestWorkspacePreparationBudget|TestReviewDeferr|TestHandleWorkerExit|TestHandleRetryTimer|TestUntrustedAuthors|TestTrustedAuthors|TestRetryPriority|TestAdmission|TestMergeCompletionClosed|TestNativeBlockerResume|TestCredentialProbe_|TestSetupSlots|TestTickLogging|TestDispatchReserve|TestAutoMergeHandoff|TestRetryRoleReload'
 go test ./internal/workspace -run 'TestPrepare|TestHookEnv'
 go test ./internal/agent/claude ./internal/agent/agentcore
 go test ./internal/agent/clientprotocol/usagesource
 go test ./internal/issuekit ./internal/config
-go test ./cmd/sortie -run TestAdmission
-make build VERSION=1.33.0-mac26
+go test ./cmd/sortie -run 'TestAdmission|TestLiveReloadAdapter'
+make build VERSION=1.33.0-mac27
 python3 -I -B <template>/sign-sortie.py bin/sortie
 ```
 
@@ -552,7 +558,7 @@ libraries therefore fail setup directly instead of timing out in lock retries.
 
 The job fetches v1.33.0, archives the pinned commit into scratch, applies each
 patch separately (failures name the patch), runs the Go tests above and builds
-mac26 into `bin/sortie` (make's `BIN` override). It validates the generic, profiled and example consumer renders in named groups, shellchecks
+mac27 into `bin/sortie` (make's `BIN` override). It validates the generic, profiled and example consumer renders in named groups, shellchecks
 every source `*.sh` recursively, and runs the integration contracts. `sortie-template.tests.ps1`
 uses `SORTIE_VALIDATE_BIN` and `SORTIE_SHLOCK_BIN`, with additional Go cases when
 `SORTIE_SOURCE_DIR` is set. `repository-cutover.tests.ps1` uses `SORTIE_VALIDATE_BIN`.
@@ -622,7 +628,23 @@ The PreToolUse guards of `claude-settings.json` do not run in Antigravity: the p
 same rules. Sortie does not recognise an Antigravity usage limit: such a run fails and is retried
 with backoff. `agy` replaces its own binary when it updates.
 
-Then render all installs again; the controller drains and replaces them together.
+Change a role on an install with one command:
+
+```
+<dir>/set-role.py <role> <agent> [<model>] [<effort>]
+```
+
+For example, `<dir>/set-role.py implement antigravity gemini-4-neon xhigh` switches
+`implement` to Antigravity, and `<dir>/set-role.py implement claude-code` returns it
+to Claude Code's default model and effort. The command refuses an install that differs
+from its template, renders the updated `render-inputs.json` at the current pin,
+validates the rendered `WORKFLOW.md`, backs up the files it replaces and puts the new
+files in place atomically with `WORKFLOW.md` last. An unrenderable combination (such
+as Codex alongside Antigravity) leaves every file unchanged and prints why. Sortie
+reloads `WORKFLOW.md` while running and applies the new role on the next dispatch and
+on postponed retries of that rule (since mac27, creating any newly used registered
+adapter on first use); running sessions finish on their old model without stopping or
+restarting Sortie.
 The default model follows the selected adapter. Audit retains its setting while
 `audit_enabled` is false, keeping audit disabled. Setting it true adds
 the optional `anwisa:audit` route and generic audit prompt. There is no automatic

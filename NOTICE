@@ -5,7 +5,7 @@ Licensed under the Apache License, Version 2.0 (see LICENSE).
 Anwisa distributes modifications to Sortie (https://github.com/sortie-ai/sortie),
 upstream v1.33.0, commit cf6171c9178417b6498659da7970091e1a19a2a1.
 Sortie is licensed under the Apache License, Version 2.0. The build retains
-upstream's LICENSE and source notices. These Anwisa patches produce 1.33.0-mac26,
+upstream's LICENSE and source notices. These Anwisa patches produce 1.33.0-mac27,
 in the following application order (files under scripts/anwisa/mac/):
 
 1. sortie-latest-check-run.patch: select the latest check run so stale results do not block merging, preferring uncancelled runs even over a higher cancelled run ID.
@@ -26,6 +26,7 @@ in the following application order (files under scripts/anwisa/mac/):
 16. sortie-dispatch-reserve.patch: hold issues before dispatch using the selected rule's token reserve and deliver a budget-hold notice.
 17. sortie-merge-handoff.patch: merge only while the issue is unclaimed and in the handoff state, so a rework head never merges before its own review.
 18. sortie-antigravity-usage.patch: count each Antigravity turn's tokens with cache reads outside its input count, as a lower bound without subagents.
+19. sortie-role-reload.patch: apply a reloaded rule's agent kind, template and settings to postponed retries of that rule and create newly used registered agent adapters on first use.
 
 The patches and this notice describe Anwisa's changes, not an endorsement by
 Sortie's authors. Other dependencies retain their own licenses and notices.

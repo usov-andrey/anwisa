@@ -267,7 +267,8 @@ def antigravity_sessions(conf):
     try:
         with contextlib.closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=5)) as db:
             rows = db.execute("SELECT conversation_id, title, status, workspace_uris FROM conversation_summaries"
-                              " WHERE source='' AND parent_conversation_id='' AND killed=0 AND last_modified_time>?"
+                              " WHERE COALESCE(source,'')='' AND COALESCE(parent_conversation_id,'')=''"
+                              " AND COALESCE(killed,0)=0 AND last_modified_time>?"
                               " ORDER BY last_modified_time DESC LIMIT 30", (cutoff,)).fetchall()
     except sqlite3.Error:
         return
@@ -276,7 +277,7 @@ def antigravity_sessions(conf):
             continue
         try:
             paths = [uri_to_path(item) for item in json.loads(uris or '[]') if isinstance(item, str)]
-        except ValueError:
+        except (ValueError, TypeError):
             paths = []
         if any(excluded(item, conf) for item in paths):
             continue
@@ -1402,7 +1403,9 @@ def sidecar():
 def sidecar_config_with(settings, enabled):
     """Antigravity config.json with this bridge's sidecar enabled or removed."""
     if enabled:
-        sidecars = settings.setdefault('sidecars', {})
+        sidecars = settings.get('sidecars')
+        if not isinstance(sidecars, dict):
+            sidecars = settings['sidecars'] = {}
         entry = dict(sidecars.get(SIDECAR) or {})
         entry['enabled'] = True
         sidecars[SIDECAR] = entry

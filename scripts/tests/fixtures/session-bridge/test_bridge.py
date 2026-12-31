@@ -379,6 +379,7 @@ class Antigravity(Case):
         self.mac.cli(G, 'tell', 'from agy', host='antigravity')
         rows = self.mac.rows("SELECT sid, src FROM mail WHERE box='owner' ORDER BY created, rowid")
         self.assertEqual(rows, [(A, 'mac/aaa1'), (X, 'mac/ddd4'), (G, 'mac/aaa7')])
+        self.assertEqual(self.mac.rows("SELECT host FROM sessions WHERE sid=?", G), [('antigravity',)])
 
     def test_antigravity_sidecar_owner_and_agent_delivery(self):
         self.mac.antigravity_db([
@@ -430,7 +431,8 @@ class Antigravity(Case):
         self.assertEqual(second[:3], ['send-message', '--title=Session bridge', G])
         self.assertNotIn('--as-user', second)
         self.assertIn('Peer note', second[3])
-        self.assertEqual(self.mac.rows("SELECT COUNT(*) FROM mail WHERE box='in' AND state='new'"), [(0,)])
+        until(lambda: self.mac.rows("SELECT COUNT(*) FROM mail WHERE box='in' AND state='new'") == [(0,)]
+              and self.mac.rows("SELECT state FROM mail WHERE box='out'") == [('read',)])
 
     def test_antigravity_router_reachability(self):
         self.mac.antigravity_db([

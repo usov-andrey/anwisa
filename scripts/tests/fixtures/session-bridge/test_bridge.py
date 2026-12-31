@@ -20,6 +20,7 @@ MAC, WIN, ROGUE = 501, 502, 503
 A = 'aaaaaaaa-0000-4000-8000-00000000aaa1'
 B = 'bbbbbbbb-0000-4000-8000-00000000bbb2'
 C = 'cccccccc-0000-4000-8000-00000000ccc3'
+G = 'gggggggg-0000-4000-8000-00000000aaa7'
 X = '01a2abea-020c-7623-abe6-5958d041ddd4'
 
 
@@ -82,12 +83,48 @@ class Machine:
         return str(path)
 
     def env(self, sid=None, host='claude'):
-        env = {key: value for key, value in os.environ.items() if not key.startswith(('CLAUDE', 'CODEX'))}
+        env = {key: value for key, value in os.environ.items() if not key.startswith(('CLAUDE', 'CODEX', 'ANTIGRAVITY'))}
         env.update(SESSION_BRIDGE_HOME=str(self.home), CLAUDE_PID=str(os.getpid()), PYTHONUTF8='1', PYTHONUNBUFFERED='1',
-                   CODEX_HOME=str(self.home / 'no-codex'))
+                   CODEX_HOME=str(self.home / 'no-codex'),
+                   ANTIGRAVITY_APP_DATA_DIR=str(self.home / 'antigravity'),
+                   ANTIGRAVITY_CONFIG_DIR=str(self.home / 'gemini-config'))
         if sid:
-            env['CLAUDE_CODE_SESSION_ID' if host == 'claude' else 'CODEX_THREAD_ID'] = sid
+            variable = {'claude': 'CLAUDE_CODE_SESSION_ID', 'codex': 'CODEX_THREAD_ID',
+                        'antigravity': 'ANTIGRAVITY_CONVERSATION_ID'}[host]
+            env[variable] = sid
         return env
+
+    def antigravity_db(self, rows, archived=()):
+        app = self.home / 'antigravity'
+        app.mkdir(parents=True, exist_ok=True)
+        path = app / 'conversation_summaries.db'
+        with contextlib.closing(sqlite3.connect(path)) as db:
+            db.execute('CREATE TABLE IF NOT EXISTS conversation_summaries('
+                       'conversation_id TEXT PRIMARY KEY, title TEXT, status TEXT, source TEXT,'
+                       ' parent_conversation_id TEXT, killed INTEGER, last_modified_time TEXT, workspace_uris TEXT)')
+            db.execute('DELETE FROM conversation_summaries')
+            db.executemany('INSERT INTO conversation_summaries VALUES(?,?,?,?,?,?,?,?)', rows)
+            db.commit()
+        notes = app / 'annotations'
+        if archived:
+            notes.mkdir(parents=True, exist_ok=True)
+            for sid in archived:
+                (notes / f'{sid}.pbtxt').write_text('title:"Archived"\narchived: true\n', encoding='utf-8')
+
+    def sidecar(self, agentapi=None, **extra_env):
+        if agentapi is None:
+            agentapi = self.stub(
+                'agentapi',
+                'fail = here / "agentapi.fail"\n'
+                'if fail.exists():\n'
+                '    fail.unlink()\n'
+                '    sys.exit(1)\n'
+                'open(here / "agentapi.log", "a", encoding="utf-8").write(json.dumps(sys.argv[1:]) + "\\n")',
+            )
+        child = subprocess.Popen([sys.executable, str(self.home / 'bridge.py'), 'sidecar'],
+                                 env={**self.env(), 'SESSION_BRIDGE_AGENTAPI': agentapi, **extra_env})
+        self.children.append(child)
+        return child
 
     def start(self):
         child = subprocess.Popen([sys.executable, str(self.home / 'bridge.py'), 'run'], env=self.env())
@@ -273,10 +310,153 @@ class Sessions(Case):
         self.assertIn('Nothing was sent', self.mac.cli(A, 'send', 'level', f'use {secret}', ok=False))
         self.assertIn('own session', self.mac.cli(A, 'send', 'effects', 'hi', ok=False))
         self.assertIn('No session', self.mac.cli(A, 'send', 'nobody', 'hi', ok=False))
-        self.assertIn('Only a Claude Code or Codex session', self.mac.cli(None, 'send', 'level', 'hi', ok=False))
+        self.assertIn('Only a Claude Code, Codex or Antigravity session', self.mac.cli(None, 'send', 'level', 'hi', ok=False))
         for number in range(20):
             self.mac.cli(A if number % 2 else B, 'send', 'level' if number % 2 else 'effects', 'ping')
         self.assertIn('looks like a loop', self.mac.cli(A, 'send', 'level', 'ping', ok=False))
+
+
+class Antigravity(Case):
+    extra = {'sidecar_retry': 1}
+
+    def fresh_time(self, days_ago=0):
+        return time.strftime('%Y-%m-%d %H:%M:%S+00:00', time.gmtime(time.time() - days_ago * 86400))
+
+    def start_sidecar(self, machine):
+        child = machine.sidecar()
+        until(lambda: (machine.home / 'wait' / 'antigravity').exists()
+              and (machine.home / 'wait' / 'antigravity').read_text() == str(child.pid))
+        return child
+
+    def calls(self, machine):
+        log = machine.home / 'agentapi.log'
+        if not log.exists():
+            return []
+        return [json.loads(line) for line in log.read_text(encoding='utf-8').splitlines() if line.strip()]
+
+    def test_antigravity_sessions_and_filtering(self):
+        now, old = self.fresh_time(0), self.fresh_time(5)
+        busy = '4587b45f-18a6-4fdd-a774-6a1e01851384'
+        idle = 'f1dedc58-86c3-4d5d-aef4-069dd3c3f7a0'
+        cli_run = '75ef0558-782d-4b5b-b1cd-677df7cbfdab'
+        sub = 'abf5cd26-631c-49b6-a62b-82ea959c702f'
+        killed = '22222222-0000-4000-8000-00000000dead'
+        arch = '33333333-0000-4000-8000-00000000a4c4'
+        stale = '44444444-0000-4000-8000-0000000001d0'
+        worker = '55555555-0000-4000-8000-00000000f001'
+        win_worker = '66666666-0000-4000-8000-00000000f002'
+        self.mac.antigravity_db([
+            (busy, 'Antigravity active', 'CASCADE_RUN_STATUS_RUNNING', '', '', 0, now, '["file:///project"]'),
+            (idle, 'Antigravity idle', 'CASCADE_RUN_STATUS_IDLE', '', '', 0, now, '["file:///project"]'),
+            (cli_run, 'CLI print run', 'CASCADE_RUN_STATUS_IDLE', 'CORTEX_TRAJECTORY_SOURCE_CLI', '', 0, now, '["file:///project"]'),
+            (sub, 'Subagent task', 'CASCADE_RUN_STATUS_IDLE', '', busy, 0, now, '["file:///project"]'),
+            (killed, 'Killed chat', 'CASCADE_RUN_STATUS_IDLE', '', '', 1, now, '["file:///project"]'),
+            (arch, 'Archived chat', 'CASCADE_RUN_STATUS_IDLE', '', '', 0, now, '["file:///project"]'),
+            (stale, 'Old chat', 'CASCADE_RUN_STATUS_IDLE', '', '', 0, old, '["file:///project"]'),
+            (worker, 'Excluded unix', 'CASCADE_RUN_STATUS_IDLE', '', '', 0, now, '["file:///x/worker/12"]'),
+            (win_worker, 'Excluded win', 'CASCADE_RUN_STATUS_IDLE', '', '', 0, now, '["file:///C:/x/worker/12"]'),
+        ], archived=[arch])
+        before = self.mac.cli(idle, 'who', host='antigravity')
+        self.assertIn('mac/1384 antigravity [busy, not listening] Antigravity active', before)
+        self.assertIn('mac/f7a0 antigravity [idle, not listening] Antigravity idle', before)
+        for hidden in ('CLI print run', 'Subagent task', 'Killed chat', 'Archived chat', 'Old chat', 'Excluded'):
+            self.assertNotIn(hidden, before)
+        self.start_sidecar(self.mac)
+        after = self.mac.cli(idle, 'who', host='antigravity')
+        self.assertIn('mac/1384 antigravity [busy] Antigravity active', after)
+        self.assertIn('mac/f7a0 antigravity [idle] Antigravity idle', after)
+
+    def test_antigravity_precedence(self):
+        env = self.mac.env(G, host='antigravity')
+        env['CLAUDE_CODE_SESSION_ID'] = A
+        result = subprocess.run([sys.executable, str(self.mac.home / 'bridge.py'), 'tell', 'from claude'],
+                                env=env, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        env['CODEX_THREAD_ID'] = X
+        result = subprocess.run([sys.executable, str(self.mac.home / 'bridge.py'), 'tell', 'from codex'],
+                                env=env, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.mac.cli(G, 'tell', 'from agy', host='antigravity')
+        rows = self.mac.rows("SELECT sid, src FROM mail WHERE box='owner' ORDER BY created, rowid")
+        self.assertEqual(rows, [(A, 'mac/aaa1'), (X, 'mac/ddd4'), (G, 'mac/aaa7')])
+        self.assertEqual(self.mac.rows("SELECT host FROM sessions WHERE sid=?", G), [('antigravity',)])
+
+    def test_antigravity_sidecar_owner_and_agent_delivery(self):
+        self.mac.antigravity_db([
+            (G, 'AGY Feature', 'CASCADE_RUN_STATUS_IDLE', '', '', 0, self.fresh_time(), '["file:///project"]'),
+        ])
+        self.start()
+        self.start_sidecar(self.mac)
+        self.mac.cli(G, 'ask', 'Ship this build?', '--option', 'Yes', '--option', 'No', host='antigravity')
+        message = until(lambda: next((item for item in self.telegram.chats.get(OWNER, {}).values()
+                                      if 'Ship this build?' in (item.get('text') or '')), None))
+        self.assertTrue(message['text'].startswith('\u2753 AGY Feature \u00b7 mac/aaa7'))
+        self.telegram.press(message, OWNER, 0)
+        until(lambda: len(self.calls(self.mac)) == 1)
+        owner_call = self.calls(self.mac)[0]
+        self.assertEqual(owner_call[:3], ['send-message', '--as-user', G])
+        self.assertIn('sender ID verified', owner_call[3])
+        self.assertIn('The owner chose: Yes', owner_call[3])
+        hook = self.listen(self.win, C)
+        sent = self.win.cli(C, 'send', 'mac/aaa7', 'Check the shaders', '--kind', 'ask')
+        ident = sent.split()[1]
+        until(lambda: len(self.calls(self.mac)) == 2)
+        agent_call = self.calls(self.mac)[1]
+        self.assertEqual(agent_call[:3], ['send-message', '--title=Session bridge', G])
+        self.assertNotIn('--as-user', agent_call)
+        self.assertIn('another agent, not the user', agent_call[3])
+        self.assertIn('Check the shaders', agent_call[3])
+        until(lambda: self.win.rows("SELECT state FROM mail WHERE box='out'") == [('read',)])
+        self.mac.cli(G, 'reply', ident, 'Shaders look good', host='antigravity')
+        self.assertIn('Shaders look good', self.woken(hook))
+
+    def test_antigravity_sidecar_retry_and_trust_split(self):
+        self.mac.antigravity_db([
+            (G, 'AGY Queued', 'CASCADE_RUN_STATUS_IDLE', '', '', 0, self.fresh_time(), '["file:///project"]'),
+        ])
+        self.mac.start()
+        self.mac.cli(G, 'tell', 'Dev build ready', host='antigravity')
+        until(lambda: self.mac.rows("SELECT COUNT(*) FROM mail WHERE box='owner' AND state='sent'") == [(1,)])
+        self.telegram.person(OWNER, 'Looks great', bot=MAC)
+        until(lambda: self.mac.rows("SELECT COUNT(*) FROM mail WHERE box='in' AND owner=1") == [(1,)])
+        self.mac.cli(A, 'send', 'mac/aaa7', 'Peer note')
+        until(lambda: self.mac.rows("SELECT COUNT(*) FROM mail WHERE box='in'") == [(2,)])
+        (self.mac.home / 'agentapi.fail').write_text('once', encoding='utf-8')
+        self.start_sidecar(self.mac)
+        until(lambda: len(self.calls(self.mac)) == 2)
+        first, second = self.calls(self.mac)
+        self.assertEqual(first[:3], ['send-message', '--as-user', G])
+        self.assertIn('Looks great', first[3])
+        self.assertNotIn('Peer note', first[3])
+        self.assertEqual(second[:3], ['send-message', '--title=Session bridge', G])
+        self.assertNotIn('--as-user', second)
+        self.assertIn('Peer note', second[3])
+        until(lambda: self.mac.rows("SELECT COUNT(*) FROM mail WHERE box='in' AND state='new'") == [(0,)]
+              and self.mac.rows("SELECT state FROM mail WHERE box='out'") == [('read',)])
+
+    def test_antigravity_router_reachability(self):
+        self.mac.antigravity_db([
+            (G, 'AGY Slot', 'CASCADE_RUN_STATUS_RUNNING', '', '', 0, self.fresh_time(), '["file:///project"]'),
+        ])
+        self.start()
+        program = self.mac.stub('router', 'data = open(sys.argv[1]).read()\n'
+                                          'print(json.dumps({"to": data, "note": "slot 2"}))')
+        self.mac.cli(None, 'route', program)
+        self.mac.cli(A, 'tell', 'Fallback owner', host='claude')
+        until(lambda: self.mac.rows("SELECT COUNT(*) FROM mail WHERE box='owner' AND state='sent'") == [(1,)])
+        hook = self.listen(self.mac, A)
+        self.telegram.files['clip1'] = b'mac/aaa7'
+        self.telegram.person(OWNER, bot=MAC, video={'file_id': 'clip1'}, caption='Clip before sidecar')
+        fallback = self.woken(hook)
+        self.assertIn('mac/aaa7 is busy, not listening', fallback)
+        self.start_sidecar(self.mac)
+        self.telegram.files['clip2'] = b'mac/aaa7'
+        self.telegram.person(OWNER, bot=MAC, video={'file_id': 'clip2'}, caption='Clip with sidecar')
+        until(lambda: len(self.calls(self.mac)) == 1)
+        call = self.calls(self.mac)[0]
+        self.assertEqual(call[:3], ['send-message', '--as-user', G])
+        self.assertIn('slot 2', call[3])
+        self.assertIn('Clip with sidecar', call[3])
 
 
 class Trust(Case):
@@ -785,6 +965,48 @@ class Install(Case):
         removed = bridge.hooks_with(after, None)
         self.assertEqual(removed, {'model': 'x', 'hooks': {'SessionStart': [other], 'PreToolUse': [other]}})
         self.assertEqual(bridge.hooks_with(bridge.hooks_with({}, entry), None), {})
+
+    def test_sidecar_config_keeps_other_settings(self):
+        bridge = load()
+        bridge.HOME = self.mac.home
+        old_cfg, old_app = os.environ.get('ANTIGRAVITY_CONFIG_DIR'), os.environ.get('ANTIGRAVITY_APP_DATA_DIR')
+        cfg_dir = Path(self.root.name) / 'ag-config'
+        app_dir = Path(self.root.name) / 'ag-app'
+        os.environ['ANTIGRAVITY_CONFIG_DIR'] = str(cfg_dir)
+        os.environ['ANTIGRAVITY_APP_DATA_DIR'] = str(app_dir)
+        try:
+            bridge.write_sidecar(True)
+            self.assertFalse(cfg_dir.exists())                          # untouched when Antigravity is absent
+            cfg_dir.mkdir()
+            cfg_path = cfg_dir / 'config.json'
+            before = {
+                'plugins': {'swarm': {'enabled': True}},
+                'sidecars': {'swarm/swarm_board': {'projectId': 'p1'}, 'session-bridge': {'projectId': 'p2'}},
+                'userSettings': {'remoteControlEnabled': True},
+            }
+            cfg_path.write_text(json.dumps(before), encoding='utf-8')
+            bridge.write_sidecar(True)
+            manifest = json.loads((cfg_dir / 'sidecars' / 'session-bridge' / 'sidecar.json').read_text(encoding='utf-8'))
+            self.assertEqual(manifest['args'], [str(self.mac.home / 'bridge.py'), 'sidecar'])
+            self.assertEqual(manifest['env'], {'SESSION_BRIDGE_HOME': str(self.mac.home)})
+            after = json.loads(cfg_path.read_text(encoding='utf-8'))
+            self.assertEqual(after['plugins'], before['plugins'])
+            self.assertEqual(after['userSettings'], before['userSettings'])
+            self.assertEqual(after['sidecars']['swarm/swarm_board'], {'projectId': 'p1'})
+            self.assertEqual(after['sidecars']['session-bridge'], {'projectId': 'p2', 'enabled': True})
+            self.assertTrue(list(cfg_dir.glob('config.json.bak-session-bridge-*')))
+            bridge.write_sidecar(False)
+            self.assertFalse((cfg_dir / 'sidecars' / 'session-bridge').exists())
+            removed = json.loads(cfg_path.read_text(encoding='utf-8'))
+            self.assertNotIn('session-bridge', removed['sidecars'])
+            self.assertEqual(removed['sidecars']['swarm/swarm_board'], {'projectId': 'p1'})
+            self.assertEqual(removed['userSettings'], before['userSettings'])
+        finally:
+            for key, value in (('ANTIGRAVITY_CONFIG_DIR', old_cfg), ('ANTIGRAVITY_APP_DATA_DIR', old_app)):
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
 
 
 if __name__ == '__main__':

@@ -10,9 +10,11 @@ chat. The owner gets questions and notices in the private chat with the machine'
 """
 import argparse
 import contextlib
+from datetime import datetime, timedelta, timezone
 import fnmatch
 import getpass
 import html
+import itertools
 import json
 import logging
 import logging.handlers
@@ -30,12 +32,14 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
 HOME = Path(os.environ.get('SESSION_BRIDGE_HOME') or Path.home() / '.session-bridge')
 WINDOWS = os.name == 'nt'
 SERVICE = 'com.session-bridge'
+SIDECAR = 'session-bridge'
 KINDS = ('task', 'ask', 'info', 'reply')
 MACHINE = re.compile('[a-z0-9-]{1,20}')
 ARROW, MAIL, OK, BAD, LIST = '\u2192', '\U0001F4E8', '\u2713', '\u2717', '\U0001F4CB'
@@ -223,10 +227,68 @@ def codex_sessions():
         yield sid, 'codex', ' '.join((name or '').split())[:60], cwd, 'open'
 
 
+def antigravity_home():
+    return Path(os.environ.get('ANTIGRAVITY_APP_DATA_DIR') or Path.home() / '.gemini' / 'antigravity')
+
+
+def antigravity_config_dir():
+    return Path(os.environ.get('ANTIGRAVITY_CONFIG_DIR') or Path.home() / '.gemini' / 'config')
+
+
+def antigravity_listening():
+    return listening('antigravity')
+
+
+def uri_to_path(uri):
+    parsed = urllib.parse.urlparse(uri)
+    if parsed.scheme != 'file':
+        return uri
+    path = urllib.parse.unquote(parsed.path)
+    if re.match(r'^/[A-Za-z]:/', path):
+        path = path[1:]
+    return path
+
+
+def antigravity_archived(home, sid):
+    try:
+        text = (home / 'annotations' / f'{sid}.pbtxt').read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return False
+    return bool(re.search(r'\barchived\s*:\s*true\b', text))
+
+
+def antigravity_sessions(conf):
+    """Antigravity keeps interactive conversations in a local summary database."""
+    home = antigravity_home()
+    path = home / 'conversation_summaries.db'
+    if not path.is_file():
+        return
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=3)).strftime('%Y-%m-%d %H:%M:%S')
+    try:
+        with contextlib.closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=5)) as db:
+            rows = db.execute("SELECT conversation_id, title, status, workspace_uris FROM conversation_summaries"
+                              " WHERE COALESCE(source,'')='' AND COALESCE(parent_conversation_id,'')=''"
+                              " AND COALESCE(killed,0)=0 AND last_modified_time>?"
+                              " ORDER BY last_modified_time DESC LIMIT 30", (cutoff,)).fetchall()
+    except sqlite3.Error:
+        return
+    for sid, title, state, uris in rows:
+        if not sid or antigravity_archived(home, sid):
+            continue
+        try:
+            paths = [uri_to_path(item) for item in json.loads(uris or '[]') if isinstance(item, str)]
+        except (ValueError, TypeError):
+            paths = []
+        if any(excluded(item, conf) for item in paths):
+            continue
+        status = 'busy' if state == 'CASCADE_RUN_STATUS_RUNNING' else 'idle'
+        yield sid, 'antigravity', ' '.join((title or '').split())[:60], paths[0] if paths else '', status
+
+
 def local_sessions(db, conf, everyone=False):
     """Open sessions of this machine; with `everyone` also those seen in the last week."""
     found = {}
-    for sid, host, name, cwd, status in [*claude_sessions(conf), *codex_sessions()]:
+    for sid, host, name, cwd, status in [*claude_sessions(conf), *codex_sessions(), *antigravity_sessions(conf)]:
         found[sid] = {'sid': sid, 'host': host, 'name': name, 'cwd': cwd, 'status': status}
         db.execute('INSERT INTO sessions VALUES(?,?,?,?,?) ON CONFLICT(sid) DO UPDATE SET name=excluded.name,'
                    'cwd=excluded.cwd,seen=excluded.seen', (sid, host, name, cwd, time.time()))
@@ -236,6 +298,8 @@ def local_sessions(db, conf, everyone=False):
     rows = [row for row in found.values() if not excluded(row['cwd'], conf)]
     for row in rows:
         if row['host'] == 'claude' and row['status'] != 'closed' and not listening(row['sid']):
+            row['status'] += ', not listening'
+        elif row['host'] == 'antigravity' and row['status'] != 'closed' and not antigravity_listening():
             row['status'] += ', not listening'
     return rows
 
@@ -255,6 +319,8 @@ def pick(rows, wanted, show):
 
 def reachable(row):
     """A session that reads a message without someone opening it first."""
+    if row['host'] == 'antigravity':
+        return row['status'] != 'closed' and antigravity_listening()
     return row['host'] == 'codex' and row['status'] != 'closed' or listening(row['sid']) or row['status'].startswith('busy')
 
 
@@ -264,8 +330,9 @@ def show_local(conf):
 
 def me(db, conf):
     """The calling session; None for a script or a terminal."""
-    # Codex first: a Claude session may run Codex, which then inherits both variables.
-    for variable, host in (('CODEX_THREAD_ID', 'codex'), ('CLAUDE_CODE_SESSION_ID', 'claude')):
+    # Codex and Claude first: an Antigravity or Claude session may run them, inheriting parent variables.
+    for variable, host in (('CODEX_THREAD_ID', 'codex'), ('CLAUDE_CODE_SESSION_ID', 'claude'),
+                           ('ANTIGRAVITY_CONVERSATION_ID', 'antigravity')):
         sid = os.environ.get(variable)
         if sid:
             row = db.execute('SELECT * FROM sessions WHERE sid=?', (sid,)).fetchone()
@@ -298,8 +365,11 @@ def deliver(db, conf, row, **mail):
     names = ','.join(columns)
     done = db.execute(f"INSERT OR IGNORE INTO mail({names}) VALUES({','.join('?' * len(columns))})",
                       tuple(columns.values()))
-    if done.rowcount and row['host'] == 'claude':
-        ring(row['sid'])
+    if done.rowcount:
+        if row['host'] == 'claude':
+            ring(row['sid'])
+        elif row['host'] == 'antigravity':
+            ring('antigravity')
     return bool(done.rowcount)
 
 
@@ -409,7 +479,7 @@ def show_remote(row):
 def send(db, conf, sender, target, text, kind, reply=None):
     text = clean(text)
     if not sender:
-        raise Refused('Only a Claude Code or Codex session can write to a session.')
+        raise Refused('Only a Claude Code, Codex or Antigravity session can write to a session.')
     machine, _, wanted = target.partition('/')
     if not wanted:
         machine, wanted = conf['machine'], target
@@ -1229,7 +1299,161 @@ def hook():
         time.sleep(1)
 
 
+# --- Antigravity sidecar ---------------------------------------------------------------------
+
+def agentapi_command():
+    """The words that invoke Antigravity's `agentapi` without a shell, or None if unavailable."""
+    override = os.environ.get('SESSION_BRIDGE_AGENTAPI')
+    if override:
+        return program(override)
+    found = shutil.which('agentapi')
+    words = program(found) if found else None
+    if words:
+        return words
+    exe = os.environ.get('ANTIGRAVITY_AGENTAPI_EXE')
+    if exe and Path(exe).is_file():
+        return [exe, 'agentapi']
+    candidate = antigravity_home() / 'bin' / ('agentapi.cmd' if WINDOWS else 'agentapi')
+    return program(str(candidate)) if candidate.is_file() else None
+
+
+def deliver_antigravity(conf, failed_at):
+    """Send every waiting message for Antigravity sessions via `agentapi send-message`."""
+    retry_gap = conf.get('sidecar_retry', 30)
+    with database() as db:
+        rows = db.execute("SELECT m.* FROM mail m JOIN sessions s ON s.sid=m.sid WHERE m.box='in'"
+                          " AND m.state='new' AND s.host='antigravity' ORDER BY m.created, m.rowid").fetchall()
+    if not rows:
+        return
+    cmd = agentapi_command()
+    if not cmd:
+        now = time.time()
+        if now >= failed_at.get('_missing', 0) + retry_gap:
+            failed_at['_missing'] = now
+            print('session-bridge sidecar: agentapi not found', file=sys.stderr, flush=True)
+        return
+    failed_at.pop('_missing', None)
+    by_sid = {}
+    for row in rows:
+        by_sid.setdefault(row['sid'], []).append(row)
+    for sid, items in by_sid.items():
+        if time.time() < failed_at.get(sid, 0) + retry_gap:
+            continue
+        for is_owner, group in itertools.groupby(items, key=lambda item: bool(item['owner'])):
+            batch = list(group)
+            body = '\n\n---\n\n'.join(render(item) for item in batch)
+            argv = [*cmd, 'send-message', *(['--as-user'] if is_owner else ['--title=Session bridge']), sid, body]
+            try:
+                subprocess.run(argv, capture_output=True, check=True, timeout=60,
+                               stdin=subprocess.DEVNULL, creationflags=0x08000000 if WINDOWS else 0)
+            except (OSError, subprocess.SubprocessError) as error:
+                failed_at[sid] = time.time()
+                print(f'session-bridge sidecar: send-message {sid}: {type(error).__name__}', file=sys.stderr, flush=True)
+                break
+            with database() as db:
+                db.executemany("UPDATE mail SET state='read' WHERE box='in' AND id=?", [(item['id'],) for item in batch])
+                confirm(db, conf, batch)
+            failed_at.pop(sid, None)
+
+
+def sidecar():
+    """Antigravity sidecar: wait for mail to Antigravity sessions and wake them with `agentapi`."""
+    stop = threading.Event()
+    for name in ('SIGTERM', 'SIGINT'):
+        with contextlib.suppress(AttributeError, ValueError):
+            signal.signal(getattr(signal, name), lambda *_: stop.set())
+    mine, bell = HOME / 'wait' / 'antigravity', HOME / 'bell' / 'antigravity'
+    parent, pid = os.getppid(), str(os.getpid())
+    private(mine, pid)
+    bell.parent.mkdir(parents=True, exist_ok=True)
+    bell.touch()
+    failed_at, turn = {}, 0
+    try:
+        while not stop.is_set():
+            try:
+                if mine.read_text() != pid:
+                    return 0   # replaced by a newer sidecar or asked to restart on upgrade
+            except OSError:
+                return 0
+            if turn % 5 == 0 and (WINDOWS or parent > 1) and not alive(parent):
+                return 0
+            check = bell.exists() or turn % 2 == 0
+            if check:
+                bell.unlink(missing_ok=True)
+                try:
+                    conf = config()
+                except Refused:
+                    conf = None
+                if conf:
+                    try:
+                        deliver_antigravity(conf, failed_at)
+                    except Exception as error:
+                        print(f'session-bridge sidecar: {type(error).__name__}: {error}', file=sys.stderr, flush=True)
+            turn += 1
+            stop.wait(1)
+    finally:
+        with contextlib.suppress(OSError):
+            if mine.exists() and mine.read_text() == pid:
+                mine.unlink(missing_ok=True)
+    return 0
+
+
 # --- installation ----------------------------------------------------------------------------
+
+def sidecar_config_with(settings, enabled):
+    """Antigravity config.json with this bridge's sidecar enabled or removed."""
+    if enabled:
+        sidecars = settings.get('sidecars')
+        if not isinstance(sidecars, dict):
+            sidecars = settings['sidecars'] = {}
+        entry = dict(sidecars.get(SIDECAR) or {})
+        entry['enabled'] = True
+        sidecars[SIDECAR] = entry
+        return settings
+    sidecars = settings.get('sidecars')
+    if isinstance(sidecars, dict) and SIDECAR in sidecars:
+        sidecars.pop(SIDECAR)
+        if not sidecars:
+            settings.pop('sidecars', None)
+    return settings
+
+
+def write_sidecar(install):
+    cfg_dir = antigravity_config_dir()
+    if install and not cfg_dir.exists() and not antigravity_home().exists():
+        return
+    sidecar_dir = cfg_dir / 'sidecars' / SIDECAR
+    cfg_path = cfg_dir / 'config.json'
+    if install:
+        windowless = Path(sys.executable).with_name('pythonw.exe')
+        runner = str(windowless) if WINDOWS and windowless.exists() else sys.executable
+        manifest = {
+            'display_name': 'Session Bridge',
+            'description': 'Delivers Telegram and inter-session messages from session-bridge to Antigravity sessions.',
+            'command': runner,
+            'args': [str(HOME / 'bridge.py'), 'sidecar'],
+            'env': {'SESSION_BRIDGE_HOME': str(HOME)},
+            'restart_policy': 'always',
+        }
+        private(sidecar_dir / 'sidecar.json', json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')
+    else:
+        shutil.rmtree(sidecar_dir, ignore_errors=True)
+    if not install and not cfg_path.exists():
+        return
+    old = cfg_path.read_text(encoding='utf-8') if cfg_path.exists() else '{}'
+    settings = json.loads(old or '{}')
+    new = sidecar_config_with(settings, install)
+    if new == json.loads(old or '{}'):
+        return
+    if cfg_path.exists():
+        private(cfg_path.with_name(f'config.json.bak-session-bridge-{int(time.time())}'), old)
+    private(cfg_path, json.dumps(new, ensure_ascii=False, indent=2) + '\n')
+
+
+def restart_sidecar():
+    """Ask a running Antigravity sidecar to exit so Antigravity relaunches it with the updated code."""
+    (HOME / 'wait' / 'antigravity').unlink(missing_ok=True)
+
 
 def hooks_with(settings, entry):
     """The settings with this bridge's hooks replaced by `entry`, or removed."""
@@ -1305,6 +1529,7 @@ TEXT = {
              'It installs, for your user only:\n'
              '  - the program, its database and the bot token in {home}\n'
              '  - SessionStart and Stop hooks in the Claude Code settings.json (a backup is kept)\n'
+             '  - an Antigravity sidecar when ~/.gemini/config exists (a backup of config.json is kept)\n'
              '  - a background process that starts at login\n'
              'If Telegram asks you to log in, do that first; every step waits for you.',
     'bot': '\nStep 1 of 2. Create a bot. The chat with @BotFather opens with /newbot typed in: send it.\n'
@@ -1539,6 +1764,7 @@ def setup(args):
         return
     service(True)
     write_hooks(True)
+    write_sidecar(True)
     end = time.time() + 30
     with database() as db:
         while time.time() < end and not (running() and get(db, 'polled')):
@@ -1550,6 +1776,8 @@ def upgrade():
     config()
     install_files()
     write_hooks(True)
+    write_sidecar(True)
+    restart_sidecar()
     service(False)
     service(True)
     print('Updated.')
@@ -1583,19 +1811,23 @@ def front(machine):
 
 def uninstall():
     write_hooks(False)
+    write_sidecar(False)
+    restart_sidecar()
     service(False)
-    print(f'Hooks and service removed. Messages and the token are still in {HOME}; delete the folder and revoke '
+    print(f'Hooks, sidecar and service removed. Messages and the token are still in {HOME}; delete the folder and revoke '
           'the token in @BotFather if you do not need them.')
 
 
 def status(db, conf):
     polled = float(get(db, 'polled', 0))
     waiting = db.execute('SELECT COUNT(*) FROM outbox').fetchone()[0]
+    sidecar_line = (f"\nantigravity sidecar: {'running' if antigravity_listening() else 'STOPPED'}"
+                    if antigravity_config_dir().exists() or antigravity_listening() else '')
     print(f"machine {conf['machine']}, bot @{conf['bot']}\n"
           f"background process: {'running' if running() else 'STOPPED'}\n"
           f"last contact with Telegram: {f'{time.time() - polled:.0f} s ago' if polled else 'never'}\n"
           f'waiting to be sent: {waiting}\n'
-          f"the owner's chat: the bot of {conf.get('front', conf['machine'])}")
+          f"the owner's chat: the bot of {conf.get('front', conf['machine'])}{sidecar_line}")
     return 0 if running() and time.time() - polled < 120 else 1
 
 
@@ -1648,13 +1880,16 @@ def main(argv=None):
         (('program',), {'nargs': argparse.REMAINDER, 'help': 'the command; empty switches it off'}))
     add('front', 'show the owner the posts of this machine in the chat with the bot of another machine',
         (('machine',), {'nargs': '?', 'help': 'its short name, for example win; empty switches it off'}))
-    for name, text in (('upgrade', 'install this version over the old one'), ('uninstall', 'remove hooks and service'),
-                       ('run', 'the background process'), ('hook', 'the Claude Code hook')):
+    for name, text in (('upgrade', 'install this version over the old one'), ('uninstall', 'remove hooks, sidecar and service'),
+                       ('run', 'the background process'), ('hook', 'the Claude Code hook'),
+                       ('sidecar', 'the Antigravity sidecar')):
         add(name, text)
     args = parser.parse_args(argv)
     try:
         if args.command == 'hook':
             return hook()
+        if args.command == 'sidecar':
+            return sidecar()
         if args.command in ('run', 'upgrade', 'uninstall'):
             return globals()[args.command]()
         if args.command == 'setup':

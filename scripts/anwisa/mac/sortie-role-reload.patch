@@ -1,0 +1,432 @@
+diff --git a/cmd/sortie/main.go b/cmd/sortie/main.go
+index 55205ef..cdb0b38 100644
+--- a/cmd/sortie/main.go
++++ b/cmd/sortie/main.go
+@@ -16,7 +16,6 @@
+ 	"errors"
+ 	"io"
+ 	"log/slog"
+-	"maps"
+ 	"net"
+ 	"net/http"
+ 	"os"
+@@ -26,6 +25,7 @@
+ 	"slices"
+ 	"strconv"
+ 	"strings"
++	"sync"
+ 	"syscall"
+ 	"time"
+ 
+@@ -99,16 +99,19 @@ func onceExitCode(res orchestrator.OnceResult) int {
+ // fires.
+ var abandonCh chan struct{}
+ 
+-// buildAgentAdapterCache eagerly constructs every registered agent
+-// adapter so dispatch-rule routing can resolve any referenced kind
+-// without per-issue construction. The workflow default kind reuses
+-// the already-constructed adapter to avoid double-initialization.
+-// Adapter resolution and construction failures for non-default kinds
+-// are logged at warn level and skipped, so a missing or misconfigured
+-// optional adapter does not block startup; the dispatch builder's
+-// preflight probe rejects unknown kinds before they reach this cache,
+-// and any rule that references a skipped kind surfaces as an unknown
+-// agent kind at dispatch time. If log is nil, [slog.Default] is used.
++// buildAgentAdapterCache pre-populates agent adapters for the workflow
++// default kind and any kinds named by the initial dispatch configuration
++// so startup validation and initial dispatch avoid per-issue construction.
++// The workflow default kind reuses the already-constructed adapter to
++// avoid double-initialization. Registered kinds introduced later by a
++// live workflow reload are constructed on first use by
++// [makeAgentAdapterByKind]. Adapter resolution and construction failures
++// for non-default kinds are logged at warn level and skipped, so a
++// missing or misconfigured optional adapter does not block startup; the
++// dispatch builder's preflight probe rejects unknown kinds before they
++// reach this cache, and any rule that references a skipped kind surfaces
++// as an unknown agent kind at dispatch time. If log is nil,
++// [slog.Default] is used.
+ func buildAgentAdapterCache(cfg config.ServiceConfig, defaultAdapter domain.AgentAdapter, log *slog.Logger) map[string]domain.AgentAdapter {
+ 	if log == nil {
+ 		log = slog.Default()
+@@ -116,7 +119,16 @@ func buildAgentAdapterCache(cfg config.ServiceConfig, defaultAdapter domain.Agen
+ 	cache := map[string]domain.AgentAdapter{
+ 		cfg.Agent.Kind: defaultAdapter,
+ 	}
+-	for _, kind := range registry.Agents.Kinds() {
++	kinds := make([]string, 0, len(cfg.Dispatch.Rules)+1)
++	if cfg.Dispatch.Default.AgentKind != "" {
++		kinds = append(kinds, cfg.Dispatch.Default.AgentKind)
++	}
++	for _, rule := range cfg.Dispatch.Rules {
++		if rule.Selection.AgentKind != "" {
++			kinds = append(kinds, rule.Selection.AgentKind)
++		}
++	}
++	for _, kind := range kinds {
+ 		if _, exists := cache[kind]; exists {
+ 			continue
+ 		}
+@@ -143,21 +155,28 @@ func buildAgentAdapterCache(cfg config.ServiceConfig, defaultAdapter domain.Agen
+ 
+ // makeAgentAdapterByKind returns the closure passed into
+ // [orchestrator.OrchestratorParams.AgentAdapterByKind] and the retry
+-// timer params. The returned function reads from cache for O(1)
+-// lookup and returns a wrapped *[registry.RegistryError] for unknown
+-// kinds so callers can detect the missing-adapter category. The
+-// Available list on the returned error is sorted for stable diagnostic
+-// output, matching the contract of [registry.Registry.Get].
+-func makeAgentAdapterByKind(cache map[string]domain.AgentAdapter) func(kind string) (domain.AgentAdapter, error) {
++// timer params. The returned function reads from cache under mu and
++// constructs and caches any registered agent kind on first use,
++// returning a wrapped *[registry.RegistryError] from
++// [registry.Registry.Get] for unknown kinds so callers can detect the
++// missing-adapter category.
++func makeAgentAdapterByKind(cache map[string]domain.AgentAdapter, mu *sync.Mutex) func(kind string) (domain.AgentAdapter, error) {
+ 	return func(kind string) (domain.AgentAdapter, error) {
++		mu.Lock()
++		defer mu.Unlock()
+ 		if adapter, ok := cache[kind]; ok {
+ 			return adapter, nil
+ 		}
+-		return nil, &registry.RegistryError{
+-			Dimension: "agent",
+-			Kind:      kind,
+-			Available: slices.Sorted(maps.Keys(cache)),
++		ctor, err := registry.Agents.Get(kind)
++		if err != nil {
++			return nil, err
+ 		}
++		adapter, err := ctor()
++		if err != nil {
++			return nil, err
++		}
++		cache[kind] = adapter
++		return adapter, nil
+ 	}
+ }
+ 
+@@ -470,8 +489,11 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
+ 		defer closer.Close() //nolint:errcheck // best-effort cleanup at shutdown
+ 	}
+ 
++	var agentAdapterMu sync.Mutex
+ 	agentAdapterCache := buildAgentAdapterCache(br.cfg, agentAdapter, br.logger)
+ 	defer func() {
++		agentAdapterMu.Lock()
++		defer agentAdapterMu.Unlock()
+ 		for kind, adapter := range agentAdapterCache {
+ 			if kind == br.cfg.Agent.Kind {
+ 				// Already closed via the top-level defer.
+@@ -487,7 +509,7 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
+ 			}
+ 		}
+ 	}()
+-	agentAdapterByKind := makeAgentAdapterByKind(agentAdapterCache)
++	agentAdapterByKind := makeAgentAdapterByKind(agentAdapterCache, &agentAdapterMu)
+ 
+ 	keys, err := workspace.ListWorkspaceKeys(br.cfg.Workspace.Root)
+ 	if err != nil {
+diff --git a/cmd/sortie/role_reload_test.go b/cmd/sortie/role_reload_test.go
+new file mode 100644
+index 0000000..51a3b26
+--- /dev/null
++++ b/cmd/sortie/role_reload_test.go
+@@ -0,0 +1,108 @@
++package main
++
++import (
++	"bytes"
++	"context"
++	"fmt"
++	"os"
++	"path/filepath"
++	"sync"
++	"sync/atomic"
++	"testing"
++
++	"github.com/sortie-ai/sortie/internal/agent/usage"
++	"github.com/sortie-ai/sortie/internal/domain"
++	"github.com/sortie-ai/sortie/internal/registry"
++	"github.com/sortie-ai/sortie/internal/waittest"
++)
++
++const liveReloadAgentKind = "live-reload-mock"
++
++var (
++	liveReloadOnce                                                sync.Once
++	liveReloadConstructed, liveReloadStarted, liveReloadClosed    atomic.Int32
++	liveReloadMu                                                  sync.Mutex
++	liveReloadSettings                                            map[string]any
++)
++
++type liveReloadMockAdapter struct{ domain.AgentAdapter }
++
++func (a *liveReloadMockAdapter) StartSession(ctx context.Context, params domain.StartSessionParams) (domain.Session, error) {
++	liveReloadStarted.Add(1)
++	liveReloadMu.Lock()
++	liveReloadSettings = params.Settings
++	liveReloadMu.Unlock()
++	return a.AgentAdapter.StartSession(ctx, params)
++}
++
++func (a *liveReloadMockAdapter) Close() error {
++	liveReloadClosed.Add(1)
++	return nil
++}
++
++func TestLiveReloadAdapterCreatedOnFirstUse(t *testing.T) {
++	liveReloadOnce.Do(func() {
++		registry.Agents.RegisterWithMeta(liveReloadAgentKind, func() (domain.AgentAdapter, error) {
++			liveReloadConstructed.Add(1)
++			ctor, err := registry.Agents.Get("mock")
++			if err != nil {
++				return nil, err
++			}
++			inner, err := ctor()
++			if err != nil {
++				return nil, err
++			}
++			return &liveReloadMockAdapter{AgentAdapter: inner}, nil
++		}, registry.AgentMeta{UsageSources: usage.Sources{Live: usage.Source{
++			Category: usage.SourceOutput, Strategy: usage.StrategyLive,
++			Spend: usage.SpendDeclaration{Shape: usage.SpendProcessCumulative},
++		}}})
++	})
++	liveReloadConstructed.Store(0)
++	liveReloadStarted.Store(0)
++	liveReloadClosed.Store(0)
++	dir := t.TempDir()
++	t.Chdir(dir)
++	issuesPath, wsRoot, wfPath := filepath.Join(dir, "issues.json"), filepath.Join(dir, "workspaces"), filepath.Join(dir, "WORKFLOW.md")
++	writeAtomic := func(path string, data []byte) {
++		t.Helper()
++		if err := os.WriteFile(path+".tmp", data, 0o644); err != nil {
++			t.Fatal(err)
++		}
++		if err := os.Rename(path+".tmp", path); err != nil {
++			t.Fatal(err)
++		}
++	}
++	workflow := func(kind, model, effort string) []byte {
++		return fmt.Appendf(nil, "---\npolling: {interval_ms: 100}\ntracker: {kind: file, project: DEMO, active_states: [To Do], handoff_state: In Review, terminal_states: [Done]}\nfile: {path: %s}\nworkspace: {root: %s}\nagent: {kind: mock, max_turns: 1}\ndispatch:\n  rules:\n    - name: implement\n      agent: %s\n      %s: {\"model\": \"%s\", \"effort\": \"%s\"}\nprice_table: {fetch: false}\n---\nDo {{ .issue.title }}.\n", issuesPath, wsRoot, kind, kind, model, effort)
++	}
++	writeAtomic(issuesPath, []byte("[]"))
++	writeAtomic(wfPath, workflow("mock", "old-model", "high"))
++
++	ctx, cancel := context.WithCancel(waittest.Context(t))
++	defer cancel()
++	var stdout bytes.Buffer
++	var stderr lockedBuf
++	exit := make(chan int, 1)
++	go func() { exit <- run(ctx, []string{"--port", "0", wfPath}, &stdout, &stderr) }()
++
++	waitForLog(t, &stderr, `msg="tick completed"`, exit)
++	if liveReloadConstructed.Load() != 0 {
++		t.Fatalf("adapter constructed before reload: %d", liveReloadConstructed.Load())
++	}
++	writeAtomic(wfPath, workflow(liveReloadAgentKind, "new-model", "xhigh"))
++	waitForLog(t, &stderr, `msg="workflow reloaded"`, exit)
++	writeAtomic(issuesPath, []byte(`[{"id":"1","identifier":"DEMO-1","title":"Switch model","state":"To Do","priority":1}]`))
++	waitForLog(t, &stderr, `msg="handoff transition succeeded, releasing claim"`, exit)
++	cancel()
++	if code := waittest.Receive(t, exit, "run() exit code"); code != 0 {
++		t.Fatalf("run() = %d, want 0; stderr:\n%s", code, stderr.String())
++	}
++	liveReloadMu.Lock()
++	model, effort := liveReloadSettings["model"], liveReloadSettings["effort"]
++	liveReloadMu.Unlock()
++	if liveReloadConstructed.Load() != 1 || liveReloadStarted.Load() < 1 || liveReloadClosed.Load() != 1 || model != "new-model" || effort != "xhigh" {
++		t.Fatalf("constructed=%d started=%d closed=%d model=%v effort=%v",
++			liveReloadConstructed.Load(), liveReloadStarted.Load(), liveReloadClosed.Load(), model, effort)
++	}
++}
+diff --git a/internal/orchestrator/dispatch_reserve_test.go b/internal/orchestrator/dispatch_reserve_test.go
+index 9eb0217..d4e43b0 100644
+--- a/internal/orchestrator/dispatch_reserve_test.go
++++ b/internal/orchestrator/dispatch_reserve_test.go
+@@ -141,9 +141,13 @@ func TestDispatchReserveRetry(t *testing.T) {
+ 			issue := candidate("issue", "TEST-1", tc.labels...)
+ 			issue.State = tc.state
+ 			h.tracker.issues[issue.ID] = issue
++			ruleName := "review"
++			if tc.templateID == "/missing" {
++				ruleName = "removed"
++			}
+ 			h.state.RetryAttempts[issue.ID] = &RetryEntry{
+ 				Identifier: issue.Identifier, Attempt: 1, AgentKind: "mock",
+-				RuleName: "review", ReactionKind: tc.kind, TemplateID: tc.templateID,
++				RuleName: ruleName, ReactionKind: tc.kind, TemplateID: tc.templateID,
+ 			}
+ 			h.state.Claimed[issue.ID] = struct{}{}
+ 			h.store.tokenSum = 900
+diff --git a/internal/orchestrator/orchestrator_test.go b/internal/orchestrator/orchestrator_test.go
+index 6c50ed7..ccedfc7 100644
+--- a/internal/orchestrator/orchestrator_test.go
++++ b/internal/orchestrator/orchestrator_test.go
+@@ -11004,12 +11004,12 @@ func TestRun_RetriesDispatchOnTheSelectionTheConfigurationInForceGives(t *testin
+ 			raw: func() map[string]any {
+ 				return rawWithBackendRule(map[string]any{"kind": "plain", "command": "plain-cmd"}, "legacy")
+ 			},
+-			frozen:      RetryEntry{Attempt: 1, AgentKind: "legacy", RuleName: "backend", TemplateID: held, SessionID: "sess-old"},
++			frozen:      RetryEntry{Attempt: 1, AgentKind: "legacy", RuleName: "old-backend", TemplateID: held, SessionID: "sess-old"},
+ 			issue:       candidate("id-retry", "R-1", "unrelated"),
+ 			wantKind:    "modern",
+ 			wantCommand: "legacy-cli serve",
+ 			wantMoved:   true,
+-			wantMovedTo: DispatchResolution{AgentKind: "modern", TemplateID: held, RuleName: "backend"},
++			wantMovedTo: DispatchResolution{AgentKind: "modern", TemplateID: held, RuleName: "old-backend"},
+ 		},
+ 		{
+ 			name: "template that is not held",
+diff --git a/internal/orchestrator/role_reload_test.go b/internal/orchestrator/role_reload_test.go
+new file mode 100644
+index 0000000..00433d6
+--- /dev/null
++++ b/internal/orchestrator/role_reload_test.go
+@@ -0,0 +1,54 @@
++package orchestrator
++
++import (
++	"testing"
++
++	"github.com/sortie-ai/sortie/internal/config"
++)
++
++func TestRetryRoleReloadChangesKindAndDropsSession(t *testing.T) {
++	t.Parallel()
++	raw := map[string]any{
++		"agent": map[string]any{"kind": "kind-b", "command": "b-cmd"},
++		"dispatch": map[string]any{"rules": []any{
++			map[string]any{"name": "review", "stage": "stage-review", "agent": "kind-a", "kind-a": map[string]any{"model": "old-model", "effort": "high"}},
++			map[string]any{"name": "implement", "agent": "kind-b", "kind-b": map[string]any{"model": "new-model", "effort": "xhigh"}},
++		}},
++	}
++	frozen := RetryEntry{Attempt: 1, AgentKind: "kind-a", RuleName: "implement", SessionID: "sess-old", RuleSettingsApplied: true}
++	for _, mode := range []string{"timer", "recovered"} {
++		t.Run(mode, func(t *testing.T) {
++			t.Parallel()
++			h := newRunHarness(t, runConfig(t, raw), "kind-a", "kind-b")
++			h.tracker.issues["id-retry"] = candidate("id-retry", "R-1")
++			seedRetry(h, mode, frozen)
++			h.run()
++			sessions := h.waitForSessions(1)
++			h.stop()
++			if len(sessions["kind-a"]) != 0 {
++				t.Fatalf("old kind still dispatched: %+v", sessions["kind-a"])
++			}
++			kind, params := sessionOfWorkspace(t, sessions, "R-1")
++			if kind != "kind-b" || params.Settings["model"] != "new-model" || params.Settings["effort"] != "xhigh" || params.ResumeSessionID != "" {
++				t.Fatalf("retry got (%q, %v, resume=%q), want kind-b / new-model / xhigh / empty", kind, params.Settings, params.ResumeSessionID)
++			}
++		})
++	}
++}
++
++func TestRetryRoleReloadTakesCurrentRuleTemplate(t *testing.T) {
++	t.Parallel()
++	cfg := config.ServiceConfig{
++		Agent: config.AgentConfig{Kind: "kind-a"},
++		Dispatch: config.DispatchConfig{Rules: []config.DispatchRule{
++			{Name: "review", Stage: "stage-review", Selection: config.DispatchSelection{AgentKind: "kind-a"}},
++			{Name: "implement", Selection: config.DispatchSelection{AgentKind: "kind-b", TemplateID: "/prompts/v2.md"}},
++		}},
++	}
++	held := func(id string) bool { return id == "" || id == "/prompts/v2.md" }
++	frozen := DispatchResolution{AgentKind: "kind-a", TemplateID: "/prompts/v1.md", RuleName: "implement"}
++	got, fresh := retrySelection(cfg, held, frozen, candidate("1", "R-1"), HopRoute{})
++	if fresh || got.AgentKind != "kind-b" || got.TemplateID != "/prompts/v2.md" || got.RuleName != "implement" || resumeSessionFor("sess-old", frozen, got) != "" {
++		t.Fatalf("retrySelection() = %+v, fresh=%v", got, fresh)
++	}
++}
+diff --git a/internal/orchestrator/route.go b/internal/orchestrator/route.go
+index 0e0718f..67c000c 100644
+--- a/internal/orchestrator/route.go
++++ b/internal/orchestrator/route.go
+@@ -234,13 +234,27 @@ func frozenRetrySelection(retry *RetryEntry, defaultAgentKind string) DispatchRe
+ 
+ // retrySelection selects the agent kind, template ID, and rule name a
+ // waiting retry dispatches on under cfg, the configuration in force.
+-// frozen is the selection the retry entry carries. The frozen selection
+-// stands, with a retired kind replaced by its replacement, while its
+-// kind is still reachable and its template is still held; otherwise the
+-// issue is routed afresh. The second result is true only when the
+-// issue was routed afresh, by hop and the issue's labels. templateHeld
+-// reports whether the workflow holds a template for an ID.
++// frozen is the selection the retry entry carries. When frozen names a
++// rule that still exists in cfg.Dispatch, the retry takes that rule's
++// current agent kind, template ID, and token reserve while its template
++// is held; otherwise the issue is routed afresh. For unnamed or removed
++// rules, the frozen selection stands, with a retired kind replaced by
++// its replacement, while its kind is still reachable and its template
++// is still held; otherwise the issue is routed afresh. The second result
++// is true only when the issue was routed afresh, by hop and the issue's
++// labels. templateHeld reports whether the workflow holds a template for
++// an ID.
+ func retrySelection(cfg config.ServiceConfig, templateHeld func(id string) bool, frozen DispatchResolution, issue domain.Issue, hop HopRoute) (DispatchResolution, bool) {
++	if frozen.RuleName != "" {
++		if rule, ok := cfg.Dispatch.RuleByName(frozen.RuleName); ok {
++			resolved := ruleResolution(rule, cfg.Dispatch, cfg.Agent.Kind, "")
++			if templateHeld(resolved.TemplateID) {
++				return resolved, false
++			}
++			return ResolveRule(issue, cfg.Dispatch, hop, cfg.Agent.Kind, ""), true
++		}
++	}
++
+ 	target := frozen.AgentKind
+ 	for _, conversion := range cfg.AgentKindConversions() {
+ 		if conversion.Kind == target {
+@@ -252,9 +266,7 @@ func retrySelection(cfg config.ServiceConfig, templateHeld func(id string) bool,
+ 	reachable := slices.ContainsFunc(orderedUniqueAgentKinds(cfg), func(ref agentKindRef) bool { return ref.Kind == target })
+ 	if reachable && templateHeld(frozen.TemplateID) {
+ 		frozen.AgentKind = target
+-		if rule, ok := cfg.Dispatch.RuleByName(frozen.RuleName); ok {
+-			frozen.TokenReserve = rule.TokenReserve
+-		} else if frozen.RuleName == "" {
++		if frozen.RuleName == "" {
+ 			// Legacy or unnamed selections have no rule key to look up.
+ 			frozen.TokenReserve = ResolveRule(issue, cfg.Dispatch, hop, cfg.Agent.Kind, "").TokenReserve
+ 		}
+diff --git a/internal/orchestrator/route_test.go b/internal/orchestrator/route_test.go
+index f7d4e9e..9f1f3ad 100644
+--- a/internal/orchestrator/route_test.go
++++ b/internal/orchestrator/route_test.go
+@@ -938,7 +938,7 @@ func TestRetrySelection(t *testing.T) {
+ 		{
+ 			name:      "template that is not held routes the issue afresh",
+ 			cfg:       config.ServiceConfig{Agent: config.AgentConfig{Kind: "kind-a"}, Dispatch: plainRules},
+-			frozen:    DispatchResolution{AgentKind: "kind-b", TemplateID: "/prompts/renamed.md", RuleName: "held"},
++			frozen:    DispatchResolution{AgentKind: "kind-b", TemplateID: "/prompts/renamed.md", RuleName: "old-held"},
+ 			issue:     issueWithLabels("docs"),
+ 			want:      DispatchResolution{AgentKind: "kind-b", RuleName: "docs"},
+ 			wantFresh: true,
+@@ -949,9 +949,9 @@ func TestRetrySelection(t *testing.T) {
+ 				"agent":    map[string]any{"kind": "kind-a"},
+ 				"dispatch": map[string]any{"rules": []any{backendRuleRaw("legacy")}},
+ 			}),
+-			frozen: DispatchResolution{AgentKind: "legacy", TemplateID: held, RuleName: "backend"},
++			frozen: DispatchResolution{AgentKind: "legacy", TemplateID: held, RuleName: "old-backend"},
+ 			issue:  issueWithLabels("unrelated"),
+-			want:   DispatchResolution{AgentKind: "modern", TemplateID: held, RuleName: "backend"},
++			want:   DispatchResolution{AgentKind: "modern", TemplateID: held, RuleName: "old-backend"},
+ 		},
+ 		{
+ 			name: "retired kind whose replacement is the default kind moves to it",
+@@ -968,7 +968,7 @@ func TestRetrySelection(t *testing.T) {
+ 				"agent":    map[string]any{"kind": "kind-a"},
+ 				"dispatch": map[string]any{"rules": []any{backendRuleRaw("legacy")}},
+ 			}),
+-			frozen:    DispatchResolution{AgentKind: "legacy", TemplateID: "/prompts/renamed.md", RuleName: "backend"},
++			frozen:    DispatchResolution{AgentKind: "legacy", TemplateID: "/prompts/renamed.md", RuleName: "old-backend"},
+ 			issue:     issueWithLabels("backend"),
+ 			want:      DispatchResolution{AgentKind: "modern", RuleName: "backend"},
+ 			wantFresh: true,
+@@ -1031,7 +1031,7 @@ func TestRetrySelection(t *testing.T) {
+ 		{
+ 			name:      "template that is not held routes afresh through the stage step",
+ 			cfg:       config.ServiceConfig{Agent: config.AgentConfig{Kind: "kind-a"}, Dispatch: stagedRetryRules},
+-			frozen:    DispatchResolution{AgentKind: "kind-b", TemplateID: "/prompts/renamed.md", RuleName: "plan"},
++			frozen:    DispatchResolution{AgentKind: "kind-b", TemplateID: "/prompts/renamed.md", RuleName: "old-plan"},
+ 			issue:     issueWithLabels("stage-implement"),
+ 			want:      DispatchResolution{AgentKind: "kind-c", RuleName: "implement"},
+ 			wantFresh: true,

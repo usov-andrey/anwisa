@@ -18,11 +18,11 @@ TEMPLATE = ROOT / 'scripts/anwisa/mac'
 EXAMPLE = ROOT / 'examples/consumer'
 COMMIT = 'cf6171c9178417b6498659da7970091e1a19a2a1'
 TAG = 'v1.33.0'
-VERSION = '1.33.0-mac26'
+VERSION = '1.33.0-mac27'
 PATCHES = ('latest-check-run', 'codex-maxline', 'priority-labels', 'setup-defer',
            'review-ci-hold', 'session-budget', 'trusted-authors', 'token-file',
            'handoff-aliases', 'retry-priority', 'admission', 'merge-terminal', 'blocker-resume', 'credential-probe', 'setup-slots',
-           'dispatch-reserve', 'merge-handoff', 'antigravity-usage')
+           'dispatch-reserve', 'merge-handoff', 'antigravity-usage', 'role-reload')
 # Only these paths change Sortie's Go code or how it is tested: the patches, Go test fixtures,
 # this builder (pinned tag, commit and test list) and the workflow (Go version, upstream clone).
 GO_PATHS = ('scripts/anwisa/mac/sortie-*.patch', '*.go', 'scripts/anwisa/ci.py',
@@ -137,8 +137,8 @@ def build(source, output, go_tests=True):
         go_test('GitHub adapter', output, './internal/scm/github')
         go_test('worker, exit handler and retry', output, './internal/orchestrator', '-run',
                 'TestSetupDeferral|TestWorkspacePreparationBudget|TestCredentialStartBudget|TestReviewDeferr|TestHandleWorkerExit|TestHandleRetryTimer|'
-                'TestUntrustedAuthors|TestTrustedAuthors|TestRetryPriority|TestAdmission|TestMergeCompletionClosed|TestNativeBlockerResume|TestCredentialProbe_|TestSetupSlots|TestTickLogging|TestDispatchReserve|TestAutoMergeHandoff')
-        go_test('WIP command', output, './cmd/sortie', '-run', 'TestAdmission')
+                'TestUntrustedAuthors|TestTrustedAuthors|TestRetryPriority|TestAdmission|TestMergeCompletionClosed|TestNativeBlockerResume|TestCredentialProbe_|TestSetupSlots|TestTickLogging|TestDispatchReserve|TestAutoMergeHandoff|TestRetryRoleReload')
+        go_test('WIP command', output, './cmd/sortie', '-run', 'TestAdmission|TestLiveReloadAdapter')
         go_test('workspace hooks', output, './internal/workspace', '-run', 'TestPrepare|TestHookEnv')
         go_test('agent accounting', output, './internal/agent/claude', './internal/agent/agentcore',
                 './internal/agent/clientprotocol/usagesource')

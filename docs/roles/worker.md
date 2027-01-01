@@ -15,9 +15,9 @@ record the uncertainty instead of closing the task. If red, reproduce the named 
 
 ## Implementation and evidence
 
-- Before a push run only the tests you wrote or changed, by name; CI on the PR, a draft
-  too, owns every wider run. Run `scripts/test-changed.ps1` only when CI is unavailable or to
-  repeat its failure. Fix selection mappings when CI exposes a miss.
+- Before a push run only your new or changed tests, by name; CI on the PR, a draft
+  too, owns the rest. Run `scripts/test-changed.ps1` only without CI or to repeat its failure.
+  Full verify scripts refuse in a worker session. Fix selection mappings when CI exposes a miss.
 - Required-reading edits obey [context-budget-principles](../process/context-budget-principles.md):
   run `scripts/context-size.ps1` before and after, report both totals, and remove at least
   as much mandatory context as you add. Read that reference only for such edits.

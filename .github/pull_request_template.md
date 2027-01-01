@@ -29,12 +29,12 @@ Closes #
 <!-- Green is made of: the self-hosted `verify`
      (GitHub Actions, .github/workflows/verify.yml) on the PR head, the only required
      gate (there is no local pre-push hook any more; a worker runs only
-     scripts/test-changed.ps1 locally), and the gate verdicts
+     the tests it wrote or changed locally), and the gate verdicts
      (linked-issue, pr-overlap, rule-answer-check, gate-removal-notice) from
      .github/workflows/pr-gates.yml. The PR merges by itself (`gh pr merge --auto --squash`)
      as soon as `verify` turns green. -->
 
-- [ ] Locally: `scripts/test-changed.ps1` (worker), its `tests-head …` line in the body; the full verify runs only in CI (see docs/roles/worker.md)
+- [ ] Locally: the tests this PR adds or changes, by name; every wider run is CI's (see docs/roles/worker.md)
 - [ ] Live checks completed (or: not needed, because …)
 - [ ] Temporary check scripts are kept in `scripts/tests/*.tests.ps1`, not in a scratchpad
 

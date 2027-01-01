@@ -15,10 +15,9 @@ record the uncertainty instead of closing the task. If red, reproduce the named 
 
 ## Implementation and evidence
 
-- Run `scripts/test-changed.ps1` in the task repository before pushing.
-  Full verify scripts refuse in a worker session; CI owns that run.
-  Quote its actual `tests-head <sha> ...` line from the committed head in the PR body;
-  Fix selection mappings when CI exposes a miss.
+- Before a push run only the tests you wrote or changed, by name; CI on the PR, a draft
+  too, owns every wider run. Run `scripts/test-changed.ps1` only when CI is unavailable or to
+  repeat its failure. Fix selection mappings when CI exposes a miss.
 - Required-reading edits obey [context-budget-principles](../process/context-budget-principles.md):
   run `scripts/context-size.ps1` before and after, report both totals, and remove at least
   as much mandatory context as you add. Read that reference only for such edits.

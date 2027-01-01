@@ -39,7 +39,7 @@ Contract: issue template (`.github/ISSUE_TEMPLATE/task.yml`) — Goal, Precondit
 AC-1..N, Do Not Change, Verify, Out of Scope, Context.
 
 1. Read the contract and precondition.
-2. Branch (never `main`); implement; `scripts/test-changed.ps1` green (worker.md).
+2. Branch (never `main`); implement; your own tests green (worker.md).
 3. PR into `main`, ref the issue.
 4. An independent APPROVED review at the current head (Sortie's review session) is
    required before merge (§2).
@@ -78,6 +78,6 @@ Sortie resumes from issue state (`scripts/anwisa/mac/README.md`); factory-loop i
 
 ## 6. Definition of Done
 
-`test-changed.ps1` green, CI `verify` green; clean tree, branch, PR (§3). Report: files, AC
+Your own tests and CI `verify` green; clean tree, branch, PR (§3). Report: files, AC
 status, checks, risks. Impossibility claims need tool output, not reasoning — a tool
 showing otherwise is a BLOCKING review finding; send to the judge when the limit is real.

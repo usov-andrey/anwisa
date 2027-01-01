@@ -2251,7 +2251,7 @@ source "$(dirname "$0")/check-extra.sh"
         runs = proc.stdout.split('## Runs')[1]
         self.assertEqual(runs.count('decided, Sortie closed the session'), 2, runs)
 
-    def pause_report(self, runs, events, blockers=(), decision_title='', install_name='game'):
+    def pause_report(self, runs, events, blockers=(), decision_title='', install_name='game', slots_history=()):
         """Render and execute the shipped CLI; only GitHub is replaced at its process boundary."""
         output = self.install(name=install_name, time_zone='+07:00', process_cost_repo='owner/anwisa')
         shift = datetime.now(timezone.utc).replace(microsecond=0) - datetime(2026, 10, 24, 3, 8, tzinfo=timezone.utc)
@@ -2268,6 +2268,10 @@ source "$(dirname "$0")/check-extra.sh"
         events = [dict(e, time=shifted(e['time'])) for e in events]
         # Ordinary JSON spacing, a truncated record, and non-event lines occur in log copies.
         (output / 'sortie.log').write_text('not json\n{"msg":\n' + ''.join(json.dumps(e) + '\n' for e in events))
+        if slots_history:
+            (output / '.watchdog').mkdir(exist_ok=True)
+            (output / '.watchdog/slots-history.jsonl').write_text('not json\n[]\n' + ''.join(
+                json.dumps({'at': shifted(at), 'from': old, 'to': new}) + '\n' for at, old, new in slots_history))
         blockers = [dict(bl, closed_at=shifted(bl['closed_at'])) for bl in blockers]
         (output / 'blockers.json').write_text(json.dumps(blockers))
         (output / 'title.json').write_text(json.dumps({'title': decision_title}))
@@ -2308,6 +2312,20 @@ esac
         self.assertEqual(len(rows), 1)
         self.assertIn('all slots busy (by ticks: 50% of the pause) [log event]', rows[0])
         self.assertFalse(any('/dependencies/blocked_by' in call for call in (output / 'gh-calls').read_text().splitlines()))
+
+    def test_run_report_measures_a_pause_by_the_slots_of_its_time(self):
+        # The install runs 3 slots now. One session filled it while it had 1 (3 of 10 minutes);
+        # the same single session before and after that time left slots free.
+        runs = [
+            {'identifier': '42', 'rule_name': 'implement', 'started_at': '2026-10-23T03:08:00Z', 'completed_at': '2026-10-23T03:09:00Z'},
+            {'identifier': '42', 'rule_name': 'review', 'started_at': '2026-10-23T03:19:00Z', 'completed_at': '2026-10-23T03:20:00Z'},
+        ]
+        events = [{'time': f'2026-10-23T03:{minute:02}:00Z', 'msg': 'tick completed', 'running': 1} for minute in range(9, 20)]
+        history = [('2026-10-23T03:14:30Z', 1, 3), ('2026-10-23T03:11:30Z', 3, 1)]
+        rows, _, _ = self.pause_report(runs, events, slots_history=history, install_name='day')
+        self.assertIn('all slots busy (by ticks: 30% of the pause) [log event]', rows[0])
+        rows, _, _ = self.pause_report(runs, events, install_name='no-history')
+        self.assertIn('no reason found [inferred]', rows[0])
 
     def test_run_report_setup_only_and_fallback_provenance(self):
         runs = []

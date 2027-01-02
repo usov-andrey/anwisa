@@ -169,8 +169,10 @@ class SetRole(LiveInstall):
                                env=dict(self.env, SORTIE_ISSUE_IDENTIFIER='99'), capture_output=True, text=True, timeout=30)
         self.assertEqual(admit.returncode, 0, admit.stderr)
 
-        # Returning without model/effort restores defaults; inside an agent session the command refuses.
-        self.assertEqual(self.run_set_role(install, 'implement', 'claude-code').returncode, 0)
+        # Returning without model/effort restores defaults; isolated python3 -I finds receipt_change.
+        isolated = subprocess.run([sys.executable, '-I', '-B', str(install / 'set-role.py'), 'implement', 'claude-code'],
+                                  env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(isolated.returncode, 0, isolated.stdout + isolated.stderr)
         self.assertEqual(json.loads((install / 'render-inputs.json').read_text())['agents']['rules']['implement'], {'agent': 'claude-code'})
         self.assertEqual(self.drift(install), NO_DRIFT)
         before_refusal = self.snapshot(install)
@@ -244,15 +246,23 @@ class SetSlots(LiveInstall):
         install = self.make_install('slots')
         daemon, agent_pid = self.start_daemon(install)
         before = self.snapshot(install)
+        old_wip = json.loads((install / 'render-inputs.json').read_text(encoding='utf-8'))['admission']['wip_limit']
         for old, new in ((2, 1), (1, 3), (3, 1)):
             with self.subTest(change=f'{old} -> {new}'):
                 result = self.run_command(install, 'set-slots.py', str(new))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn(f'set-slots: {old} -> {new}; updated 2 file(s); backup backup-slots-', result.stdout)
-                self.assertEqual(json.loads((install / 'render-inputs.json').read_text())['slots'], new)
+                receipt = json.loads((install / 'render-inputs.json').read_text(encoding='utf-8'))
+                self.assertEqual(receipt['slots'], new)
+                self.assertEqual(receipt['admission']['wip_limit'], old_wip)
                 self.assertRegex((install / 'WORKFLOW.md').read_text(encoding='utf-8'), rf'(?m)^  max_concurrent_agents: {new}$')
+                self.assertGreaterEqual((install / 'WORKFLOW.md').stat().st_mtime_ns,
+                                        (install / 'render-inputs.json').stat().st_mtime_ns)
                 self.assertEqual(self.drift(install), NO_DRIFT)
-        self.assertEqual([(h['from'], h['to']) for h in self.history(install)], [(2, 1), (1, 3), (3, 1)])
+        entries = self.history(install)
+        self.assertEqual([(h['from'], h['to']) for h in entries], [(2, 1), (1, 3), (3, 1)])
+        for entry in entries:
+            self.assertRegex(entry['at'], r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$')
         self.assertEqual(len(list(install.glob('backup-slots-*'))), 3)
         # Nothing but the two rendered files changed, and nothing was stopped, started or drained.
         after = self.snapshot(install)
@@ -261,31 +271,61 @@ class SetSlots(LiveInstall):
         os.kill(agent_pid, 0)
         self.assertEqual((install / 'sortie-events.log').read_text(encoding='utf-8').splitlines(), [f'started {daemon.pid}'])
         self.assertFalse((install / '.watchdog/install-update/draining').exists())
+        admit = subprocess.run([sys.executable, '-B', str(install / 'install-update.py'),
+                                '--state', str(install / '.watchdog/install-update'), '--admit'],
+                               env=dict(self.env, SORTIE_ISSUE_IDENTIFIER='99'), capture_output=True, text=True, timeout=30)
+        self.assertEqual(admit.returncode, 0, admit.stderr)
 
-        again = self.run_command(install, 'set-slots.py', '1')
+        again = subprocess.run([sys.executable, '-I', '-B', str(install / 'set-slots.py'), '1'],
+                               env=self.env, capture_output=True, text=True, timeout=60)
         self.assertEqual((again.returncode, again.stdout), (0, 'set-slots: already 1; no files changed\n'))
         self.assertEqual(len(self.history(install)), 3)
 
+        # Two concurrent set-slots.py runs serialize on the lock and record chained history in order.
+        first = subprocess.Popen([sys.executable, '-B', str(install / 'set-slots.py'), '2'],
+                                 env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        second = subprocess.Popen([sys.executable, '-B', str(install / 'set-slots.py'), '4'],
+                                  env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        out1, err1 = first.communicate(timeout=60)
+        out2, err2 = second.communicate(timeout=60)
+        self.assertEqual(first.returncode, 0, out1 + err1)
+        self.assertEqual(second.returncode, 0, out2 + err2)
+        entries = self.history(install)
+        self.assertEqual(len(entries), 5)
+        for prev, curr in zip(entries, entries[1:]):
+            self.assertEqual(prev['to'], curr['from'])
+            self.assertLessEqual(prev['at'], curr['at'])
+        final_slots = json.loads((install / 'render-inputs.json').read_text(encoding='utf-8'))['slots']
+        self.assertIn(final_slots, (2, 4))
+        self.assertEqual(entries[-1]['to'], final_slots)
+        self.assertEqual(self.drift(install), NO_DRIFT)
+
     def test_refused_change_leaves_files_unchanged(self):
         install = self.make_install('refused-slots')
+        raw_before = self.snapshot(install)
 
         def files():
             return {k: v for k, v in self.snapshot(install).items()
                     if k not in ('validated.log', '.watchdog/install-update/lock')}
         before = files()
 
-        def refuse(reason, *args, code=1, extra_env=None):
+        def refuse(reason, *args, code=1, extra_env=None, strict=False):
             proc = self.run_command(install, 'set-slots.py', *args, extra_env=extra_env)
             self.assertEqual(proc.returncode, code, proc.stdout + proc.stderr)
             self.assertIn(reason, proc.stderr)
             self.assertFalse(list(install.glob('backup-*')))
             self.assertEqual(self.history(install), [])
-            self.assertTrue(files() == before, 'a refused change touched a file')
+            if strict:
+                self.assertEqual(self.snapshot(install), raw_before, 'refusal created or changed a file')
+            else:
+                self.assertTrue(files() == before, 'a refused change touched a file')
 
-        refuse('slots must be positive', '0')
-        refuse('invalid int value', 'many', code=2)
+        refuse('slots must be positive', '0', strict=True)
+        refuse('slots must be positive', '-1', strict=True)
+        refuse('invalid int value', 'many', code=2, strict=True)
+        refuse('refused inside a Sortie agent session', '1', code=3, extra_env={'SORTIE_ISSUE_ID': '42'}, strict=True)
+        refuse('refused inside a Sortie agent session', '1', code=3, extra_env={'SORTIE_WORKSPACE': '/tmp/ws'}, strict=True)
         refuse('fixture validation refused', '1', extra_env={'FIXTURE_VALIDATE_FAIL': '1'})
-        refuse('refused inside a Sortie agent session', '1', code=3, extra_env={'SORTIE_ISSUE_ID': '42'})
         lock_path = install / '.watchdog/install-update/lock'
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         with lock_path.open('a', encoding='utf-8') as lock:

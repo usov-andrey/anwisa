@@ -5,7 +5,9 @@ Usage: set-role.py <role> <agent> [<model>] [<effort>]
 """
 import argparse
 from pathlib import Path
+import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from receipt_change import change_receipt, run_command
 
 

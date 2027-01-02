@@ -87,9 +87,10 @@ def place(source, target):
         raise
 
 
-def change_receipt(directory, kind, label, edit):
+def change_receipt(directory, kind, label, edit, after=None):
     """Let edit(inputs) change a copy of the receipt, render and validate it, then replace the files.
 
+    If after is given, call after(before, after_inputs) under the same lock once the files are in place.
     Returns the inputs before and after, the number of files updated and the backup's name (None when
     nothing changed). Any refusal raises and leaves every file as it was.
     """
@@ -135,6 +136,8 @@ def change_receipt(directory, kind, label, edit):
                     except OSError:
                         pass
                 raise
+            if after is not None:
+                after(inputs, next_inputs)
             return inputs, next_inputs, len(updates), backup.name
 
 

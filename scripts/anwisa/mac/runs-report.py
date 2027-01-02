@@ -186,14 +186,15 @@ def slots_over_time(path):
     current = int(config_value(path, "max_concurrent_agents") or 0)
     changes = []
     try:
-        for line in open(f"{path}/.watchdog/slots-history.jsonl", encoding="utf-8"):
-            try:
-                d = json.loads(line)
-                t, before = parse(d["at"]), d["from"]
-            except (ValueError, TypeError, KeyError):
-                continue
-            if t and type(before) is int:
-                changes.append((t, before))
+        with open(f"{path}/.watchdog/slots-history.jsonl", encoding="utf-8") as f:
+            for line in f:
+                try:
+                    d = json.loads(line)
+                    t, before = parse(d["at"]), d["from"]
+                except (AttributeError, ValueError, TypeError, KeyError):
+                    continue
+                if t and t.tzinfo is not None and type(before) is int and before > 0:
+                    changes.append((t, before))
     except OSError:
         pass
     changes.sort(key=lambda c: c[0])

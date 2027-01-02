@@ -2251,9 +2251,9 @@ source "$(dirname "$0")/check-extra.sh"
         runs = proc.stdout.split('## Runs')[1]
         self.assertEqual(runs.count('decided, Sortie closed the session'), 2, runs)
 
-    def pause_report(self, runs, events, blockers=(), decision_title='', install_name='game', slots_history=()):
+    def pause_report(self, runs, events, blockers=(), decision_title='', install_name='game', slots_history=(), slots=3):
         """Render and execute the shipped CLI; only GitHub is replaced at its process boundary."""
-        output = self.install(name=install_name, time_zone='+07:00', process_cost_repo='owner/anwisa')
+        output = self.install(name=install_name, slots=slots, time_zone='+07:00', process_cost_repo='owner/anwisa')
         shift = datetime.now(timezone.utc).replace(microsecond=0) - datetime(2026, 10, 24, 3, 8, tzinfo=timezone.utc)
         def shifted(ts):
             return (datetime.fromisoformat(ts.replace('Z', '+00:00')) + shift).isoformat()
@@ -2270,7 +2270,14 @@ source "$(dirname "$0")/check-extra.sh"
         (output / 'sortie.log').write_text('not json\n{"msg":\n' + ''.join(json.dumps(e) + '\n' for e in events))
         if slots_history:
             (output / '.watchdog').mkdir(exist_ok=True)
-            (output / '.watchdog/slots-history.jsonl').write_text('not json\n[]\n' + ''.join(
+            malformed = (
+                'not json\n[]\n'
+                '{"at": 123, "from": 1, "to": 3}\n'
+                '{"at": "2026-10-23T03:12:00", "from": 1, "to": 3}\n'
+                '{"at": "2026-10-23T03:12:00Z", "from": 0, "to": 3}\n'
+                '{"at": "2026-10-23T03:12:00Z", "from": true, "to": 3}\n'
+            )
+            (output / '.watchdog/slots-history.jsonl').write_text(malformed + ''.join(
                 json.dumps({'at': shifted(at), 'from': old, 'to': new}) + '\n' for at, old, new in slots_history))
         blockers = [dict(bl, closed_at=shifted(bl['closed_at'])) for bl in blockers]
         (output / 'blockers.json').write_text(json.dumps(blockers))
@@ -2326,6 +2333,13 @@ esac
         self.assertIn('all slots busy (by ticks: 30% of the pause) [log event]', rows[0])
         rows, _, _ = self.pause_report(runs, events, install_name='no-history')
         self.assertIn('no reason found [inferred]', rows[0])
+        # Reverse direction: the install runs 1 slot now, after changing 3 -> 1 midway through the pause.
+        # Only ticks from 03:15 to 03:18 (4 of 10 minutes) ran under the 1-slot limit.
+        rows, _, _ = self.pause_report(runs, events, slots_history=[('2026-10-23T03:14:30Z', 3, 1)],
+                                       install_name='down', slots=1)
+        self.assertIn('all slots busy (by ticks: 40% of the pause) [log event]', rows[0])
+        rows, _, _ = self.pause_report(runs, events, install_name='down-no-history', slots=1)
+        self.assertIn('all slots busy (by ticks: 100% of the pause) [log event]', rows[0])
 
     def test_run_report_setup_only_and_fallback_provenance(self):
         runs = []

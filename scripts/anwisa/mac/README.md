@@ -631,7 +631,7 @@ For example:
 - `<dir>/set-role.py implement claude-code` returns `implement` to Claude Code's default model and effort.
 
 The command takes `<dir>/.watchdog/install-update/lock` before reading the receipt and holds
-it until the last file is placed; if an install update or another role change holds that lock,
+it until the last file is placed; if an install update or another receipt change holds that lock,
 it leaves every file unchanged and exits non-zero with the reason. It refuses an install that
 differs from its template, renders the updated `render-inputs.json` at the current pin,
 validates the rendered `WORKFLOW.md`, backs up the files it replaces and puts the new
@@ -641,6 +641,21 @@ reloads `WORKFLOW.md` while running and applies the new role on the next dispatc
 on postponed retries of that rule (since mac27, creating any newly used registered
 adapter on first use); running sessions finish on their old model without stopping or
 restarting Sortie.
+
+Change how many sessions an install runs at once with one command:
+
+```
+<dir>/set-slots.py <N>
+```
+
+It changes the receipt's `slots` and follows the same rules: the lock, the refusals, the
+validation, the backup and the order of files. Sortie applies the new limit at its next poll
+without a restart. When the limit goes down no session is stopped: the running ones finish and
+new ones wait until fewer than `<N>` are left. `<N>` is at least 1; to run no sessions, stop
+the install. The admission `wip_limit` is a separate setting and does not change. Each change is
+one line in `<dir>/.watchdog/slots-history.jsonl`, so `runs-report.py` measures a past pause by the
+slots of its own time; changes made another way are not in it.
+
 The default model follows the selected adapter. Audit retains its setting while
 `audit_enabled` is false, keeping audit disabled. Setting it true adds
 the optional `anwisa:audit` route and generic audit prompt. There is no automatic

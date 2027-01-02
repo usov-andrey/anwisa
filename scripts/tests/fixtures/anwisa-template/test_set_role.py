@@ -1,4 +1,4 @@
-"""Acceptance for set-role.py on a made-up install with a running stub Sortie and session."""
+"""Acceptance for set-role.py and set-slots.py on a made-up install with a running stub Sortie and session."""
 import contextlib
 import fcntl
 import json
@@ -51,7 +51,7 @@ while True:
 '''
 
 
-class SetRole(unittest.TestCase):
+class LiveInstall(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -93,26 +93,12 @@ class SetRole(unittest.TestCase):
         binary.chmod(0o755)
         return output
 
-    def run_set_role(self, install, *args, extra_env=None):
-        return subprocess.run([sys.executable, '-B', str(install / 'set-role.py'), *args],
+    def run_command(self, install, name, *args, extra_env=None):
+        return subprocess.run([sys.executable, '-B', str(install / name), *args],
                               env=dict(self.env, **(extra_env or {})), capture_output=True, text=True, timeout=60)
 
-    def drift(self, install):
-        return subprocess.run([sys.executable, '-B', str(install / 'install-drift.py')],
-                              env=self.env, capture_output=True, text=True, check=True, timeout=60).stdout.strip()
-
-    @staticmethod
-    def snapshot(install):
-        return {p.relative_to(install).as_posix(): (p.read_bytes(), p.stat().st_mode & 0o777)
-                for p in sorted(install.rglob('*')) if p.is_file() and 'anwisa/.git/' not in p.relative_to(install).as_posix()}
-
-    def test_set_role_updates_live_install_without_stopping_or_draining(self):
-        agents = json.loads((ROOT / 'agents.json').read_text(encoding='utf-8'))
-        agents['rules'] = {rule: {'agent': 'claude-code'} for rule in agents['rules']}
-        install = self.make_install('live', agents=agents)
-        self.assertEqual(self.drift(install), NO_DRIFT)
-        self.assertFalse((install / '.watchdog/install-update/lock').exists())
-
+    def start_daemon(self, install):
+        """The stub Sortie with one recorded running session."""
         daemon = subprocess.Popen([str(install / 'bin/sortie'), '--log-format', 'json', '--log-level', 'info',
                                    str(install / 'WORKFLOW.md')], env=self.env)
         self.addCleanup(lambda: (daemon.terminate(), daemon.wait(timeout=10)) if daemon.poll() is None else None)
@@ -123,6 +109,30 @@ class SetRole(unittest.TestCase):
                 break
             time.sleep(0.05)
         self.assertIsNotNone(agent_pid)
+        return daemon, agent_pid
+
+    def drift(self, install):
+        return subprocess.run([sys.executable, '-B', str(install / 'install-drift.py')],
+                              env=self.env, capture_output=True, text=True, check=True, timeout=60).stdout.strip()
+
+    @staticmethod
+    def snapshot(install):
+        return {p.relative_to(install).as_posix(): (p.read_bytes(), p.stat().st_mode & 0o777)
+                for p in sorted(install.rglob('*')) if p.is_file() and 'anwisa/.git/' not in p.relative_to(install).as_posix()}
+
+
+class SetRole(LiveInstall):
+    def run_set_role(self, install, *args, extra_env=None):
+        return self.run_command(install, 'set-role.py', *args, extra_env=extra_env)
+
+    def test_set_role_updates_live_install_without_stopping_or_draining(self):
+        agents = json.loads((ROOT / 'agents.json').read_text(encoding='utf-8'))
+        agents['rules'] = {rule: {'agent': 'claude-code'} for rule in agents['rules']}
+        install = self.make_install('live', agents=agents)
+        self.assertEqual(self.drift(install), NO_DRIFT)
+        self.assertFalse((install / '.watchdog/install-update/lock').exists())
+
+        daemon, agent_pid = self.start_daemon(install)
         with contextlib.closing(sqlite3.connect(install / 'sortie.db')) as con, con:
             con.execute('create table session_metadata (issue_id text primary key, session_id text not null, agent_pid text, updated_at text not null)')
             con.execute("insert into session_metadata values ('42', 'sess-1', ?, 'now')", (str(agent_pid),))
@@ -159,8 +169,10 @@ class SetRole(unittest.TestCase):
                                env=dict(self.env, SORTIE_ISSUE_IDENTIFIER='99'), capture_output=True, text=True, timeout=30)
         self.assertEqual(admit.returncode, 0, admit.stderr)
 
-        # Returning without model/effort restores defaults; inside an agent session the command refuses.
-        self.assertEqual(self.run_set_role(install, 'implement', 'claude-code').returncode, 0)
+        # Returning without model/effort restores defaults; isolated python3 -I finds receipt_change.
+        isolated = subprocess.run([sys.executable, '-I', '-B', str(install / 'set-role.py'), 'implement', 'claude-code'],
+                                  env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(isolated.returncode, 0, isolated.stdout + isolated.stderr)
         self.assertEqual(json.loads((install / 'render-inputs.json').read_text())['agents']['rules']['implement'], {'agent': 'claude-code'})
         self.assertEqual(self.drift(install), NO_DRIFT)
         before_refusal = self.snapshot(install)
@@ -225,6 +237,187 @@ class SetRole(unittest.TestCase):
         self.assertEqual(self.drift(install), NO_DRIFT)
 
 
+class SetSlots(LiveInstall):
+    def history(self, install):
+        path = install / '.watchdog/slots-history.jsonl'
+        return [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()] if path.exists() else []
+
+    def test_set_slots_up_and_down_on_a_live_install(self):
+        install = self.make_install('slots')
+        daemon, agent_pid = self.start_daemon(install)
+        before = self.snapshot(install)
+        old_wip = json.loads((install / 'render-inputs.json').read_text(encoding='utf-8'))['admission']['wip_limit']
+        for old, new in ((2, 1), (1, 3), (3, 1)):
+            with self.subTest(change=f'{old} -> {new}'):
+                result = self.run_command(install, 'set-slots.py', str(new))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f'set-slots: {old} -> {new}; updated 2 file(s); backup backup-slots-', result.stdout)
+                receipt = json.loads((install / 'render-inputs.json').read_text(encoding='utf-8'))
+                self.assertEqual(receipt['slots'], new)
+                self.assertEqual(receipt['admission']['wip_limit'], old_wip)
+                self.assertRegex((install / 'WORKFLOW.md').read_text(encoding='utf-8'), rf'(?m)^  max_concurrent_agents: {new}$')
+                self.assertGreaterEqual((install / 'WORKFLOW.md').stat().st_mtime_ns,
+                                        (install / 'render-inputs.json').stat().st_mtime_ns)
+                self.assertEqual(self.drift(install), NO_DRIFT)
+        entries = self.history(install)
+        self.assertEqual([(h['from'], h['to']) for h in entries], [(2, 1), (1, 3), (3, 1)])
+        for entry in entries:
+            self.assertRegex(entry['at'], r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$')
+        self.assertEqual(len(list(install.glob('backup-slots-*'))), 3)
+        # Nothing but the two rendered files changed, and nothing was stopped, started or drained.
+        after = self.snapshot(install)
+        self.assertEqual({k for k in before if before[k] != after[k]}, {'WORKFLOW.md', 'render-inputs.json', *({'validated.log'} & set(before))})
+        self.assertIsNone(daemon.poll())
+        os.kill(agent_pid, 0)
+        self.assertEqual((install / 'sortie-events.log').read_text(encoding='utf-8').splitlines(), [f'started {daemon.pid}'])
+        self.assertFalse((install / '.watchdog/install-update/draining').exists())
+        admit = subprocess.run([sys.executable, '-B', str(install / 'install-update.py'),
+                                '--state', str(install / '.watchdog/install-update'), '--admit'],
+                               env=dict(self.env, SORTIE_ISSUE_IDENTIFIER='99'), capture_output=True, text=True, timeout=30)
+        self.assertEqual(admit.returncode, 0, admit.stderr)
+
+        again = subprocess.run([sys.executable, '-I', '-B', str(install / 'set-slots.py'), '1'],
+                               env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual((again.returncode, again.stdout), (0, 'set-slots: already 1; no files changed\n'))
+        self.assertEqual(len(self.history(install)), 3)
+
+        # Two concurrent set-slots.py runs serialize on the lock and record chained history in order.
+        first = subprocess.Popen([sys.executable, '-B', str(install / 'set-slots.py'), '2'],
+                                 env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        second = subprocess.Popen([sys.executable, '-B', str(install / 'set-slots.py'), '4'],
+                                  env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        out1, err1 = first.communicate(timeout=60)
+        out2, err2 = second.communicate(timeout=60)
+        self.assertEqual(first.returncode, 0, out1 + err1)
+        self.assertEqual(second.returncode, 0, out2 + err2)
+        entries = self.history(install)
+        self.assertEqual(len(entries), 5)
+        for prev, curr in zip(entries, entries[1:]):
+            self.assertEqual(prev['to'], curr['from'])
+            self.assertLessEqual(prev['at'], curr['at'])
+        final_slots = json.loads((install / 'render-inputs.json').read_text(encoding='utf-8'))['slots']
+        self.assertIn(final_slots, (2, 4))
+        self.assertEqual(entries[-1]['to'], final_slots)
+        self.assertEqual(self.drift(install), NO_DRIFT)
+
+    def test_refused_change_leaves_files_unchanged(self):
+        install = self.make_install('refused-slots')
+        raw_before = self.snapshot(install)
+
+        def files():
+            return {k: v for k, v in self.snapshot(install).items()
+                    if k not in ('validated.log', '.watchdog/install-update/lock')}
+        before = files()
+
+        def refuse(reason, *args, code=1, extra_env=None, strict=False):
+            proc = self.run_command(install, 'set-slots.py', *args, extra_env=extra_env)
+            self.assertEqual(proc.returncode, code, proc.stdout + proc.stderr)
+            self.assertIn(reason, proc.stderr)
+            self.assertFalse(list(install.glob('backup-*')))
+            self.assertEqual(self.history(install), [])
+            if strict:
+                self.assertEqual(self.snapshot(install), raw_before, 'refusal created or changed a file')
+            else:
+                self.assertTrue(files() == before, 'a refused change touched a file')
+
+        refuse('slots must be positive', '0', strict=True)
+        refuse('slots must be positive', '-1', strict=True)
+        refuse('invalid int value', 'many', code=2, strict=True)
+        refuse('refused inside a Sortie agent session', '1', code=3, extra_env={'SORTIE_ISSUE_ID': '42'}, strict=True)
+        refuse('refused inside a Sortie agent session', '1', code=3, extra_env={'SORTIE_WORKSPACE': '/tmp/ws'}, strict=True)
+        refuse('fixture validation refused', '1', extra_env={'FIXTURE_VALIDATE_FAIL': '1'})
+        lock_path = install / '.watchdog/install-update/lock'
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with lock_path.open('a', encoding='utf-8') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            refuse('.watchdog/install-update/lock', '1')
+        workflow = install / 'WORKFLOW.md'
+        workflow.write_text(workflow.read_text(encoding='utf-8') + '\n# local drift\n', encoding='utf-8')
+        before = files()
+        refuse('install differs from its template', '1')
+
+    @unittest.skipUnless(os.environ.get('SORTIE_VALIDATE_BIN'), 'needs the built Sortie')
+    def test_running_sortie_takes_a_new_limit_without_a_restart(self):
+        """The contract set-slots.py relies on, on the built binary: file tracker, mock agent, no network."""
+        home = self.base / 'running'
+        home.mkdir()
+        (home / 'issues.json').write_text(json.dumps([
+            {'id': str(n), 'identifier': f'T-{n}', 'title': 'made up', 'description': '', 'priority': 1, 'state': 'To Do',
+             'labels': [], 'comments': [], 'blocked_by': [], 'created_at': '2026-01-01T00:00:00Z',
+             'updated_at': '2026-01-01T00:00:00Z'} for n in range(1, 9)]), encoding='utf-8')
+
+        def workflow(slots):
+            partial = home / 'partial'
+            partial.write_text(f"""---
+tracker:
+  kind: file
+  active_states: [To Do]
+  handoff_state: Review
+  handoff_evidence: "off"
+  terminal_states: [Done]
+file:
+  path: {home}/issues.json
+polling:
+  interval_ms: 1000
+workspace:
+  root: {home}/workspaces
+db_path: {home}/sortie.db
+agent:
+  kind: mock
+  max_turns: 1
+  max_concurrent_agents: {slots}
+mock:
+  turn_delay_ms: 12000
+---
+{{{{ .issue.identifier }}}}
+""", encoding='utf-8')
+            os.replace(partial, home / 'WORKFLOW.md')
+
+        def records(message):
+            found = []
+            for line in (home / 'log').read_text(encoding='utf-8').splitlines():
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue  # the line being written now
+                if record.get('msg') == message:
+                    found.append(record)
+            return found
+
+        def wait_running(count, seconds):
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                ticks = records('tick completed')
+                if ticks and ticks[-1]['running'] == count:
+                    return
+                time.sleep(0.2)
+            self.fail(f'{count} running sessions not seen in {seconds} s; last ticks: '
+                      + str([t['running'] for t in records('tick completed')][-10:]))
+
+        workflow(1)
+        env = {k: v for k, v in self.env.items() if not k.startswith('SORTIE_')}
+        with (home / 'log').open('w', encoding='utf-8') as log:
+            daemon = subprocess.Popen([os.environ['SORTIE_VALIDATE_BIN'], '--port', '0', '--log-format', 'json',
+                                       str(home / 'WORKFLOW.md')], cwd=home, env=env, stdout=log, stderr=log)
+        self.addCleanup(lambda: (daemon.terminate(), daemon.wait(timeout=30)) if daemon.poll() is None else None)
+        wait_running(1, 20)
+        time.sleep(2.5)
+        self.assertEqual({t['running'] for t in records('tick completed')}, {1})
+        workflow(3)
+        wait_running(3, 8)  # sooner than the first session can end
+        workflow(1)
+        first_three = len(records('issue dispatched'))
+        self.assertEqual(first_three, 3)
+        wait_running(1, 30)
+        exits = records('worker exiting')
+        self.assertGreaterEqual(len(exits), 2)
+        self.assertEqual({e['exit_kind'] for e in exits}, {'normal'}, 'a running session was cut off')
+        time.sleep(3)
+        self.assertEqual(records('tick completed')[-1]['running'], 1)
+        self.assertIsNone(daemon.poll())
+        self.assertEqual(len(records('sortie started')), 1)
+
+
 class SetRoleReadme(unittest.TestCase):
     def test_readme_describes_one_command_role_change_without_drain_or_replacement(self):
         section = (ROOT / 'README.md').read_text(encoding='utf-8').split('\n## Common rules and reports\n', 1)[1].split('\n## ', 1)[0]
@@ -233,6 +426,7 @@ class SetRoleReadme(unittest.TestCase):
         self.assertIn('set-role.py implement antigravity', section)
         self.assertIn('.watchdog/install-update/lock', section)
         self.assertIn('one command', section)
+        self.assertIn('set-slots.py <N>', section)
         self.assertNotIn('drains and replaces', section)
         self.assertNotIn('render all installs again', section)
         self.assertNotIn('Rollback is one line in `agents.json`', section)

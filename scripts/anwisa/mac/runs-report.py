@@ -181,14 +181,37 @@ def log_reasons(path, since):
     return out, sorted(ticks)
 
 
-def busy_seconds(ticks, slots, a, b):
+def slots_over_time(path):
+    """The slot limit in force at a time: WORKFLOW.md now, .watchdog/slots-history.jsonl before."""
+    current = int(config_value(path, "max_concurrent_agents") or 0)
+    changes = []
+    try:
+        with open(f"{path}/.watchdog/slots-history.jsonl", encoding="utf-8") as f:
+            for line in f:
+                try:
+                    d = json.loads(line)
+                    t, before = parse(d["at"]), d["from"]
+                except (AttributeError, ValueError, TypeError, KeyError):
+                    continue
+                if t and t.tzinfo is not None and type(before) is int and before > 0:
+                    changes.append((t, before))
+    except OSError:
+        pass
+    changes.sort(key=lambda c: c[0])
+
+    def at(t):
+        return next((before for changed, before in changes if t < changed), current)
+    return at
+
+
+def busy_seconds(ticks, slots_at, a, b):
     """Integrate full-slot tick intervals clipped to the pause; missing ticks prove nothing."""
     total = 0.0
     for i, (t, running) in enumerate(ticks):
         if t >= b:
             break
         end = min(t + timedelta(seconds=TICK_COVERAGE), ticks[i + 1][0] if i + 1 < len(ticks) else b, b)
-        if slots > 0 and running >= slots and end > max(t, a):
+        if running >= slots_at(t) > 0 and end > max(t, a):
             total += (end - max(t, a)).total_seconds()
     return total
 
@@ -204,7 +227,7 @@ def gh_json(*args):
 def pauses(name, path, repo, runs, since):
     """Rows (issue ref, start, end, reasons) for every gap of MIN_PAUSE or more between two runs."""
     events, ticks = log_reasons(path, since)
-    slots = int(config_value(path, "max_concurrent_agents") or 0)
+    slots_at = slots_over_time(path)
     decide_for = {}  # original issue -> [(start, end, decision issue)]
     for r in runs:
         if r["rule_name"] != "decide":
@@ -241,7 +264,7 @@ def pauses(name, path, repo, runs, since):
                           f" — {last.astimezone(LOCAL):%d.%m %H:%M:%S}, {(last - first).total_seconds():.0f} s; "
                           f"ready → start {(b - last).total_seconds():.0f} s)")
                 why[why.index("waiting for head CI")] = detail
-            busy = busy_seconds(ticks, slots, a, b)
+            busy = busy_seconds(ticks, slots_at, a, b)
             if busy:
                 why.append(f"all slots busy (by ticks: {busy / (b - a).total_seconds():.0%} of the pause)")
             if why:
@@ -369,7 +392,7 @@ def main(args):
         f"Gaps of {MIN_PAUSE // 60} min or more between the end of one run of an issue and the start of the next "
         "(decision runs excluded). sortie.log events come first; only without them is a reason inferred "
         "from state: a blocker closed during the gap or a decision in progress for the issue. Every reason "
-        "names its source. Busy is the share of the whole pause by tick completed (running ≥ max_concurrent_agents); "
+        "names its source. Busy is the share of the whole pause by tick completed (running ≥ max_concurrent_agents at that time); "
         "a tick holds until the next one, at most 120 s, and missing ticks do not count as busy. "
         "\"ready → start\" runs from the last deferral to the start, not the exact time CI became ready.",
         "",
